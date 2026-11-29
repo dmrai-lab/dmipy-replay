@@ -5,6 +5,15 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- **The columnar reader opens a shard-set layout.** A view of `open_columnar` carries each events stream the layout
+  stores (`<c>_events_count` per row, the records `<c>_events_*` with their `count` and `offsets_dtype`, the record
+  offsets in `index.rows[*].events`) as a pack holds it: the records of the rows read, one byte range per record column
+  per row range, and `<c>_events_offsets` from 0; a range that starts between the index's offsets reads the counts it
+  needs. Index rows that state no `pool` are read, and `view(pools=...)` keeps those pools' rows by the per-row
+  `comp_static` column. A certificate with no `per_voxel.floor_median` that names it under `fidelity.absent` opens with
+  `floor` None and `floor_absent` that entry; the band and mode rules and the truncation budget are then held to
+  `fidelity.floor_max` (`planning_floor` states which), and `image` returns a NaN floor where no per-voxel certificate
+  is stored. A certificate that neither states the floor nor names it absent is refused by name.
 - **The Bloch route states its longitudinal model.** `replay_bloch` (numpy and JAX) multiplies each walker's `M_z` by
   `exp(-dt / T1)` per piece, the MT bound pool's by `exp(-dt / T1_bound)`, and adds no recovery toward equilibrium;
   a walker starts at equilibrium. Its docstrings say so and state the size of the omitted recovery on the reads it
