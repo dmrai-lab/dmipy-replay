@@ -11,9 +11,13 @@ the project follows [Semantic Versioning](https://semver.org/).
   per row range, and `<c>_events_offsets` from 0; a range that starts between the index's offsets reads the counts it
   needs. Index rows that state no `pool` are read, and `view(pools=...)` keeps those pools' rows by the per-row
   `comp_static` column. A certificate with no `per_voxel.floor_median` that names it under `fidelity.absent` opens with
-  `floor` None and `floor_absent` that entry; the band and mode rules and the truncation budget are then held to
-  `fidelity.floor_max` (`planning_floor` states which), and `image` returns a NaN floor where no per-voxel certificate
-  is stored. A certificate that neither states the floor nor names it absent is refused by name.
+  `floor` None and `floor_absent` that entry. Planning on such a layout (`plan`, `bands_for`, `modes_for` on a field
+  term, `image`, `image_study`, `truncation_budget`) is refused by name (`plan_needs_voxel_floor`) and does not fall back to
+  `fidelity.floor_max`: a voxel's floor is larger than a shard's, so that floor would choose too few bands and the
+  stated error would not hold. A caller who states a floor (`floor=`) is planned against it, and the plan records it
+  as the caller's (`floor`, `floor_source`); a view that plans nothing (every stored band) opens and reads. `image`
+  returns a NaN floor where no per-voxel certificate is stored. A certificate that neither states the floor nor names
+  it absent is refused by name.
 - **The Bloch route states its longitudinal model.** `replay_bloch` (numpy and JAX) multiplies each walker's `M_z` by
   `exp(-dt / T1)` per piece, the MT bound pool's by `exp(-dt / T1_bound)`, and adds no recovery toward equilibrium;
   a walker starts at equilibrium. Its docstrings say so and state the size of the omitted recovery on the reads it

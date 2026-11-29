@@ -233,42 +233,50 @@ class ColumnarPack:
         from .replay import declared_susceptibility_field
         return declared_susceptibility_field(self.meta, has_field=bool(self.path_groups))
 
-    @property
-    def planning_floor(self):
-        """``(floor, source)``: the Monte-Carlo floor the band and mode rules and the truncation budget are held to -- the
-        certificate's median per-voxel floor (``fidelity.per_voxel.floor_median``), else, where that floor is absent
-        (:attr:`floor_absent`), ``fidelity.floor_max``, the largest floor of the walks the layout was consolidated from.
-        Where a voxel holds fewer walkers than each walk (the writer's stated reason for the absence), that floor is
-        below every voxel's, and the rules read at least the bands and modes a voxel floor would ask for. A layout that
-        states neither is refused by name."""
+    def planning_floor(self, floor=None):
+        """``(floor, source)``: the Monte-Carlo floor the band and mode rules and the truncation budget are held to --
+        ``floor`` where the caller states one (its source ``"floor= (the caller's)"``), else the certificate's median
+        per-voxel floor (``fidelity.per_voxel.floor_median``). A voxel's floor is larger than a shard's, so a layout
+        whose per-voxel floor is absent (:attr:`floor_absent`) is not planned on ``fidelity.floor_max``: with no
+        ``floor`` stated, planning is refused by name (``plan_needs_voxel_floor``). A view that asks for no planning
+        (:meth:`view`, every stored band) opens and reads without one."""
+        if floor is not None:
+            floor = float(floor)
+            if not np.isfinite(floor) or floor <= 0.0:
+                raise ValueError(f"floor={floor!r}: a stated floor is a positive, finite number")
+            return floor, "floor= (the caller's)"
         if self.floor is not None:
             return self.floor, f"fidelity.{FLOOR_KEY}"
-        fm = (self.meta.get("fidelity") or {}).get("floor_max")
-        if fm is None:
-            raise ValueError(f"{self.uri}: fidelity.{FLOOR_KEY} is absent ({self.floor_absent.get('reason')}) and the "
-                             "certificate states no fidelity.floor_max: no floor to plan the bands and modes against")
-        return float(fm), f"fidelity.floor_max (fidelity.{FLOOR_KEY} absent)"
+        reason = (self.floor_absent or {}).get("reason")
+        raise ValueError(f"plan_needs_voxel_floor: {self.uri}: fidelity.{FLOOR_KEY} is absent ({reason}), and a voxel's "
+                         "floor is larger than a shard's, so planning the bands and modes on fidelity.floor_max would "
+                         "choose too few and the stated error would not hold; state the per-voxel floor (floor=...) or "
+                         "read a view with no planning (every stored band)")
+
+    def truncation_budget_for(self, floor=None):
+        """What a waveform may cost this layout in band truncation (:func:`~dmipy_replay.replay.replay.truncation_budget`):
+        its ``fidelity.target_floor`` less its other certified terms; a layout that states no cap is held to its
+        :meth:`planning_floor` (``floor`` the caller's, where stated)."""
+        from .replay import truncation_budget
+        stated_cap = (self.meta.get("fidelity") or {}).get("target_floor") is not None
+        fl, src = (None, None) if stated_cap else self.planning_floor(floor)      # a stated cap reads no floor
+        return truncation_budget(self.meta, floor=fl, floor_source=src)
 
     @property
     def truncation_budget(self):
-        """What a waveform may cost this layout in band truncation (:func:`~dmipy_replay.replay.replay.truncation_budget`):
-        its ``fidelity.target_floor`` less its other certified terms; a layout that states no cap is held to its
-        :attr:`planning_floor`."""
-        from .replay import truncation_budget
-        stated_cap = (self.meta.get("fidelity") or {}).get("target_floor") is not None
-        floor, src = (None, None) if stated_cap else self.planning_floor          # a stated cap reads no floor
-        return truncation_budget(self.meta, floor=floor, floor_source=src)
+        """:meth:`truncation_budget_for` with no floor stated by the caller."""
+        return self.truncation_budget_for()
 
     # ---- the plan: what an acquisition needs, before any byte moves
-    def bands_for(self, seq, tol=0.25):
+    def bands_for(self, seq, tol=0.25, *, floor=None):
         """``(K', error)``: the fewest stored band groups whose truncation costs less than ``tol`` x the pack's
-        :attr:`planning_floor` on every measurement, and that truncation's bound, by the rule of :mod:`~dmipy_replay.replay.planning`
+        :meth:`planning_floor` (``floor`` the caller's, where stated) on every measurement, and that truncation's bound, by the rule of :mod:`~dmipy_replay.replay.planning`
         (:func:`~dmipy_replay.replay.planning.band_tail` and :func:`~dmipy_replay.replay.planning.fewest`): the stored bands
         between ``K'`` and ``K`` at the manifest's per-band variance of the worst populated voxel, and the bands beyond
         the layout's envelope (its ``band_hz``, at most the ``K`` it stores; never read) at the free bridge's variance at
         the walk's diffusivity, in closed form to infinity
         (:func:`~dmipy_replay.replay.compression.band_phase_variances`), which bounds every restricted walk's. A waveform
-        whose cost there exceeds :attr:`truncation_budget` is refused by name; the walk is not read."""
+        whose cost there exceeds :meth:`truncation_budget_for` is refused by name; the walk is not read."""
         from .envelope import Envelope
         from .planning import band_tail, fewest
         from .compression import band_phase_variances
@@ -280,7 +288,8 @@ class ColumnarPack:
             raise ValueError("the layout records no diffusivity, so the truncation beyond its stored bands cannot be bounded")
         pb, total = band_phase_variances(G, float(seq.dt), self.T_window, K, float(D))
         beyond = 0.5 * np.clip(total - pb.sum(axis=1), 0.0, None)                  # the bands never read, per measurement
-        budget = self.truncation_budget
+        fl = self.planning_floor(floor)[0]                                        # plan_needs_voxel_floor where none is stated
+        budget = self.truncation_budget_for(floor)
         if beyond.max() > budget["budget"]:
             if budget["budget"] == 0.0:
                 from .replay import zero_budget_message
@@ -292,7 +301,7 @@ class ColumnarPack:
                              "certified terms)")
         var = np.asarray(self.meta["columnar"].get("band_variance_max") or self.meta["columnar"]["band_variance"], np.float64).T   # (K, 3)
         tail = (band_tail(G, seq.dt, [(self.T_window, None)], var[:K]) + beyond[:, None]).max(axis=0)
-        return fewest(tail, [g for g in self.band_groups if g <= K] or [K], tol * self.planning_floor[0])
+        return fewest(tail, [g for g in self.band_groups if g <= K] or [K], tol * fl)
 
     def bands_for_envelope(self, envelope):
         """``K'``: the fewest stored band groups holding the band of ``envelope`` (an
@@ -312,10 +321,11 @@ class ColumnarPack:
                              f"{own.name!r}, {own.band_hz:.4g} Hz): it was built for a narrower band")
         return int(next(g for g in self.band_groups if g >= need))
 
-    def modes_for(self, seq, scanner, tissue, tol=0.25):
+    def modes_for(self, seq, scanner, tissue, tol=0.25, *, floor=None):
         """``(M, error)``: the fewest stored field modes for a replay at the scanner's field with the tissue's chi (0
         when :func:`~dmipy_replay.replay.replay.field_term` resolves the pair to no field term), by the rule of
-        :mod:`~dmipy_replay.replay.planning` (:func:`~dmipy_replay.replay.planning.mode_tail`) on the manifest's per-mode variance."""
+        :mod:`~dmipy_replay.replay.planning` (:func:`~dmipy_replay.replay.planning.mode_tail`) on the manifest's per-mode
+        variance, held to ``tol`` x :meth:`planning_floor` (``floor`` the caller's, where stated)."""
         from .replay import field_term
         from .planning import mode_tail, fewest
         f = field_term(self.susceptibility_field, tissue, scanner)
@@ -326,7 +336,7 @@ class ColumnarPack:
         gate = seq.effective_gate if seq.gate is None else seq.gate
         var = np.asarray(self.meta["columnar"]["path_mode_variance"], np.float64).sum(axis=0)
         tail = mode_tail(gate, seq.dt, [(self.T_window, None)], self.path_groups[-1], var, f.B0, abs(f.chi_iso) + abs(f.chi_aniso))
-        return fewest(tail, self.path_groups, tol * self.planning_floor[0])
+        return fewest(tail, self.path_groups, tol * self.planning_floor(floor)[0])
 
     def _tiers_of(self, tissue):
         contact = tissue is not None and (tissue.rho2 is not None or tissue.rho1 is not None)
@@ -346,15 +356,19 @@ class ColumnarPack:
         c = self.columns[name]
         return int(np.prod(c["shape"][1:], dtype=np.int64)) * np.dtype(c["dtype"]).itemsize
 
-    def plan(self, seq, *, tissue=None, scanner=None, tol=0.25, voxels=None):
-        """What a replay of ``seq`` reads: bands, field modes, tiers, rows and bytes -- before any byte moves. A
-        waveform outside the envelope the layout is certified for is refused first
-        (:func:`~dmipy_replay.replay.replay.check_acquisition_envelope`)."""
+    def plan(self, seq, *, tissue=None, scanner=None, tol=0.25, voxels=None, floor=None):
+        """What a replay of ``seq`` reads: bands, field modes, tiers, rows and bytes -- before any byte moves -- and the
+        floor they were planned against (``floor``, ``floor_source``; :meth:`planning_floor`). A waveform outside the
+        envelope the layout is certified for is refused first
+        (:func:`~dmipy_replay.replay.replay.check_acquisition_envelope`); a layout that states no per-voxel floor is
+        refused by name (``plan_needs_voxel_floor``) unless the caller states one (``floor=``), recorded as the
+        caller's."""
         from .replay import check_acquisition_envelope, field_envelope_of, field_term
         f = field_term(self.susceptibility_field, tissue, scanner, field_envelope_of(self.meta))
         check_acquisition_envelope(self.meta, seq, field_active=f.active)
-        K, eK = self.bands_for(seq, tol); M, eM = self.modes_for(seq, scanner, tissue, tol)
-        return self._plan(K, eK, M, eM, *self._tiers_of(tissue), voxels)
+        fl, src = self.planning_floor(floor)
+        K, eK = self.bands_for(seq, tol, floor=floor); M, eM = self.modes_for(seq, scanner, tissue, tol, floor=floor)
+        return dict(self._plan(K, eK, M, eM, *self._tiers_of(tissue), voxels), floor=fl, floor_source=src)
 
     def plan_for_envelope(self, envelope, *, tissue=None, scanner=None, voxels=None):
         """What a replay of ANY waveform inside ``envelope`` reads (an :class:`~dmipy_replay.replay.envelope.Envelope`;
@@ -642,7 +656,7 @@ class ColumnarPack:
 
     # ---- the image loop
     def image(self, seq, *, tissue=None, scanner=None, settings=None, tol=0.25, voxels=None, chunk_rows=2_000_000,
-              backend="numpy", progress=None):
+              backend="numpy", progress=None, floor=None):
         """``(S, floor, plan)``: the signal of every voxel of the grid under ``seq`` (one sequence or a list, their
         measurements side by side; NaN where the pack has none, and outside ``voxels`` when given), the
         certificate's floor beside it (the worst pool's; NaN in every voxel of a layout that stores no per-voxel
@@ -652,14 +666,15 @@ class ColumnarPack:
         scanner)``) every setting's volume comes from the same pass -- the settings differ only in what is applied
         to the rows -- and ``S`` gains a leading axis. ``progress(rows, bytes, seconds)`` is called after every
         row group. ``seq`` a :class:`~dmipy_replay.replay.study.Study` is :meth:`image_study`'s. ``backend`` is
-        ``"numpy"`` unless ``"jax"`` (the ``jax`` extra) is stated."""
+        ``"numpy"`` unless ``"jax"`` (the ``jax`` extra) is stated. The rows are
+        planned (:meth:`plan`): a layout that states no per-voxel floor needs ``floor=`` stated."""
         from .study import Study
         if isinstance(seq, Study):
-            return self.image_study(seq, tol=tol, chunk_rows=chunk_rows, backend=backend, progress=progress)
+            return self.image_study(seq, tol=tol, chunk_rows=chunk_rows, backend=backend, progress=progress, floor=floor)
         sums_of = self.IMAGE_BACKENDS[backend]()
         seqs = list(seq) if isinstance(seq, (list, tuple)) else [seq]
         multi = settings is not None; settings = list(settings) if multi else [(tissue, scanner)]
-        t0 = time.time(); plans = [self.plan(s, tissue=t_, scanner=B_, tol=tol, voxels=voxels) for s in seqs for t_, B_ in settings]
+        t0 = time.time(); plans = [self.plan(s, tissue=t_, scanner=B_, tol=tol, voxels=voxels, floor=floor) for s in seqs for t_, B_ in settings]
         plan = max(plans, key=lambda p: (p["K"], p["modes"]))
         plan = dict(plan, K=max(p["K"] for p in plans), modes=max(p["modes"] for p in plans), contact=any(p["contact"] for p in plans), settings=len(settings))
         self.src.bytes_read = self.src.requests = 0
@@ -691,14 +706,14 @@ class ColumnarPack:
         S = S.reshape((len(settings),) + tuple(self.grid.shape) + (n_meas,))
         return (S if multi else S[0]), floor.reshape(self.grid.shape), plan
 
-    def image_study(self, study, *, tol=0.25, chunk_rows=2_000_000, backend="numpy", progress=None):
+    def image_study(self, study, *, tol=0.25, chunk_rows=2_000_000, backend="numpy", progress=None, floor=None):
         """``(S, floor, plan)`` for a :class:`~dmipy_replay.replay.study.Study` (dmipy-sim#297): ``S`` is
         ``(pairs, *grid, n_meas)``, ``floor`` ``(pairs, *grid)`` the split-half floor of each volume (the rows of a
         voxel in two halves, ``max_m |S_a - S_b| / 2`` on the S0-normalised signal), ``plan`` what was read. One pass
         over the rows: per row group the primitives of every acquisition once (the bands and the path channel
         contracted, the exposures and the contact read), on the device; every (tissue, scanner) pair then an
         elementwise term and two segment sums. ``backend`` is where the sums run: ``"numpy"`` (the default) or ``"jax"``
-        (the ``jax`` extra, in double precision on its default device), where it is stated."""
+        (the ``jax`` extra, in double precision on its default device), where it is stated. ``floor`` is :meth:`plan`'s."""
         import functools
         if backend not in ("numpy", "jax"):
             raise ValueError(f"backend is 'numpy' or 'jax', got {backend!r}")
@@ -713,7 +728,7 @@ class ColumnarPack:
             put, f64 = np.asarray, np.float64
         try:
             pairs = [study.resolved(k) for k in range(len(study))]
-            plans = [self.plan(a.waveform, tissue=t_, scanner=s_, tol=tol) for a in study.protocol for t_, s_ in pairs]
+            plans = [self.plan(a.waveform, tissue=t_, scanner=s_, tol=tol, floor=floor) for a in study.protocol for t_, s_ in pairs]
             plan = dict(plans[0], K=max(p["K"] for p in plans), modes=max(p["modes"] for p in plans), contact=any(p["contact"] for p in plans),
                         relaxation=any(p["relaxation"] for p in plans), settings=len(pairs), study=study.to_meta())
             self.src.bytes_read = self.src.requests = 0; t0 = time.time()

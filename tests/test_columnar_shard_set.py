@@ -4,7 +4,9 @@ the MT binding), sorted by voxel and sub-cell, the default fidelity (no per-voxe
 and index rows that state no pool. A voxel's view carries that voxel's events and no other's, record for record the
 shards' own, with their offsets from 0; it reads that voxel's rows and records and the scale tables, no more; a range
 that starts between the index's edges is read from the counts; ``pools=`` keeps a pool's rows of a voxel the index
-does not split by pool; the absent floor is None and named, the plans held to the walks' largest floor."""
+does not split by pool; the absent floor is None and named, planning is refused by name
+(``plan_needs_voxel_floor``) unless the caller states a floor, recorded as the caller's, and a view that plans
+nothing still reads."""
 import json
 import shutil
 from pathlib import Path
@@ -21,6 +23,11 @@ DATA = Path(__file__).parent / "data" / "shard_set"
 LAYOUT = DATA / "layout"
 STREAM = "bound"
 RECORDS = (f"{STREAM}_events_t", f"{STREAM}_events_label")
+
+
+def _voxel_floor(lay):
+    """A caller's per-voxel floor for this layout, which states none: ``1 / sqrt(n)`` of its fewest-walker voxel."""
+    return 1.0 / np.sqrt(min(r["end"] - r["start"] for r in lay.index["rows"]))
 
 
 @pytest.fixture(scope="module")
@@ -83,7 +90,7 @@ def test_a_voxels_view_reads_its_rows_records_and_the_tables_only(lay):
     rec_bytes = sum(np.dtype(lay.columns[n]["dtype"]).itemsize for n in RECORDS)
     for r in lay.index["rows"]:
         ijk = tuple(r["ijk"])
-        plan = lay.plan(seq, voxels=[ijk])
+        plan = lay.plan(seq, voxels=[ijk], floor=_voxel_floor(lay))
         assert plan["events_bytes"] == (r["events"][STREAM][-1] - r["events"][STREAM][0]) * rec_bytes
         lay.src.bytes_read = lay.src.requests = 0
         lay.view(K=plan["K"], voxels=[ijk])
@@ -116,17 +123,46 @@ def test_pools_keep_their_rows_where_the_index_states_no_pool(lay, shards):
     assert lay.rows_of(pools=[0]) == [(0, lay.n_rows)]                       # a pool-less row is its voxel's whole range
 
 
+def _seq():
+    return dr.set_b(dr.pgse([[1, 0, 0]], 0.3e-3, 0.9e-3, gradient_strengths=0.2, n_t=161, slew_rate=np.inf, TE=1.9e-3), [1e9])
+
+
 def test_the_absent_per_voxel_floor_is_none_and_named(lay):
     fid = lay.meta["fidelity"]
-    assert "floor_median" not in fid["per_voxel"]
+    assert "floor_median" not in fid["per_voxel"] and fid["floor_max"] > 0
     assert lay.floor is None and lay.floor_absent["key"] == "per_voxel.floor_median" and lay.floor_absent["reason"]
-    floor, source = lay.planning_floor
-    assert floor == fid["floor_max"] > 0 and "floor_max" in source and "absent" in source
-    b = lay.truncation_budget
-    assert b["budget"] == fid["floor_max"] and b["cap_source"] == source
-    S, vol, plan = lay.image(dr.set_b(dr.pgse([[1, 0, 0]], 0.3e-3, 0.9e-3, gradient_strengths=0.2, n_t=161,
-                                              slew_rate=np.inf, TE=1.9e-3), [1e9]))
-    assert np.isfinite(S).all() and np.isnan(vol).all()                       # no voxel's floor is stated: none is zero
+
+
+def test_planning_without_a_per_voxel_floor_is_refused_by_name(lay):
+    seq = _seq()
+    for call in (lambda: lay.plan(seq), lambda: lay.bands_for(seq), lambda: lay.planning_floor(),
+                 lambda: lay.truncation_budget, lambda: lay.image(seq)):
+        with pytest.raises(ValueError, match="plan_needs_voxel_floor"):
+            call()
+
+
+def test_planning_with_a_caller_stated_floor_records_it_as_the_callers(lay):
+    seq, fid = _seq(), lay.meta["fidelity"]
+    stated = _voxel_floor(lay)
+    assert stated > fid["floor_max"]                                      # a voxel's floor is larger than a shard's
+    plan = lay.plan(seq, floor=stated)
+    assert plan["floor"] == stated and plan["floor_source"] == "floor= (the caller's)"
+    assert plan["K"] in lay.band_groups and plan["band_error"] <= 0.25 * stated
+    b = lay.truncation_budget_for(stated)
+    assert b["budget"] == stated and b["cap_source"] == "floor= (the caller's)"
+    S, vol, iplan = lay.image(seq, floor=stated)
+    assert np.isfinite(S).all() and np.isnan(vol).all()                   # no voxel's floor is stated: none is zero
+    assert iplan["floor"] == stated and iplan["floor_source"] == "floor= (the caller's)"
+    with pytest.raises(ValueError, match="positive, finite"):
+        lay.plan(seq, floor=0.0)
+
+
+def test_a_view_with_no_planning_opens_and_reads_without_a_floor(lay, shards):
+    v = lay.view()                                                        # every stored band, no field modes stored
+    assert lay.path_groups == [] and v.n_walkers == lay.n_rows and int(v.meta["compression"]["K"]) == lay.band_groups[-1]
+    _hold_events(v, shards)
+    for r in lay.index["rows"]:
+        assert lay.view(voxels=[tuple(r["ijk"])]).n_walkers == r["end"] - r["start"]
 
 
 def test_a_floor_neither_stated_nor_named_absent_is_refused(tmp_path):
