@@ -1172,7 +1172,7 @@ def _pad_rows(fspec, m):
     """A per-row field spec -- its coefficients ``coef`` ``(n_rows, n_stored)`` -- padded with zero rows to ``m``
     measurements (the padded count :meth:`TimeSegmentLayout.image` works in), so a padded row's field phase is zero;
     a one-direction spec (``coef`` ``(n_stored,)``) or ``None`` is returned as it is."""
-    if fspec is None or getattr(fspec[2], "ndim", 1) != 2 or fspec[2].shape[0] >= m:
+    if fspec is None or fspec[2].ndim != 2 or fspec[2].shape[0] >= m:
         return fspec
     layout, scale, coef, n_iso = fspec
     pad = np.zeros((m,) + coef.shape[1:], np.float64)
@@ -1190,7 +1190,7 @@ def _field_terms_of_words(tw, fspec, on_torch):
     channel order as the one-direction contraction of row ``m``'s direction."""
     layout, scale, coef, n_iso = fspec
     iso = aniso = None
-    per_row = getattr(coef, "ndim", 1) == 2
+    per_row = coef.ndim == 2
     for j, (w, off, b) in enumerate(layout):
         x = tw[..., w]
         k = (x << (WORD_BITS - off - b)) >> (WORD_BITS - b)
