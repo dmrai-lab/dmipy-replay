@@ -344,13 +344,26 @@ class ColumnarPack:
         return contact, relax
 
     def _plan(self, K, eK, M, eM, contact, relax, voxels):
+        """The plan's rows, columns and bytes. ``bytes`` is the per-row columns' bytes over the rows; a layout with
+        events streams adds ``events_bytes`` (the records' bytes from the index's offsets, :meth:`_events_bytes`) and
+        ``events_bytes_source``. Where the index states no offset at a range's edge the records' bytes are not known
+        before a byte moves: ``events_bytes`` is None, ``bytes`` counts the per-row columns only, and
+        ``events_bytes_source`` says so."""
         ranges = self.rows_of(voxels); rows = sum(e - s for s, e in ranges)
         names = self._names(K, M, contact, relax)
         per_row = sum(self._rowbytes(n) for n in names)
-        ev = self._events_bytes(ranges)
-        return dict(K=K, band_error=eK, modes=M, mode_error=eM, contact=contact, relaxation=relax, rows=rows,
-                    bytes=per_row * rows + (ev or 0), bytes_per_row=per_row, events_bytes=ev,
-                    columns=names + [r for recs in self._event_streams().values() for r in recs])
+        streams = self._event_streams()
+        out = dict(K=K, band_error=eK, modes=M, mode_error=eM, contact=contact, relaxation=relax, rows=rows,
+                   bytes=per_row * rows, bytes_per_row=per_row,
+                   columns=names + [r for recs in streams.values() for r in recs])
+        if streams:                                                    # a layout of no events stream reads no records
+            ev = self._events_bytes(ranges)
+            if ev is None:
+                out.update(events_bytes=None, events_bytes_source="not stated by index.rows[*].events at these rows' "
+                                                                  "edges; bytes counts the per-row columns only")
+            else:
+                out.update(bytes=out["bytes"] + ev, events_bytes=ev, events_bytes_source="index.rows[*].events")
+        return out
 
     def _rowbytes(self, name):
         c = self.columns[name]
@@ -358,7 +371,8 @@ class ColumnarPack:
 
     def plan(self, seq, *, tissue=None, scanner=None, tol=0.25, voxels=None, floor=None):
         """What a replay of ``seq`` reads: bands, field modes, tiers, rows and bytes -- before any byte moves -- and the
-        floor they were planned against (``floor``, ``floor_source``; :meth:`planning_floor`). A waveform outside the
+        floor they were planned against where the caller states it (``floor``, ``floor_source``; :meth:`planning_floor`;
+        a plan on the layout's own ``fidelity.per_voxel.floor_median`` carries neither). A waveform outside the
         envelope the layout is certified for is refused first
         (:func:`~dmipy_replay.replay.replay.check_acquisition_envelope`); a layout that states no per-voxel floor is
         refused by name (``plan_needs_voxel_floor``) unless the caller states one (``floor=``), recorded as the
@@ -368,7 +382,10 @@ class ColumnarPack:
         check_acquisition_envelope(self.meta, seq, field_active=f.active)
         fl, src = self.planning_floor(floor)
         K, eK = self.bands_for(seq, tol, floor=floor); M, eM = self.modes_for(seq, scanner, tissue, tol, floor=floor)
-        return dict(self._plan(K, eK, M, eM, *self._tiers_of(tissue), voxels), floor=fl, floor_source=src)
+        out = self._plan(K, eK, M, eM, *self._tiers_of(tissue), voxels)
+        if floor is not None:                       # a floor the layout does not state is recorded with the plan
+            out.update(floor=fl, floor_source=src)
+        return out
 
     def plan_for_envelope(self, envelope, *, tissue=None, scanner=None, voxels=None):
         """What a replay of ANY waveform inside ``envelope`` reads (an :class:`~dmipy_replay.replay.envelope.Envelope`;

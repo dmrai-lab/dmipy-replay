@@ -15,7 +15,9 @@ the project follows [Semantic Versioning](https://semver.org/).
   term, `image`, `image_study`, `truncation_budget`) is refused by name (`plan_needs_voxel_floor`) and does not fall back to
   `fidelity.floor_max`: a voxel's floor is larger than a shard's, so that floor would choose too few bands and the
   stated error would not hold. A caller who states a floor (`floor=`) is planned against it, and the plan records it
-  as the caller's (`floor`, `floor_source`); a view that plans nothing (every stored band) opens and reads. `image`
+  as the caller's (`floor`, `floor_source`; a plan on the layout's own per-voxel floor carries neither, as before);
+  a plan of a layout with events streams states their bytes (`events_bytes`, from the index's offsets, and
+  `events_bytes_source`; None, and not in `bytes`, where the index states no offset at a range's edge); a view that plans nothing (every stored band) opens and reads. `image`
   returns a NaN floor where no per-voxel certificate is stored. A certificate that neither states the floor nor names
   it absent is refused by name.
 - **The Bloch route states its longitudinal model.** `replay_bloch` (numpy and JAX) multiplies each walker's `M_z` by

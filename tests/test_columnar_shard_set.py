@@ -92,6 +92,7 @@ def test_a_voxels_view_reads_its_rows_records_and_the_tables_only(lay):
         ijk = tuple(r["ijk"])
         plan = lay.plan(seq, voxels=[ijk], floor=_voxel_floor(lay))
         assert plan["events_bytes"] == (r["events"][STREAM][-1] - r["events"][STREAM][0]) * rec_bytes
+        assert plan["events_bytes_source"] == "index.rows[*].events"
         lay.src.bytes_read = lay.src.requests = 0
         lay.view(K=plan["K"], voxels=[ijk])
         assert lay.src.bytes_read == plan["bytes"] + tables
