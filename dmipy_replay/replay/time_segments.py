@@ -795,31 +795,58 @@ class TimeSegmentLayout:
         return np.flatnonzero(self.weights.sum(1) > 0)
 
     # ---- the field direction's contraction
-    def _field_spec(self, g, b0_direction, a_iso, a_aniso):
-        """What the kernel needs to form group ``g``'s field phase from its tier words for ``b0_direction`` (a unit vector
-        in the substrate frame), or ``None`` when the group stores no field or the pair's field scales are both zero:
-        ``(layout, scale, coef, n_iso)``, the stored channels of the basis's twelve (RPK.md 5.3: ``iso_local``,
-        ``iso_P`` xx, yy, xy, xz, yz, ``aniso_G`` (6)) in that order, their places in the words, their scales and their
-        contraction weights in float64 -- dmipy-sim's ``fields.hollow_cylinder.iso_weights`` on the six isotropic
-        channels (``iso_P_zz`` folded in by the trace identity, never formed), dmipy-sim's ``fields.hollow_cylinder.q_of_H``
-        on the six anisotropic ones -- and how many of them are isotropic. A channel that rounds to zero on every row
-        (not stored) contributes nothing."""
+    def _field_spec(self, g, b0_direction, a_iso, a_aniso, n_rows=None):
+        """What the kernel needs to form group ``g``'s field phase from its tier words for ``b0_direction`` -- a unit vector
+        ``(3,)`` in the substrate frame, or an ``(n_rows, 3)`` array of them, one per measurement row of the sequence
+        (``n_rows``, when given, is that row count, refused when the array's does not match it) -- or ``None`` when the
+        group stores no field or the pair's field scales are both zero: ``(layout, scale, coef, n_iso)``, the stored
+        channels of the basis's twelve (RPK.md 5.3: ``iso_local``, ``iso_P`` xx, yy, xy, xz, yz, ``aniso_G`` (6)) in that
+        order, their places in the words, their scales and their contraction weights in float64 -- dmipy-sim's
+        ``fields.hollow_cylinder.iso_weights`` on the six isotropic channels (``iso_P_zz`` folded in by the trace
+        identity, never formed), dmipy-sim's ``fields.hollow_cylinder.q_of_H`` on the six anisotropic ones -- and how
+        many of them are isotropic. One direction gives ``coef`` ``(n_stored,)`` and every row the same phase; one
+        direction per row gives ``coef`` ``(n_rows, n_stored)`` and row ``m`` the phase ``sum_c coef[m, c] channel[c]``.
+        A channel that rounds to zero on every row (not stored) contributes nothing."""
         from .field import iso_weights, q_of_H
         b0 = np.asarray(b0_direction, np.float64)
-        if b0.shape != (3,) or abs(np.linalg.norm(b0) - 1.0) > 1e-6:
-            raise ValueError("b0_direction is a unit vector")
+        if b0.ndim == 1:
+            if b0.shape != (3,) or abs(np.linalg.norm(b0) - 1.0) > 1e-6:
+                raise ValueError("b0_direction is a unit vector")
+        elif b0.ndim == 2 and b0.shape[1] == 3:
+            if n_rows is None:
+                raise ValueError("b0_direction as an (n_rows, 3) array is one direction per measurement row and needs the "
+                                 "sequence's row count; this call states none, so give one direction (3,)")
+            if b0.shape[0] != n_rows:
+                raise ValueError(f"b0_direction holds {b0.shape[0]} directions, one per measurement row, but the sequence "
+                                 f"has {n_rows} rows")
+            norms = np.linalg.norm(b0, axis=1)
+            bad = np.flatnonzero(np.abs(norms - 1.0) > 1e-6)
+            if bad.size:
+                m = int(bad[0])
+                raise ValueError(f"every b0_direction row is a unit vector: row {m} has norm {norms[m]:.12g}")
+        else:
+            raise ValueError("b0_direction is a unit vector (3,) or an (n_rows, 3) array of them, one per measurement row")
         f = self.manifest["groups"][g].get("field")
         if not f or not f.get("stored") or (float(a_iso) == 0.0 and float(a_aniso) == 0.0):
             return None
         layout, scale, names = self._tier_code(g)
-        weight = dict(zip(f["channels"][:6], iso_weights(b0)))
-        weight.update(zip(f["channels"][6:12], q_of_H(b0)))
         iso = [nm for nm in f["channels"][:6] if nm in names]
         aniso = [nm for nm in f["channels"][6:12] if nm in names]
         order = iso + aniso
+        if b0.ndim == 1:
+            weight = dict(zip(f["channels"][:6], iso_weights(b0)))
+            weight.update(zip(f["channels"][6:12], q_of_H(b0)))
+            coef = np.asarray([weight[nm] for nm in order], np.float64)
+        else:
+            rows = []
+            for m in range(b0.shape[0]):
+                weight = dict(zip(f["channels"][:6], iso_weights(b0[m])))
+                weight.update(zip(f["channels"][6:12], q_of_H(b0[m])))
+                rows.append([weight[nm] for nm in order])
+            coef = np.asarray(rows, np.float64)
         return (tuple(layout[names.index(nm)] for nm in order),
                 np.asarray([scale[names.index(nm)] for nm in order], np.float64),
-                np.asarray([weight[nm] for nm in order], np.float64), len(iso))
+                coef, len(iso))
 
     def tier_names(self, partition):
         """The tier columns of ``partition``'s group the kernel reads: the pool and the group's tier words (the contact
@@ -962,8 +989,8 @@ class TimeSegmentLayout:
         ``partition``'s gate, each on the grid (NaN where the layout has no rows): ``pool`` (the weight fraction per
         pool, ``{name: grid}``), ``contact`` (the gated contact term; None without the contact tier),
         ``contact_weight`` (``exp(rho2_over_D contact)`` at the pair's rho2; None without a tissue), ``phase`` and
-        ``phase_std`` (the mean and the spread of the field's phase offset at the pair's field and ``b0_direction``;
-        None without a scanner). The tier words are decoded chunk by chunk on the device, as in :meth:`image`
+        ``phase_std`` (the mean and the spread of the field's phase offset at the pair's field and ``b0_direction`` --
+        one unit vector here, the maps being over the walk and not per measurement row; None without a scanner). The tier words are decoded chunk by chunk on the device, as in :meth:`image`
         (``resident`` as there)."""
         be = self._backend(backend)
         if not self.tiers:
@@ -1038,7 +1065,11 @@ class TimeSegmentLayout:
         device across calls, ``resident=False`` reads and uploads each chunk on its own (one chunk of each column on the
         device at a time, nothing kept), to the same bits. ``tissue`` and ``scanner`` turn the stored tiers into the weights and the field phase of
         :meth:`terms` (the sequence must play the partition's group's gate); both None is the bare image, scaled by the
-        sequence's pathway amplitude. ``b0_direction`` is the field's direction in the substrate frame.
+        sequence's pathway amplitude. ``b0_direction`` is the field's direction in the substrate frame: one unit vector
+        ``(3,)`` for every measurement row, or an ``(n_rows, 3)`` array of them, one per row of the sequence (refused when
+        the count is not the sequence's), so that row ``m``'s field phase is ``sum_c coef[m, c] channel[c]`` -- the
+        coefficients an ``(n_rows, n_stored)`` matrix (twelve channels at most), contracted in the same pass as the
+        gradient phase.
 
         ``delivered`` (:meth:`delivery`, for this sequence) is what a machine plays at each voxel in place of the
         commanded gradient: each row's phase is ``sum_s q_vs . m_s + g0_v . n`` with ``q_vs`` the voxel's delivered
@@ -1067,10 +1098,10 @@ class TimeSegmentLayout:
                 t_layout, t_scale, t_names = t_code
                 i = t_names.index("contact")
                 contact = ((t_layout[i],), t_scale[i:i + 1])
-            fspec = self._field_spec(g, b0_direction, tm[2], tm[3])
+            fspec = _pad_rows(self._field_spec(g, b0_direction, tm[2], tm[3], n_rows=M), M_pad)
             tier = (contact, fspec, np.asarray(tm[0], np.float32), float(tm[1]), float(tm[2]), float(tm[3]), float(tm[4]))
         else:
-            self._field_spec(g, b0_direction, 0.0, 0.0)             # the direction checked whatever the tiers
+            self._field_spec(g, b0_direction, 0.0, 0.0, n_rows=M)    # the direction checked whatever the tiers
         factor = None; bg = None
         names = (f"p_{name}", "w", "tiles")
         if delivered is not None:
@@ -1137,13 +1168,29 @@ class Delivered:
     kappa: np.ndarray = None
 
 
+def _pad_rows(fspec, m):
+    """A per-row field spec -- its coefficients ``coef`` ``(n_rows, n_stored)`` -- padded with zero rows to ``m``
+    measurements (the padded count :meth:`TimeSegmentLayout.image` works in), so a padded row's field phase is zero;
+    a one-direction spec (``coef`` ``(n_stored,)``) or ``None`` is returned as it is."""
+    if fspec is None or getattr(fspec[2], "ndim", 1) != 2 or fspec[2].shape[0] >= m:
+        return fspec
+    layout, scale, coef, n_iso = fspec
+    pad = np.zeros((m,) + coef.shape[1:], np.float64)
+    pad[:coef.shape[0]] = coef
+    return (layout, scale, pad, n_iso)
+
+
 def _field_terms_of_words(tw, fspec, on_torch):
     """``(iso, aniso)`` float64 of every row from its int32 tier words ``tw`` ``(chunk, tile, n_words)``: each stored
     channel's integer shifted out of its word, made float64 and times its scale (exact: a code of at most 24 bits
     times a float32 scale), then weighted by the direction's contraction coefficients and summed in channel order, the
-    products written out (a float32 matmul on a GPU may round its inputs to TF32); ``None`` for a term with no stored channel."""
+    products written out (a float32 matmul on a GPU may round its inputs to TF32); ``None`` for a term with no stored channel.
+    One direction (``coef`` ``(n_stored,)``) gives ``(chunk, tile)``; one per row (``coef`` ``(n_rows, n_stored)``) gives
+    ``(chunk, tile, n_rows)`` with row ``m``'s terms ``c[..., None] * coef[m, :]``, the same products and the same
+    channel order as the one-direction contraction of row ``m``'s direction."""
     layout, scale, coef, n_iso = fspec
     iso = aniso = None
+    per_row = getattr(coef, "ndim", 1) == 2
     for j, (w, off, b) in enumerate(layout):
         x = tw[..., w]
         k = (x << (WORD_BITS - off - b)) >> (WORD_BITS - b)
@@ -1152,7 +1199,7 @@ def _field_terms_of_words(tw, fspec, on_torch):
             c = k.to(torch.float64) * scale[j]
         else:
             c = k.astype(np.float64) * scale[j]
-        t = c * coef[j]
+        t = c[..., None] * coef[:, j] if per_row else c * coef[j]
         if j < n_iso:
             iso = t if iso is None else iso + t
         else:
@@ -1161,8 +1208,9 @@ def _field_terms_of_words(tw, fspec, on_torch):
 
 
 def _field_offset(tw, fspec, a_iso, a_aniso, w, on_torch):
-    """The field's phase offset of every row, float32: ``a_iso iso + a_aniso aniso`` with the terms of
-    :func:`_field_terms_of_words` rounded to float32 first."""
+    """The field's phase offset of every walker, float32: ``a_iso iso + a_aniso aniso`` with the terms of
+    :func:`_field_terms_of_words` rounded to float32 first -- ``(chunk, tile)`` for one direction, ``(chunk, tile,
+    n_rows)`` for one direction per measurement row."""
     iso, aniso = _field_terms_of_words(tw, fspec, on_torch)
     f32 = w.dtype
     fi = iso.to(f32) if on_torch and iso is not None else (iso.astype(f32) if iso is not None else 0.0 * w)
@@ -1203,7 +1251,8 @@ def _row_terms(ph, w, pool, tw, nb, slot, tier, bg, on_torch):
         return ph, w
     contact, fspec, logw_pool, rho_D, a_iso, a_aniso, amp = tier
     if fspec is not None:
-        ph = ph + _field_offset(tw, fspec, a_iso, a_aniso, w, on_torch)[:, :, None]
+        off = _field_offset(tw, fspec, a_iso, a_aniso, w, on_torch)
+        ph = ph + (off[:, :, None] if off.ndim == 2 else off)      # a per-row offset is already (chunk, tile, n_rows)
     if on_torch:
         import torch
         lw, exp = logw_pool[pool.long()], torch.exp
