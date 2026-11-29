@@ -11,7 +11,8 @@ downloaded whole, and every byte fetched is one the replay uses.
     view = pack.view(K=32, voxels=[(20, 20, 20)])              # one voxel's rows at 32 bands: an ordinary ReplayPack
     S, floor, plan = pack.image([seq], settings=[(None, None), (tissue, 3.0)])   # every setting's volume, one pass
 
-The layout is written by dmipy-sim's ``fill.consolidate``.
+The layout is written by dmipy-sim's ``fill.consolidate``, or by its ``consolidate_shard_set`` (rows by voxel and
+sub-cell, index rows that state no pool, events streams as a per-row count and records in row order).
 """
 from __future__ import annotations
 
@@ -31,6 +32,7 @@ from ..phantom.grid import Grid
 __all__ = ["ColumnarPack", "open_columnar", "ColumnSource"]
 
 POOL_KEY = "comp_static"
+EVENT_COUNT_SUFFIX = "_events_count"        #: the per-row column of an events stream ``<c>``: each row's records
 RETRIES = 6
 SLAB_ROWS = 1 << 15         #: rows whose exponential is formed at once in the numpy voxel sums
 _ROWS, _SEGS = 1 << 16, 256                                     # rows and voxel runs padded to multiples: few compiled shapes
@@ -38,6 +40,24 @@ _ROWS, _SEGS = 1 << 16, 256                                     # rows and voxel
 
 def _grid_of(meta):
     return Grid.from_meta(meta["fidelity"]["per_voxel"]["grid"])
+
+
+FLOOR_KEY = "per_voxel.floor_median"        #: the certificate's median per-voxel floor, as ``fidelity.absent`` names it
+
+
+def _floor_of(meta, uri):
+    """``(floor, absent)``: the certificate's median per-voxel floor and None; or None and the ``fidelity.absent`` entry
+    that names it (``{"key": "per_voxel.floor_median", "reason": ...}``) where the certificate states no such floor. A
+    certificate that neither states the floor nor names it absent is refused by name: an unstated floor is never read
+    as zero."""
+    fid = meta.get("fidelity") or {}
+    v = (fid.get("per_voxel") or {}).get("floor_median")
+    if v is not None:
+        return float(v), None
+    entry = next((dict(a) for a in fid.get("absent") or [] if isinstance(a, dict) and a.get("key") == FLOOR_KEY), None)
+    if entry is None:
+        raise ValueError(f"{uri}: the certificate states no fidelity.{FLOOR_KEY} and does not list it under fidelity.absent")
+    return None, entry
 
 
 class ColumnSource:
@@ -160,7 +180,8 @@ def _jax_voxel_sums():
 class ColumnarPack:
     """A pack in the columnar layout, open by reference. ``meta`` is the merged pack's header, ``columns`` the byte
     layout of every column (its parts), ``index`` the row range of every (voxel, pool), ``grid`` the certificate's
-    grid, ``floor`` the certificate's median per-voxel floor.
+    grid, ``floor`` the certificate's median per-voxel floor -- None where the certificate states none and names it
+    under ``fidelity.absent`` (:attr:`floor_absent` is then that entry, its reason with it).
 
     A :meth:`view` is a :class:`~dmipy_replay.replay.replay.ReplayPack`; :attr:`IMAGE_BACKENDS` are the reductions
     :meth:`image` can form its voxel sums with, ``"numpy"`` (the default) and ``"jax"``."""
@@ -177,10 +198,10 @@ class ColumnarPack:
         if any("codec" in r for _, ranges in codec.container_ranges(self.meta) for r in ranges):
             raise NotImplementedError(f"{uri}: the columnar layout reads fixed-width band ranges only; this pack stores a range "
                                       f"under the {codec.CODEC!r} codec (read it from a .rpk file)")
-        self.index = json.loads(self.src.text("index.json"))
+        self.index = json.loads(self.src.text("index.json")); self._edges = {}
         self.n_rows = int(self.index["n_rows"]); self.band_groups = list(self.index["band_groups"]); self.path_groups = list(self.index.get("path_groups", []))
         self.grid = _grid_of(self.meta)
-        self.floor = float(self.meta["fidelity"]["per_voxel"]["floor_median"])
+        self.floor, self.floor_absent = _floor_of(self.meta, uri)
         self.K = int(self.meta["compression"]["K"])
         self.susceptibility_field
 
@@ -212,24 +233,50 @@ class ColumnarPack:
         from .replay import declared_susceptibility_field
         return declared_susceptibility_field(self.meta, has_field=bool(self.path_groups))
 
+    def planning_floor(self, floor=None):
+        """``(floor, source)``: the Monte-Carlo floor the band and mode rules and the truncation budget are held to --
+        ``floor`` where the caller states one (its source ``"floor= (the caller's)"``), else the certificate's median
+        per-voxel floor (``fidelity.per_voxel.floor_median``). A voxel's floor is larger than a shard's, so a layout
+        whose per-voxel floor is absent (:attr:`floor_absent`) is not planned on ``fidelity.floor_max``: with no
+        ``floor`` stated, planning is refused by name (``plan_needs_voxel_floor``). A view that asks for no planning
+        (:meth:`view`, every stored band) opens and reads without one."""
+        if floor is not None:
+            floor = float(floor)
+            if not np.isfinite(floor) or floor <= 0.0:
+                raise ValueError(f"floor={floor!r}: a stated floor is a positive, finite number")
+            return floor, "floor= (the caller's)"
+        if self.floor is not None:
+            return self.floor, f"fidelity.{FLOOR_KEY}"
+        reason = (self.floor_absent or {}).get("reason")
+        raise ValueError(f"plan_needs_voxel_floor: {self.uri}: fidelity.{FLOOR_KEY} is absent ({reason}), and a voxel's "
+                         "floor is larger than a shard's, so planning the bands and modes on fidelity.floor_max would "
+                         "choose too few and the stated error would not hold; state the per-voxel floor (floor=...) or "
+                         "read a view with no planning (every stored band)")
+
+    def truncation_budget_for(self, floor=None):
+        """What a waveform may cost this layout in band truncation (:func:`~dmipy_replay.replay.replay.truncation_budget`):
+        its ``fidelity.target_floor`` less its other certified terms; a layout that states no cap is held to its
+        :meth:`planning_floor` (``floor`` the caller's, where stated)."""
+        from .replay import truncation_budget
+        stated_cap = (self.meta.get("fidelity") or {}).get("target_floor") is not None
+        fl, src = (None, None) if stated_cap else self.planning_floor(floor)      # a stated cap reads no floor
+        return truncation_budget(self.meta, floor=fl, floor_source=src)
+
     @property
     def truncation_budget(self):
-        """What a waveform may cost this layout in band truncation (:func:`~dmipy_replay.replay.replay.truncation_budget`):
-        its ``fidelity.target_floor`` less its other certified terms; a layout that states no cap is held to its median
-        per-voxel floor."""
-        from .replay import truncation_budget
-        return truncation_budget(self.meta, floor=self.floor, floor_source="fidelity.per_voxel.floor_median")
+        """:meth:`truncation_budget_for` with no floor stated by the caller."""
+        return self.truncation_budget_for()
 
     # ---- the plan: what an acquisition needs, before any byte moves
-    def bands_for(self, seq, tol=0.25):
-        """``(K', error)``: the fewest stored band groups whose truncation costs less than ``tol`` x the pack's median
-        floor on every measurement, and that truncation's bound, by the rule of :mod:`~dmipy_replay.replay.planning`
+    def bands_for(self, seq, tol=0.25, *, floor=None):
+        """``(K', error)``: the fewest stored band groups whose truncation costs less than ``tol`` x the pack's
+        :meth:`planning_floor` (``floor`` the caller's, where stated) on every measurement, and that truncation's bound, by the rule of :mod:`~dmipy_replay.replay.planning`
         (:func:`~dmipy_replay.replay.planning.band_tail` and :func:`~dmipy_replay.replay.planning.fewest`): the stored bands
         between ``K'`` and ``K`` at the manifest's per-band variance of the worst populated voxel, and the bands beyond
         the layout's envelope (its ``band_hz``, at most the ``K`` it stores; never read) at the free bridge's variance at
         the walk's diffusivity, in closed form to infinity
         (:func:`~dmipy_replay.replay.compression.band_phase_variances`), which bounds every restricted walk's. A waveform
-        whose cost there exceeds :attr:`truncation_budget` is refused by name; the walk is not read."""
+        whose cost there exceeds :meth:`truncation_budget_for` is refused by name; the walk is not read."""
         from .envelope import Envelope
         from .planning import band_tail, fewest
         from .compression import band_phase_variances
@@ -241,7 +288,8 @@ class ColumnarPack:
             raise ValueError("the layout records no diffusivity, so the truncation beyond its stored bands cannot be bounded")
         pb, total = band_phase_variances(G, float(seq.dt), self.T_window, K, float(D))
         beyond = 0.5 * np.clip(total - pb.sum(axis=1), 0.0, None)                  # the bands never read, per measurement
-        budget = self.truncation_budget
+        fl = self.planning_floor(floor)[0]                                        # plan_needs_voxel_floor where none is stated
+        budget = self.truncation_budget_for(floor)
         if beyond.max() > budget["budget"]:
             if budget["budget"] == 0.0:
                 from .replay import zero_budget_message
@@ -253,7 +301,7 @@ class ColumnarPack:
                              "certified terms)")
         var = np.asarray(self.meta["columnar"].get("band_variance_max") or self.meta["columnar"]["band_variance"], np.float64).T   # (K, 3)
         tail = (band_tail(G, seq.dt, [(self.T_window, None)], var[:K]) + beyond[:, None]).max(axis=0)
-        return fewest(tail, [g for g in self.band_groups if g <= K] or [K], tol * self.floor)
+        return fewest(tail, [g for g in self.band_groups if g <= K] or [K], tol * fl)
 
     def bands_for_envelope(self, envelope):
         """``K'``: the fewest stored band groups holding the band of ``envelope`` (an
@@ -273,10 +321,11 @@ class ColumnarPack:
                              f"{own.name!r}, {own.band_hz:.4g} Hz): it was built for a narrower band")
         return int(next(g for g in self.band_groups if g >= need))
 
-    def modes_for(self, seq, scanner, tissue, tol=0.25):
+    def modes_for(self, seq, scanner, tissue, tol=0.25, *, floor=None):
         """``(M, error)``: the fewest stored field modes for a replay at the scanner's field with the tissue's chi (0
         when :func:`~dmipy_replay.replay.replay.field_term` resolves the pair to no field term), by the rule of
-        :mod:`~dmipy_replay.replay.planning` (:func:`~dmipy_replay.replay.planning.mode_tail`) on the manifest's per-mode variance."""
+        :mod:`~dmipy_replay.replay.planning` (:func:`~dmipy_replay.replay.planning.mode_tail`) on the manifest's per-mode
+        variance, held to ``tol`` x :meth:`planning_floor` (``floor`` the caller's, where stated)."""
         from .replay import field_term
         from .planning import mode_tail, fewest
         f = field_term(self.susceptibility_field, tissue, scanner)
@@ -287,7 +336,7 @@ class ColumnarPack:
         gate = seq.effective_gate if seq.gate is None else seq.gate
         var = np.asarray(self.meta["columnar"]["path_mode_variance"], np.float64).sum(axis=0)
         tail = mode_tail(gate, seq.dt, [(self.T_window, None)], self.path_groups[-1], var, f.B0, abs(f.chi_iso) + abs(f.chi_aniso))
-        return fewest(tail, self.path_groups, tol * self.floor)
+        return fewest(tail, self.path_groups, tol * self.planning_floor(floor)[0])
 
     def _tiers_of(self, tissue):
         contact = tissue is not None and (tissue.rho2 is not None or tissue.rho1 is not None)
@@ -295,21 +344,48 @@ class ColumnarPack:
         return contact, relax
 
     def _plan(self, K, eK, M, eM, contact, relax, voxels):
+        """The plan's rows, columns and bytes. ``bytes`` is the per-row columns' bytes over the rows; a layout with
+        events streams adds ``events_bytes`` (the records' bytes from the index's offsets, :meth:`_events_bytes`) and
+        ``events_bytes_source``. Where the index states no offset at a range's edge the records' bytes are not known
+        before a byte moves: ``events_bytes`` is None, ``bytes`` counts the per-row columns only, and
+        ``events_bytes_source`` says so."""
         ranges = self.rows_of(voxels); rows = sum(e - s for s, e in ranges)
         names = self._names(K, M, contact, relax)
-        per_row = sum(int(np.prod(self.columns[n]["shape"][1:], dtype=np.int64)) * np.dtype(self.columns[n]["dtype"]).itemsize for n in names)
-        return dict(K=K, band_error=eK, modes=M, mode_error=eM, contact=contact, relaxation=relax, rows=rows,
-                    bytes=per_row * rows, bytes_per_row=per_row, columns=names)
+        per_row = sum(self._rowbytes(n) for n in names)
+        streams = self._event_streams()
+        out = dict(K=K, band_error=eK, modes=M, mode_error=eM, contact=contact, relaxation=relax, rows=rows,
+                   bytes=per_row * rows, bytes_per_row=per_row,
+                   columns=names + [r for recs in streams.values() for r in recs])
+        if streams:                                                    # a layout of no events stream reads no records
+            ev = self._events_bytes(ranges)
+            if ev is None:
+                out.update(events_bytes=None, events_bytes_source="not stated by index.rows[*].events at these rows' "
+                                                                  "edges; bytes counts the per-row columns only")
+            else:
+                out.update(bytes=out["bytes"] + ev, events_bytes=ev, events_bytes_source="index.rows[*].events")
+        return out
 
-    def plan(self, seq, *, tissue=None, scanner=None, tol=0.25, voxels=None):
-        """What a replay of ``seq`` reads: bands, field modes, tiers, rows and bytes -- before any byte moves. A
-        waveform outside the envelope the layout is certified for is refused first
-        (:func:`~dmipy_replay.replay.replay.check_acquisition_envelope`)."""
+    def _rowbytes(self, name):
+        c = self.columns[name]
+        return int(np.prod(c["shape"][1:], dtype=np.int64)) * np.dtype(c["dtype"]).itemsize
+
+    def plan(self, seq, *, tissue=None, scanner=None, tol=0.25, voxels=None, floor=None):
+        """What a replay of ``seq`` reads: bands, field modes, tiers, rows and bytes -- before any byte moves -- and the
+        floor they were planned against where the caller states it (``floor``, ``floor_source``; :meth:`planning_floor`;
+        a plan on the layout's own ``fidelity.per_voxel.floor_median`` carries neither). A waveform outside the
+        envelope the layout is certified for is refused first
+        (:func:`~dmipy_replay.replay.replay.check_acquisition_envelope`); a layout that states no per-voxel floor is
+        refused by name (``plan_needs_voxel_floor``) unless the caller states one (``floor=``), recorded as the
+        caller's."""
         from .replay import check_acquisition_envelope, field_envelope_of, field_term
         f = field_term(self.susceptibility_field, tissue, scanner, field_envelope_of(self.meta))
         check_acquisition_envelope(self.meta, seq, field_active=f.active)
-        K, eK = self.bands_for(seq, tol); M, eM = self.modes_for(seq, scanner, tissue, tol)
-        return self._plan(K, eK, M, eM, *self._tiers_of(tissue), voxels)
+        fl, src = self.planning_floor(floor)
+        K, eK = self.bands_for(seq, tol, floor=floor); M, eM = self.modes_for(seq, scanner, tissue, tol, floor=floor)
+        out = self._plan(K, eK, M, eM, *self._tiers_of(tissue), voxels)
+        if floor is not None:                       # a floor the layout does not state is recorded with the plan
+            out.update(floor=fl, floor_source=src)
+        return out
 
     def plan_for_envelope(self, envelope, *, tissue=None, scanner=None, voxels=None):
         """What a replay of ANY waveform inside ``envelope`` reads (an :class:`~dmipy_replay.replay.envelope.Envelope`;
@@ -347,18 +423,19 @@ class ColumnarPack:
         return names
 
     # ---- rows
+    def _index_rows(self, voxels=None, pools=None):
+        """The index rows of the voxels (ijk triples; all when None) and pools asked for. A row that states no ``pool``
+        (a voxel's rows of every pool, as a shard-set layout indexes them) is taken whenever its voxel is."""
+        want = None if voxels is None else {tuple(int(x) for x in v) for v in voxels}
+        pools = None if pools is None else {int(p) for p in pools}
+        return [r for r in self.index["rows"]
+                if (want is None or tuple(r["ijk"]) in want) and (pools is None or "pool" not in r or int(r["pool"]) in pools)]
+
     def rows_of(self, voxels=None, pools=None):
         """Contiguous row ranges ``(start, end)`` of the voxels (ijk triples; all when None) and pools asked for,
-        adjacent ranges merged; a (voxel, pool) walked in two passes has two."""
-        rs = []
-        want = None if voxels is None else {tuple(int(x) for x in v) for v in voxels}
-        for r in self.index["rows"]:
-            if (want is None or tuple(r["ijk"]) in want) and (pools is None or r["pool"] in pools):
-                if rs and rs[-1][1] == r["start"]:
-                    rs[-1] = (rs[-1][0], r["end"])
-                else:
-                    rs.append((r["start"], r["end"]))
-        return rs
+        adjacent ranges merged; a (voxel, pool) walked in two passes has two. A voxel whose index row states no pool
+        has its rows of every pool here; :meth:`view` keeps the pools asked for among them."""
+        return self.group_ranges(self._index_rows(voxels, pools))
 
     def _parts(self, c):
         if "parts" in c:
@@ -393,17 +470,125 @@ class ColumnarPack:
             out[n] = np.concatenate(parts, axis=0) if len(parts) > 1 else parts[0]
         return out
 
+    # ---- events streams: ``<c>_events_count`` per row, the records ``<c>_events_*`` in row order, the index's offsets
+    def _event_streams(self):
+        """``{c: [record columns]}`` of the layout's events streams: every column whose ``count`` names ``<c>_events_count``."""
+        out = {}
+        for n, c in self.columns.items():
+            if not c["per_row"] and c.get("count"):
+                cnt = c["count"]
+                if not cnt.endswith(EVENT_COUNT_SUFFIX) or cnt not in self.columns:
+                    raise ValueError(f"column {n!r}: its count column {cnt!r} is not a per-row '<c>{EVENT_COUNT_SUFFIX}' of the layout")
+                out.setdefault(cnt[:-len(EVENT_COUNT_SUFFIX)], []).append(n)
+        return out
+
+    def _event_edges(self, c):
+        """``(rows, offsets)``, sorted: the record offset of stream ``c`` at every row the index states one at (the edges of
+        each voxel and sub-cell, ``index.rows[*].events``), and 0 at row 0."""
+        if c not in self._edges:
+            m = {0: 0}
+            for r in self.index["rows"]:
+                ev = (r.get("events") or {}).get(c)
+                if ev is not None:
+                    at = r.get("sub") or [r["start"], r["end"]]
+                    if len(at) != len(ev):
+                        raise ValueError(f"index row {r['ijk']}: {len(ev)} offsets of events stream {c!r} for {len(at)} row edges")
+                    m.update(zip((int(a) for a in at), (int(e) for e in ev)))
+            rows = np.array(sorted(m), np.int64)
+            self._edges[c] = (rows, np.array([m[int(x)] for x in rows], np.int64))
+        return self._edges[c]
+
+    def _event_offset(self, c, row):
+        """The record offset of stream ``c`` at ``row``: the index's where it states one there, else the index's at the
+        last edge before ``row`` plus the counts of the rows between (one range read of ``<c>_events_count``)."""
+        rows, offs = self._event_edges(c)
+        i = int(np.searchsorted(rows, row, side="right")) - 1
+        a, off = int(rows[i]), int(offs[i])
+        if a == row:
+            return off
+        cnt = self.columns_over([c + EVENT_COUNT_SUFFIX], [(a, int(row))])[c + EVENT_COUNT_SUFFIX]
+        return off + int(np.asarray(cnt, np.int64).sum())
+
+    def _events_bytes(self, ranges):
+        """The bytes of the events records of the rows ``ranges``, from the index's offsets alone; None where a range
+        does not begin and end on rows the index states offsets at."""
+        total = 0
+        for c, recs in self._event_streams().items():
+            rows, offs = self._event_edges(c)
+            at = dict(zip(rows.tolist(), offs.tolist()))
+            for s, e in ranges:
+                if s not in at or e not in at:
+                    return None
+                total += (at[e] - at[s]) * sum(self._rowbytes(r) for r in recs)
+        return total
+
+    def _attach_events(self, arrays, ranges, keep_pools, per_row):
+        """The events streams of the rows ``ranges`` put into a view's ``arrays`` in place: each ``<c>_events_count``
+        (read per row) replaced by ``<c>_events_offsets`` from 0 (the record columns' ``offsets_dtype``) and the
+        records of those rows, each range's one byte range per record column from its offset. With ``keep_pools`` the
+        rows whose ``comp_static`` is one of them are kept, of every per-row column and every stream."""
+        streams = self._event_streams()
+        counts = {c: np.asarray(arrays.pop(c + EVENT_COUNT_SUFFIX), np.int64) for c in streams}
+        records, jobs, keys = {}, [], []
+        for c, recs in streams.items():
+            firsts = [self._event_offset(c, s) for s, _ in ranges]
+            at, spans = 0, []
+            for (s, e), first in zip(ranges, firsts):
+                spans.append((first, int(counts[c][at:at + (e - s)].sum()))); at += e - s
+            for name in recs:
+                col = self.columns[name]; parts = self._parts(col)
+                if len(parts) != 1:
+                    raise ValueError(f"events records {name!r}: {len(parts)} parts; a record column is one file")
+                p, rb = parts[0], self._rowbytes(name)
+                for first, k in spans:
+                    if k:
+                        jobs.append((p["file"], p["data_offset"] + first * rb, k * rb)); keys.append(name)
+        raws = iter(self.src.read_many(jobs)) if jobs else iter(())
+        got = {}
+        for name in keys:
+            got.setdefault(name, []).append(next(raws))
+        for c, recs in streams.items():
+            for name in recs:
+                col = self.columns[name]; dt = np.dtype(col["dtype"]); tail = tuple(col["shape"][1:])
+                records[name] = np.frombuffer(b"".join(got.get(name, [])), dt).reshape((-1,) + tail)
+        if keep_pools is not None:
+            keep = np.isin(np.asarray(arrays[POOL_KEY]).astype(np.int64), keep_pools)
+            for n in per_row:
+                if n in arrays:
+                    arrays[n] = arrays[n][keep]
+            for c, recs in streams.items():
+                rk = np.repeat(keep, counts[c])
+                for name in recs:
+                    records[name] = records[name][rk]
+                counts[c] = counts[c][keep]
+        for c, recs in streams.items():
+            off_dt = np.dtype(self.columns[recs[0]].get("offsets_dtype", "int64"))
+            arrays[c + "_events_offsets"] = np.r_[0, np.cumsum(counts[c])].astype(off_dt)
+        arrays.update(records)
+
     # ---- views
     def view(self, *, K=None, modes=0, voxels=None, pools=None, contact=False, relaxation=True, ranges=None):
         """A :class:`~dmipy_replay.replay.replay.ReplayPack` of the rows and bands asked for: ``K`` bands (rounded up to a stored group; the
-        pack's K when None), ``modes`` field modes (0: the field tier left out), the contact tier with ``contact``."""
+        pack's K when None), ``modes`` field modes (0: the field tier left out), the contact tier with ``contact``.
+        ``pools`` keeps those pools' rows: by the index where its rows state a pool, else by the per-row
+        ``comp_static`` column over the voxels' rows (every row of the voxels is then read). Every events stream
+        (RPK.md 9.5.7) is the records of the rows read and their ``<c>_events_offsets`` from 0, as a pack holds them."""
+        ranges_given = ranges
         ranges = self.rows_of(voxels, pools) if ranges is None else ranges
         K = self.K if K is None else int(K)
         K_read = next((g for g in self.band_groups if g >= K), self.band_groups[-1])
         M_read = 0 if not modes else next((g for g in self.path_groups if g >= modes), self.path_groups[-1])
-        tables = [n for n, c in self.columns.items() if not c["per_row"] and (contact or not n.startswith("blt_")) and (M_read or n != "susc_path_scale")]
-        names = self._names(K_read, M_read, contact, relaxation) + tables
-        arrays = self.columns_over(names, ranges)
+        tables = [n for n, c in self.columns.items() if not c["per_row"] and "count" not in c
+                  and (contact or not n.startswith("blt_")) and (M_read or n != "susc_path_scale")]
+        per_row = self._names(K_read, M_read, contact, relaxation)
+        keep_pools = None
+        if pools is not None and ranges_given is None and any("pool" not in r for r in self._index_rows(voxels, pools)):
+            if POOL_KEY not in self.columns:                        # the index does not split these voxels by pool
+                raise ValueError(f"pools={sorted(pools)}: the index states no pool for these voxels and the layout has no "
+                                 f"{POOL_KEY!r} column to select the pools' rows by")
+            keep_pools = sorted(int(p) for p in pools)
+        arrays = self.columns_over(per_row + tables, ranges)
+        self._attach_events(arrays, ranges, keep_pools, [n for n in per_row if n in arrays])
         if "pos_band_scale" in arrays:
             arrays["pos_band_scale"] = np.ascontiguousarray(arrays["pos_band_scale"][..., :K_read])
         else:                                                              # the float coefficients: the ends and the groups as one array
@@ -488,23 +673,25 @@ class ColumnarPack:
 
     # ---- the image loop
     def image(self, seq, *, tissue=None, scanner=None, settings=None, tol=0.25, voxels=None, chunk_rows=2_000_000,
-              backend="numpy", progress=None):
+              backend="numpy", progress=None, floor=None):
         """``(S, floor, plan)``: the signal of every voxel of the grid under ``seq`` (one sequence or a list, their
         measurements side by side; NaN where the pack has none, and outside ``voxels`` when given), the
-        certificate's floor beside it (the worst pool's), and the plan with what was read. One pass over the rows:
+        certificate's floor beside it (the worst pool's; NaN in every voxel of a layout that stores no per-voxel
+        certificate), and the plan with what was read. One pass over the rows:
         each walker's phase and weight (:meth:`ReplayPack.walker_phases`) on the host, the exponential and the sum
         over each voxel's rows by ``backend`` (:attr:`IMAGE_BACKENDS`). With ``settings`` (a list of ``(tissue,
         scanner)``) every setting's volume comes from the same pass -- the settings differ only in what is applied
         to the rows -- and ``S`` gains a leading axis. ``progress(rows, bytes, seconds)`` is called after every
         row group. ``seq`` a :class:`~dmipy_replay.replay.study.Study` is :meth:`image_study`'s. ``backend`` is
-        ``"numpy"`` unless ``"jax"`` (the ``jax`` extra) is stated."""
+        ``"numpy"`` unless ``"jax"`` (the ``jax`` extra) is stated. The rows are
+        planned (:meth:`plan`): a layout that states no per-voxel floor needs ``floor=`` stated."""
         from .study import Study
         if isinstance(seq, Study):
-            return self.image_study(seq, tol=tol, chunk_rows=chunk_rows, backend=backend, progress=progress)
+            return self.image_study(seq, tol=tol, chunk_rows=chunk_rows, backend=backend, progress=progress, floor=floor)
         sums_of = self.IMAGE_BACKENDS[backend]()
         seqs = list(seq) if isinstance(seq, (list, tuple)) else [seq]
         multi = settings is not None; settings = list(settings) if multi else [(tissue, scanner)]
-        t0 = time.time(); plans = [self.plan(s, tissue=t_, scanner=B_, tol=tol, voxels=voxels) for s in seqs for t_, B_ in settings]
+        t0 = time.time(); plans = [self.plan(s, tissue=t_, scanner=B_, tol=tol, voxels=voxels, floor=floor) for s in seqs for t_, B_ in settings]
         plan = max(plans, key=lambda p: (p["K"], p["modes"]))
         plan = dict(plan, K=max(p["K"] for p in plans), modes=max(p["modes"] for p in plans), contact=any(p["contact"] for p in plans), settings=len(settings))
         self.src.bytes_read = self.src.requests = 0
@@ -526,22 +713,24 @@ class ColumnarPack:
             if progress:
                 progress(rows, self.src.bytes_read, time.time() - t0)
         S = np.full((len(settings), n_vox, n_meas), np.nan); m = den > 0; S[:, m] = np.abs(num[:, m] / den[m][None, :, None])
-        floor = np.full(n_vox, np.nan); cert = self.columns_over(["voxel_ijk", "voxel_certificate"], [(0, 0)])
-        vi = np.ravel_multi_index(np.asarray(cert["voxel_ijk"]).T, self.grid.shape)
-        fl = np.asarray(cert["voxel_certificate"])[:, :, 1]; known = np.isfinite(fl).any(axis=1)
-        floor[vi[known]] = np.nanmax(fl[known], axis=1)
+        floor = np.full(n_vox, np.nan)
+        if "voxel_certificate" in self.columns:                        # a layout of no per-voxel certificate states no floor
+            cert = self.columns_over(["voxel_ijk", "voxel_certificate"], [(0, 0)])
+            vi = np.ravel_multi_index(np.asarray(cert["voxel_ijk"]).T, self.grid.shape)
+            fl = np.asarray(cert["voxel_certificate"])[:, :, 1]; known = np.isfinite(fl).any(axis=1)
+            floor[vi[known]] = np.nanmax(fl[known], axis=1)
         plan.update(bytes_read=self.src.bytes_read, requests=self.src.requests, seconds=time.time() - t0, rows=rows)
         S = S.reshape((len(settings),) + tuple(self.grid.shape) + (n_meas,))
         return (S if multi else S[0]), floor.reshape(self.grid.shape), plan
 
-    def image_study(self, study, *, tol=0.25, chunk_rows=2_000_000, backend="numpy", progress=None):
+    def image_study(self, study, *, tol=0.25, chunk_rows=2_000_000, backend="numpy", progress=None, floor=None):
         """``(S, floor, plan)`` for a :class:`~dmipy_replay.replay.study.Study` (dmipy-sim#297): ``S`` is
         ``(pairs, *grid, n_meas)``, ``floor`` ``(pairs, *grid)`` the split-half floor of each volume (the rows of a
         voxel in two halves, ``max_m |S_a - S_b| / 2`` on the S0-normalised signal), ``plan`` what was read. One pass
         over the rows: per row group the primitives of every acquisition once (the bands and the path channel
         contracted, the exposures and the contact read), on the device; every (tissue, scanner) pair then an
         elementwise term and two segment sums. ``backend`` is where the sums run: ``"numpy"`` (the default) or ``"jax"``
-        (the ``jax`` extra, in double precision on its default device), where it is stated."""
+        (the ``jax`` extra, in double precision on its default device), where it is stated. ``floor`` is :meth:`plan`'s."""
         import functools
         if backend not in ("numpy", "jax"):
             raise ValueError(f"backend is 'numpy' or 'jax', got {backend!r}")
@@ -556,7 +745,7 @@ class ColumnarPack:
             put, f64 = np.asarray, np.float64
         try:
             pairs = [study.resolved(k) for k in range(len(study))]
-            plans = [self.plan(a.waveform, tissue=t_, scanner=s_, tol=tol) for a in study.protocol for t_, s_ in pairs]
+            plans = [self.plan(a.waveform, tissue=t_, scanner=s_, tol=tol, floor=floor) for a in study.protocol for t_, s_ in pairs]
             plan = dict(plans[0], K=max(p["K"] for p in plans), modes=max(p["modes"] for p in plans), contact=any(p["contact"] for p in plans),
                         relaxation=any(p["relaxation"] for p in plans), settings=len(pairs), study=study.to_meta())
             self.src.bytes_read = self.src.requests = 0; t0 = time.time()

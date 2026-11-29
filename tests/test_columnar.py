@@ -35,6 +35,17 @@ def test_a_low_band_acquisition_reads_fewer_bytes():
     assert lean["K"] < whole["K"] == lay.K and lean["bytes"] < whole["bytes"]
 
 
+def test_a_plan_on_the_layouts_own_floor_states_no_floor_or_events_keys():
+    """A layout that states its per-voxel floor and stores no events stream is planned as it states: the plan carries
+    no ``floor``/``floor_source`` (only a caller's ``floor=`` is recorded) and no ``events_*`` keys."""
+    lay = open_columnar(str(DATA / "columnar_quant"))
+    p = lay.plan(SEQS["pgse_short"])
+    assert not {"floor", "floor_source", "events_bytes", "events_bytes_source"} & set(p)
+    q = lay.plan(SEQS["pgse_short"], floor=lay.floor)
+    assert q["floor"] == lay.floor and q["floor_source"] == "floor= (the caller's)"
+    assert {k: q[k] for k in p} == p
+
+
 @pytest.mark.parametrize("name", LAYOUTS)
 @pytest.mark.parametrize("key", sorted(SEQS))
 def test_the_image_is_sims(name, key):
