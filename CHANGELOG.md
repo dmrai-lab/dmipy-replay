@@ -5,6 +5,15 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- **A time-segment image takes one B0 direction per measurement row.** `TimeSegmentLayout.image(..., b0_direction=...)`
+  accepts an `(n_rows, 3)` array of unit directions, one per measurement row of the sequence, alongside the single unit
+  vector `(3,)` it took before (unchanged): the field contraction's coefficients become an `(n_rows, n_stored)` matrix
+  (`iso_weights` and `q_of_H` of each row) and row `m`'s field phase is `sum_c coef[m, c] channel[w, c]`, formed in the
+  same pass as the gradient phase on every backend (numpy, JAX, torch), so a rotation series with B0 fixed in the
+  scanner costs one data pass instead of one per angle. A 36-row sequence imaged at 36 directions in one call is
+  bit-equal, row by row, to 36 single-direction calls; a row count that is not the sequence's and a direction row that
+  is not unit length are refused by name. `tier_maps` still takes one direction (its maps are over the walk, not per
+  measurement row).
 - **The columnar reader opens a shard-set layout.** A view of `open_columnar` carries each events stream the layout
   stores (`<c>_events_count` per row, the records `<c>_events_*` with their `count` and `offsets_dtype`, the record
   offsets in `index.rows[*].events`) as a pack holds it: the records of the rows read, one byte range per record column
