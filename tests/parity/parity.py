@@ -191,6 +191,10 @@ def record(out_dir, spelling, groups=None):
 
 
 # --------------------------------------------------------------------------------------------- record vs record
+#: The intended changes since the reference (``changes.json`` beside this file): each pins one entry's EXACT new
+#: value, with the version and the reason. A pinned entry passes only at exactly that value; any other drift, even
+#: one ulp, is a difference. No tolerance, and the record is never refreshed.
+CHANGES = json.loads((HERE / "changes.json").read_text())["changes"] if (HERE / "changes.json").exists() else []
 def _load(d, group):
     import numpy as np
     j = json.loads((Path(d) / f"{group}.json").read_text())
@@ -210,18 +214,26 @@ def compare(ref_dir, new_dir, group):
         return "pending", [b["reason"]]
     if b.get("status") != "ok":
         return "failed", [b.get("stderr", "")[-3000:]]
-    diffs = []
+    diffs, intended = [], []
     ea, eb = a["entries"], b["entries"]
+    pinned = {c["key"]: c for c in CHANGES if c["group"] == group}
     for k in sorted(set(ea) | set(eb)):
         if k not in eb:
             diffs.append(f"{k}: missing")
         elif k not in ea:
             diffs.append(f"{k}: not in the reference")
         elif {**ea[k], "npz": None} != {**eb[k], "npz": None}:
-            diffs.append(f"{k}: {json.dumps(ea[k])[:300]} != {json.dumps(eb[k])[:300]}")
+            c = pinned.get(k)
+            if c is not None and {**eb[k], "npz": None} == {**c["entry"], "npz": None}:
+                intended.append(f"{k}: changed (intended, {c['version']}: {c['reason']})")
+            else:
+                diffs.append(f"{k}: {json.dumps(ea[k])[:300]} != {json.dumps(eb[k])[:300]}"
+                             + (" (an intended change pins another value)" if c is not None else ""))
         elif ea[k]["kind"] == "array" and not np.array_equal(a["arrays"][k], b["arrays"][k], equal_nan=True):
             diffs.append(f"{k}: the arrays differ")
-    return ("identical" if not diffs else "DIFFERENT"), diffs
+    if diffs:
+        return "DIFFERENT", diffs + intended
+    return ("intended" if intended else "identical"), intended
 
 
 def compare_records(ref_dir, other_dir, groups=None):
@@ -233,7 +245,7 @@ def compare_records(ref_dir, other_dir, groups=None):
         print(f"{group:24s} {status:10s}")
         for d in diffs[:10]:
             print("    " + d)
-        worst |= status != "identical"
+        worst |= status not in ("identical", "intended")
     return worst
 
 

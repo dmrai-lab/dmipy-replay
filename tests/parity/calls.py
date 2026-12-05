@@ -6,6 +6,7 @@ A value is an array, a number, a string, ``None``, bytes (recorded by their sha2
 its backend, so a different package default (the image and pose backends are NumPy in dmipy-replay) does not
 change what is compared."""
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -34,8 +35,15 @@ R1 = _rot([1.0, 2.0, 0.5], 0.7)
 R2 = _rot([0.0, 1.0, 1.0], -1.1)
 
 
+def _opt_in(fn):
+    """The test packs state no certificate: a reader that refuses an uncertified pack (dmipy-replay >= 0.3,
+    RPK.md 9.4 rule 4) reads them by its opt-in; an older reader has no opt-in and reads them as before, so the
+    reference record is unchanged."""
+    return {"allow_uncertified": True} if "allow_uncertified" in inspect.signature(fn).parameters else {}
+
+
 def _pack(api, name):
-    return api.read_rpk(str(DATA / f"{name}.rpk"))
+    return api.read_rpk(str(DATA / f"{name}.rpk"), **_opt_in(api.read_rpk))
 
 
 def _pgse(api, T, dirs=((0.0, 0.0, 1.0),), b=B, n_t=None):
@@ -361,7 +369,7 @@ def g08_phantom(api):
     cyl = str(DATA / "cylinder.rpk")
     wpk = str(DATA / "windows.rpk")
     grid = _grid(api, (2, 2, 1))
-    sub = api.PackSubstrate(cyl, m0=0.7, name="cyl")
+    sub = api.PackSubstrate(cyl, m0=0.7, name="cyl", **_opt_in(api.PackSubstrate))
     frac = np.ones((2, 2, 1), np.float32)
     ph = api.Phantom.compose(grid, fractions={sub: frac}, orientation={sub: api.Watson(mu=np.broadcast_to([0.0, 0.0, 1.0], (2, 2, 1, 3)), kappa=8.0)},
                              remainder=api.Inert(name="bg"))
@@ -375,9 +383,9 @@ def g08_phantom(api):
         path = os.path.join(tmp, "p.rph")
         ph.write(path, id="parity/watson", license="CC0-1.0", citation="parity", embed=True)
         out["watson/rph"] = _file(path)
-        back = api.Phantom.read(path)
+        back = api.Phantom.read(path, **_opt_in(api.Phantom.read))
         out["watson/read/replay"] = back.replay(seq)
-        f = api.read_rph(path)
+        f = api.read_rph(path, **_opt_in(api.read_rph))
         out["watson/read/n_voxels"] = f.n_voxels
         out["watson/read/voxel_index"] = np.asarray(f.voxel_index)
         out["watson/read/geometric_fraction"] = np.asarray(f.geometric_fraction)
@@ -392,7 +400,7 @@ def g08_phantom(api):
     c = np.zeros(SH + (45,), np.float32)
     c[..., 0] = 1.0 / np.sqrt(4 * np.pi)
     c[..., 3] = 0.3
-    wm = api.PackSubstrate(wpk, m0=0.7, name="wm")
+    wm = api.PackSubstrate(wpk, m0=0.7, name="wm", **_opt_in(api.PackSubstrate))
     odf = api.Phantom.compose(_grid(api, SH), fractions={wm: np.ones(SH, np.float32)},
                               orientation={wm: api.ODF(c, basis="mrtrix3")}, remainder=api.Inert(name="bg"))
     train = api.splice([[1.0, 0, 0]], 15e-3, 25e-3, 3, 10e-3, bvalues=[1e9], TE_prep=80e-3, beta_deg=150.0, n_t_per_echo=40)
@@ -401,7 +409,7 @@ def g08_phantom(api):
     out.update({f"odf/report/{k}": v for k, v in _report(rep).items()})
     # a partition with a pose
     pgrid = api.Grid.covering(pack.r0, voxel_size_m=(2.5e-6, 2.5e-6, float(np.ptp(pack.r0[:, 2])) + 1e-6), attach="substrate")
-    part = api.Phantom.partition(api.PackSubstrate(cyl, m0=1.0, name="cyl"), pgrid, pose=api.Pose(R1))
+    part = api.Phantom.partition(api.PackSubstrate(cyl, m0=1.0, name="cyl", **_opt_in(api.PackSubstrate)), pgrid, pose=api.Pose(R1))
     out["partition/n_voxels"] = part.n_voxels
     out["partition/voxel_index"] = np.asarray(part.voxel_index)
     out["partition/replay"] = part.replay(seq)
@@ -550,7 +558,7 @@ def g13_refusals(api):
         p = os.path.join(tmp, "bad.rpk")
         from dmipy_replay.replay.container import write_safetensors
         write_safetensors(p, {"positions": np.zeros((3, 3), np.float32)}, {"rpk": json.dumps(pk.meta)})
-        refusal("header", lambda: api.read_rpk(p))
+        refusal("header", lambda: api.read_rpk(p, **_opt_in(api.read_rpk)))
     return out
 
 
