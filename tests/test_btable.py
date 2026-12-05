@@ -13,7 +13,7 @@ DELTA, BIG_DELTA = 0.006, 0.02
 
 
 def test_the_table_plays_as_the_si_pgse():
-    p = dr.read_rpk(Path(__file__).parent / "data" / "cylinder.rpk")
+    p = dr.read_rpk(Path(__file__).parent / "data" / "cylinder.rpk", allow_uncertified=True)
     S = p.replay(dr.from_btable(BVALS, BVECS, delta=DELTA, Delta=BIG_DELTA))
     dirs = np.where((BVALS > 50)[:, None], BVECS, [1.0, 0, 0])
     ref = p.replay(dr.pgse(dirs, DELTA, BIG_DELTA, bvalues=np.where(BVALS > 50, BVALS, 0.0) * 1e6))

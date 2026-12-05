@@ -10,8 +10,8 @@ Dry run by default: nothing is written, and each file's old and new acquisition,
 data has to move is printed. With ``--out DIR`` the stamped files are written there (never over their source).
 
     python tools/stamp_envelope.py tests/data/cylinder.rpk tests/data/columnar_quant/manifest.json
-    python tools/stamp_envelope.py tests/data/*.rpk --out /tmp/stamped
-    python tools/stamp_envelope.py --hub SubstrateCommons/canonical-pores           # read-only: byte-range header reads
+    python tools/stamp_envelope.py tests/data/*.rpk --out stamped
+    python tools/stamp_envelope.py --hub owner/repo           # read-only: byte-range header reads
 
 ``--hub`` reads only: the dataset's manifest, and each pack's header by HTTP range (``--limit`` packs, all by default;
 ``--columnar PREFIX`` for a columnar layout's ``PREFIX/manifest.json``). It reports what a Hub pull request stamping the

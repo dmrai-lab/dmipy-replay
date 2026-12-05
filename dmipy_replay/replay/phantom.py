@@ -210,10 +210,11 @@ def write_rph(path, *, voxel_index, substrate_id, geometric_fraction, substrates
 def embed_pack(subs, tensors, i, rpk):
     """Substrate ``i`` carried inside the phantom file: the pack's arrays under ``substrate{i}/``, its meta on the
     row, and its identity -- the file's sha256 for a pack given by path, :attr:`ReplayPack.digest` for one in memory."""
-    from .replay import read_rpk
+    from .replay import _read_rpk
     if isinstance(rpk, (str, Path)):
-        from .hub import sha256_of
-        pk, subs[i]["sha256"] = read_rpk(rpk), sha256_of(rpk)
+        from .hub import fetch, is_hub_uri, sha256_of
+        path = fetch(rpk) if is_hub_uri(rpk) else rpk
+        pk, subs[i]["sha256"] = _read_rpk(path, rpk, allow_uncertified=False), sha256_of(path)
     else:
         pk, subs[i]["sha256"] = rpk, rpk.digest
     from .codec import CodecRange, without_codec
@@ -232,19 +233,21 @@ def scatter_volume(shape, voxel_index, values, fill=np.nan):
 
 
 # ------------------------------------------------------------------ reading
-def read_rph(path):
-    """Read a ``.rph`` into a :class:`ReplayPhantom`."""
+def read_rph(path, *, allow_uncertified=False):
+    """Read a ``.rph`` into a :class:`ReplayPhantom`. Opening its embedded packs uses the standard fidelity
+    rule, with ``allow_uncertified=True`` to admit and label packs without a certificate."""
     from .container import read_safetensors
     arrays, hdr = read_safetensors(path)
     meta = json.loads(hdr["rph"])
-    return ReplayPhantom(arrays, meta, source=str(path))
+    return ReplayPhantom(arrays, meta, source=str(path), allow_uncertified=allow_uncertified)
 
 
 class ReplayPhantom:
     """A voxel grid citing solved substrates. Owns no walkers."""
 
-    def __init__(self, arrays, meta, source=None):
+    def __init__(self, arrays, meta, source=None, *, allow_uncertified=False):
         self.arrays, self.meta, self.source = arrays, meta, source
+        self._allow_uncertified = allow_uncertified
 
     # ---- structure
     @property
@@ -348,14 +351,15 @@ class ReplayPhantom:
     def is_embedded(self, i):
         return bool(self.substrates[i].get("embedded"))
 
-    def pack(self, i):
+    def pack(self, i, *, allow_uncertified=None):
         """The embedded pack for substrate ``i`` as a :class:`~dmipy_replay.replay.replay.ReplayPack`.
 
         Raises for a substrate that is not an embedded pack rather than silently returning
         something else -- a phantom citing a pack by ``uri`` needs that file resolved, and an
         analytic or inert substrate has no walkers at all.
+        ``allow_uncertified`` overrides the admission mode set by :func:`read_rph`.
         """
-        from .replay import ReplayPack
+        from .replay import ReplayPack, _admit_fidelity
         s = self.substrates[i]
         if s.get("kind") != "pack":
             raise ValueError(f"substrate {i} is {s.get('kind')!r}, not a pack")
@@ -367,7 +371,11 @@ class ReplayPhantom:
         arrays = {k[len(pre):]: v for k, v in self.arrays.items() if k.startswith(pre)}
         if not arrays:
             raise ValueError(f"substrate {i} is declared embedded but carries no arrays")
-        return ReplayPack(arrays, s["pack_meta"])
+        if allow_uncertified is None:
+            allow_uncertified = self._allow_uncertified
+        where = f"{self.source or self.meta.get('id')}: substrate {i} ({s.get('id')})"
+        meta = _admit_fidelity(s["pack_meta"], where, allow_uncertified=allow_uncertified)
+        return ReplayPack(arrays, meta)
 
     # ---- capability
     def tiers(self, i=None):
@@ -620,7 +628,7 @@ class ReplayPhantom:
 
     def _loaded_packs(self, packs):
         """``{substrate index: ReplayPack}`` for every pack substrate: given, or embedded, or refused by uri."""
-        from .replay import ReplayPack, read_rpk
+        from .replay import ReplayPack
         given = {}
         for key, pk in (packs or {}).items():
             given[self.index_of(key)] = pk
@@ -632,7 +640,7 @@ class ReplayPhantom:
             if pk is None:
                 pk = self.pack(i)                                   # raises for a uri substrate: say which file
             elif not isinstance(pk, ReplayPack):
-                pk = read_rpk(pk)
+                pk = ReplayPack.load(pk)
             out[i] = pk
         return out
 

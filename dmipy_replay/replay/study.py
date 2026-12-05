@@ -120,7 +120,7 @@ class Study:
 
 
 
-def walker_primitives(pack, acquisition, *, tol=PLAN_TOL, K=None, modes=None):
+def walker_primitives(pack, acquisition, *, tol=PLAN_TOL, K=None, modes=None, _band_checked=False):
     """The :class:`Primitives` of ``pack`` under ``acquisition``: the bands contracted once, the path channel
     contracted once under the pose's field direction, the exposures and the contact read once -- each a sum over
     the windows the walk is stored in (RPK.md 4.3). The bands and modes read are the plan's (``tol=``, ``K=``, ``modes=`` as in
@@ -131,7 +131,7 @@ def walker_primitives(pack, acquisition, *, tol=PLAN_TOL, K=None, modes=None):
     from dmipy_replay.replay.replay import _band_phase, _path_field_channels, _gated_contact, _has_aniso
     acq = acquisition if isinstance(acquisition, Acquisition) else Acquisition(acquisition)
     P = pack._prepare(acq.waveform, tissue=None, scanner=None, orientation=acq.orientation, compartment=None,
-                      read=dict(tol=tol, K=K, modes=modes), any_field=True)
+                      read=dict(tol=tol, K=K, modes=modes), any_field=True, _band_checked=_band_checked)
     n_w, ch = P["n_w"], P["ch"]
     col = bcol = n_ids = None
     if pack.has_relaxation:

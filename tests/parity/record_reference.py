@@ -1,8 +1,8 @@
-"""Record the replay move's parity reference (dmrai-lab/dmipy-sim#834) with the import paths before the move:
+"""Record the parity reference using the reference import paths:
 
-    python tests/parity_move/record_reference.py OUT_DIR [GROUP ...]
+    python tests/parity/record_reference.py OUT_DIR [GROUP ...]
 
-run on the commits of dmipy-sim and dmipy-replay before the move (``reference/manifest.json`` names them). Each group
+Run with the reference commits listed in ``reference/manifest.json``. Each group
 of :mod:`calls` runs in a fresh interpreter in the environment :data:`parity.ENV` fixes."""
 import sys
 from pathlib import Path

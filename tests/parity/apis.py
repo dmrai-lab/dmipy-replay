@@ -1,9 +1,7 @@
-"""The two spellings of every call the move's parity record makes: :class:`Before` (the import paths of dmipy-sim and
-dmipy-replay before the replay move, dmrai-lab/dmipy-sim#834) and :class:`After` (the paths after it). The call table
-(:mod:`calls`) reads every name through one of them, so the two drivers run the same calls.
+"""Import adapters for the reference and current packages.
 
-A name :class:`After` cannot import yet is :class:`Pending`: the group that needs it is reported as not yet moved,
-neither identical nor different."""
+Both drivers use the same call table. A missing import raises :class:`Pending` for the group that needs it.
+"""
 import importlib
 
 
@@ -28,7 +26,7 @@ def _attr(path):
 
 class _Merged:
     """The names of several modules, each read from the first that defines it: a module beside the dmipy-analytic
-    modules its forms moved to (dmrai-lab/dmipy-sim#834), so that a call table written against one module reads both."""
+    modules that provide related forms, so that a call table written against one module reads both."""
 
     def __init__(self, *paths):
         self._paths = paths
@@ -86,7 +84,7 @@ _COMMON = {
 
 
 class Before(_Spelling):
-    """The import paths before the move: the pose replay, the phantoms and the study in dmipy-sim."""
+    """The import reference import paths: the pose replay, the phantoms and the study in dmipy-sim."""
 
     name = "before"
     PATHS = dict(_COMMON, **{
@@ -123,12 +121,12 @@ class Before(_Spelling):
         "restate_surface_envelope": ".restate_surface_envelope", "stated_envelope": ".stated_envelope",
         "extend": ".extend",
     }
-    # the image backends a layout was imaged with by default before the move: JAX in dmipy-sim's subclasses
+    # The reference layout and pose adapters use JAX.
     DEFAULTS = {"columnar_image": "jax", "segment_image": "jax", "pose": "jax"}
 
 
 class After(_Spelling):
-    """The import paths after the move: the pose replay, the phantoms and the study in dmipy-replay, the writer
+    """The current import paths: the pose replay, the phantoms and the study in dmipy-replay, the writer
     operations dmipy-sim functions taking a pack."""
 
     name = "after"

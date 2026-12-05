@@ -134,7 +134,7 @@ def test_the_protocol_is_filter_by_mixing_time_by_detection():
 def test_a_replay_is_the_effective_gradient_contraction_at_the_stimulated_echo_amplitude():
     """On an impermeable cylinder pack, the FEXI rows replay to ``ste_amplitude(90, 90, 90)`` times the replay of a
     plain waveform carrying the same effective gradient: nothing in the replay is particular to the family."""
-    pack = dr.read_rpk(Path(__file__).parent / "data" / "cylinder.rpk")
+    pack = dr.read_rpk(Path(__file__).parent / "data" / "cylinder.rpk", allow_uncertified=True)
     seq = fexi([1.0, 0.0, 0.0], 2e-3, 5e-3, 60 * pack.dt, b_f=[0.0, 0.0, 1e9, 1e9], bvalues=[0.0, 1e9, 0.0, 1e9],
                dt=pack.dt, crusher_duration=3 * pack.dt, slew_rate=np.inf)
     S = np.asarray(pack.replay(seq, tol=None))

@@ -305,7 +305,7 @@ def test_the_scalar_route_and_the_study_route_read_the_bound_column(bound_pack, 
     want = np.array([_hand_logw(comp[i], bound[i], R2_POOLS, 1 / t2b) for i in pick])
     assert np.allclose(np.log(ew[pick] / w[pick]), want, rtol=1e-12, atol=0.0)
     # the bound walkers are not in the free pool for those 10 ms: the same walkers without the column read lose less
-    free = dr.read_rpk(DATA / "slab_exchange.rpk")
+    free = dr.read_rpk(DATA / "slab_exchange.rpk", allow_uncertified=True)
     w0, ew0, _ = free.walker_signals(spin_echo, tissue=TISSUE, tol=None)
     assert np.all(np.asarray(ew)[:4000] < np.asarray(ew0)[:4000]) and np.array_equal(np.asarray(ew)[4000:], np.asarray(ew0)[4000:])
     # the replay is the walker sum
@@ -341,7 +341,7 @@ def test_the_bloch_route_reads_the_bound_column(bound_pack, spin_echo):
 
 def test_the_bound_pool_knobs_are_required_and_refused_by_name(bound_pack, spin_echo):
     pack, _ = bound_pack
-    free = dr.read_rpk(DATA / "slab_exchange.rpk")
+    free = dr.read_rpk(DATA / "slab_exchange.rpk", allow_uncertified=True)
     def refused(text, fn, *a, **kw):
         with pytest.raises(ValueError, match=re.escape(text)):
             fn(*a, **kw)
@@ -389,7 +389,7 @@ def test_a_pack_without_the_bound_column_reads_as_it_did(spin_echo):
     ``comp`` holds no event in ``(0, TE]`` and agrees with the exact scalar route for every walker that has one (the golden
     value of 1758 of them was more than 1e-9 off)."""
     g = np.load(DATA / "bound_regression_golden.npz")
-    pack = dr.read_rpk(DATA / "slab_exchange.rpk")
+    pack = dr.read_rpk(DATA / "slab_exchange.rpk", allow_uncertified=True)
     w, ew, E = pack.walker_signals(spin_echo, tissue=TISSUE, tol=None)
     assert np.array_equal(np.asarray(w), g["scalar_w"])
     _same(ew, g["scalar_ew"])
@@ -453,7 +453,7 @@ def test_the_pose_routes_refuse_a_bound_pack_by_name(bound_pack, spin_echo):
         pack.pose_response(spin_echo, tissue=TISSUE)
     with pytest.raises(ValueError, match="pose_series does not read the bound pool"):
         pack.pose_series([spin_echo], tissue=TISSUE)
-    free = dr.read_rpk(DATA / "slab_exchange.rpk")
+    free = dr.read_rpk(DATA / "slab_exchange.rpk", allow_uncertified=True)
     free.pose_response(spin_echo, tissue=TISSUE)                   # a pack without the column is read as before
 
 

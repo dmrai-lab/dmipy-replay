@@ -315,7 +315,8 @@ class PoseSeries:
             sl = slice(o, o + n); o += n
             f = r["voxel"]
             resp = PoseResponse(coeffs[sl] * f[:, None], self.lmax, self.nmax, misfit=misfit[sl] * np.abs(f), floor=self.floor,
-                                phase_amplitude=float(np.max(r["a"] * self._mu_max[r["shape"]], initial=0.0)), n_samples=0)
+                                phase_amplitude=float(np.max(r["a"] * self._mu_max[r["shape"]], initial=0.0)), n_samples=0,
+                                uncertified=self.uncertified)
             resp.n_bodies = len(self.pieces)
             resp.field_lmax = self.field_lmax
             resp.background_lmax = self.background_lmax
@@ -794,7 +795,7 @@ def pose_series(pack, waveforms, *, tissue=None, scanner=None, pose=None, compar
         series = PoseSeries(
             lmax=keep_l, nmax=keep_n, L=L, field_lmax=L_f, background_lmax=L_b, pieces=pieces, degree_b=N_b,
             beta_max=beta_max, series_b=I_b, r_a=r_a + I_max, floor=1.0 / np.sqrt(n_w), n_meas=int(first.n_meas),
-            seconds=seconds, eval_rows=32768 if kind == "torch" else 1024,
+            seconds=seconds, eval_rows=32768 if kind == "torch" else 1024, uncertified=pack.meta.get("uncertified"),
             _ctx=ctx, _located=[], _xp=(torch if kind == "torch" else np), _torch=torch, _dev=t_dev, _put=put,
             _cdtype=cdt, _coef=coef_d, _groups=groups, _offs=offs_n,
             _n_feat=n_feat, _n_cpl=n_cpl, _channels=channels, _Yb=Yb, _K_fb=K_fb, _l_lab=max(l_used), _mu_max=mu_max,

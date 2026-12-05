@@ -215,10 +215,11 @@ def _window_tensor_names(names, i, per_window):
     return [n for n in names if n.startswith(p)]
 
 
-def fetch_windows_from(url, k, local_path, *, revision):
+def fetch_windows_from(url, k, local_path, *, revision, _check_header=None):
     """The windowed read behind :func:`fetch_windows` from a plain resolvable ``url`` (a Hub resolve URL, or a test
     server's): the header by two range requests, the shared tensors and windows ``0..k-1`` by coalesced ranges,
-    written as a local pack holding just them. A cached file holding fewer windows is extended in place."""
+    written as a local pack holding just them. A cached file holding fewer windows is extended in place.
+    A reader can supply ``_check_header`` to check a newly fetched header before any tensor ranges move."""
     cached_k = cached = None
     if os.path.isfile(local_path):
         cached, hdr = read_safetensors(local_path)
@@ -237,6 +238,8 @@ def fetch_windows_from(url, k, local_path, *, revision):
     n_total = int(n_stated)
     if k > n_total:
         raise ValueError(f"{url}: this pack stores {n_total} window(s); windows=range({k}) asks for more than it has")
+    if _check_header is not None:
+        _check_header(meta, names)
     per_window = {x[3:] for x in names if x.startswith("s1/")}
     start = 0 if cached_k is None else int(cached_k)
     wanted = [x for x in names if "/" not in x and x not in per_window] if start == 0 else []
@@ -262,7 +265,7 @@ def fetch_windows_from(url, k, local_path, *, revision):
     return local_path
 
 
-def fetch_windows(uri, windows, *, revision="main", url=None):
+def fetch_windows(uri, windows, *, revision="main", url=None, _check_header=None):
     """``hf://owner/name/path.rpk``'s leading windows (RPK.md 4.3) -> the local path of a pack holding just them.
     ``windows`` is a prefix ``range(k)``; a later call for a larger ``k`` fetches only the windows it lacks. ``url=``
     reads from a plain HTTP server instead of the Hub (the tests)."""
@@ -271,4 +274,5 @@ def fetch_windows(uri, windows, *, revision="main", url=None):
         raise ValueError(f"{uri}: a pack is a .rpk file; the manifest and the card are not packs")
     k = window_prefix(windows)
     sha = revision if url is not None else revision_of(repo, revision)
-    return fetch_windows_from(url or _resolve_url(repo, path, sha), k, _cached(repo, sha, path, ".windows"), revision=sha)
+    return fetch_windows_from(url or _resolve_url(repo, path, sha), k, _cached(repo, sha, path, ".windows"),
+                              revision=sha, _check_header=_check_header)

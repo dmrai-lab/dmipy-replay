@@ -5,6 +5,28 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-05
+
+**In plain words.** This release reads the trial record of a pack: a pack walked once can be read at another membrane
+permeability, without walking again, within the range the reader serves; outside it, the reader refuses by name. It reads
+the published columnar object of a pack (one directory or Hub prefix holding every walker, voxel by voxel) together with
+its certificate members, and it checks every name, shape and limit the format states before it reads any tensor.
+
+**Stated limitations of this release** (the format's MUSTs are all enforced; these SHOULD-level items are not yet):
+- A tier flagged false but stored outside C5 is ignored, not refused.
+- Refusal coverage of retired legacy header keys is partial.
+- A malformed capped-certificate body is refused, but the message is generic.
+- A plain open of a columnar object does not validate every sidecar file in full; the published member list
+  (`members.json`) and the release checks do.
+- The descriptor schema is not yet complete, and stream framing is not strict for every lane.
+
+The entries below list the changes in detail.
+
+- **Weighted replay at a target permeability.** Read the stored membrane-trial column for a whole
+  pack, by starting voxel, or in source walker order from a columnar layout. File and columnar
+  readers require a certified per-voxel floor and grid. Explicitly admitted packs carry the
+  `"uncertified pack"` advisory on plans, views, and exports.
+
 - **A time-segment image takes one B0 direction per measurement row.** `TimeSegmentLayout.image(..., b0_direction=...)`
   accepts an `(n_rows, 3)` array of unit directions, one per measurement row of the sequence, alongside the single unit
   vector `(3,)` it took before (unchanged): the field contraction's coefficients become an `(n_rows, n_stored)` matrix

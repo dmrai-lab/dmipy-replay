@@ -30,6 +30,7 @@ from dmipy_analytic.constants import GAMMA
 
 #: The plan's tolerance: the dropped bands and modes may cost this fraction of the pack's Monte-Carlo floor.
 PLAN_TOL = 0.25
+CONTINUOUS_BAND_CAP = 64
 
 #: Walkers a measured variance reads: the first this many of a pack whose walkers are declared shuffled
 #: (``compression.precision_tiers.walkers_shuffled``, so a prefix is an unbiased sample), else all of them.
@@ -106,6 +107,28 @@ def band_tail(G_eff, dt_wf, windows, var):
     return out
 
 
+def waveform_band_need(G, dt, T, stored, diffusivity, tolerance):
+    """Return the fewest bands within tolerance and the per-measurement signal error at the stored count.
+
+    The free bridge's closed-form variance includes the tail to infinity. Search beyond storage for a
+    diagnostic count, up to CONTINUOUS_BAND_CAP times the stored count, then report an infinite need.
+    """
+    from .compression import band_phase_variances
+
+    count = stored
+    cap = CONTINUOUS_BAND_CAP * max(stored, 1)
+    while True:
+        per_band, total = band_phase_variances(G, dt, T, count, diffusivity)
+        kept = np.concatenate([np.zeros((per_band.shape[0], 1)), np.cumsum(per_band, axis=1)], axis=1)
+        error = 0.5 * np.clip(total[:, None] - kept, 0.0, None)
+        enough = np.flatnonzero(error.max(axis=0) <= tolerance)
+        if enough.size:
+            return int(enough[0]), error[:, stored]
+        if count >= cap:
+            return np.inf, error[:, stored]
+        count = min(max(64, 2 * count), cap)
+
+
 def mode_tail(gate, dt_wf, windows, K_f, var, B0, chi):
     """``(K_f + 1,)``: entry ``j`` the field error of keeping the lowest ``j`` modes -- half the phase variance of modes
     ``j .. K_f - 1`` for the gate ``gate`` (on its grid ``dt_wf``) at the field ``B0`` and the susceptibility scale
@@ -157,6 +180,8 @@ class ReadPlan:
     bytes_stored: int
     floor_source: str = FLOOR_CERTIFICATE         #: where :attr:`floor` came from (:func:`floor_of`)
 
+    uncertified: str | None = None               #: advisory inherited from an admitted pack
+
     @property
     def limit(self):
         """The error the plan allows: ``tol`` times the floor."""
@@ -168,13 +193,20 @@ class ReadPlan:
         return self.band_error + self.mode_error
 
     def as_dict(self):
-        return dict(asdict(self), error=self.error, limit=self.limit)
+        out = dict(asdict(self), error=self.error, limit=self.limit)
+        if self.uncertified is None:
+            del out["uncertified"]
+        return out
 
     def __str__(self):
         s = (f"K = {self.K}/{self.K_stored} bands ({self.bands_chosen}, error {self.band_error:.2e}; variance {self.band_variance})")
         if self.modes_stored:
             s += f"; {self.modes}/{self.modes_stored} modes ({self.modes_chosen}, error {self.mode_error:.2e}; variance {self.mode_variance})"
-        return s + f"; limit {self.limit:.2e} = {self.tol:g} x floor {self.floor:.2e} ({self.floor_source}); reads {self.bytes_read} of {self.bytes_stored} bytes"
+        s += f"; limit {self.limit:.2e} = {self.tol:g} x floor {self.floor:.2e} ({self.floor_source}); reads {self.bytes_read} of {self.bytes_stored} bytes"
+
+        if self.uncertified is not None:
+            s += f"; {self.uncertified}"
+        return s
 
 
 class Planned(np.ndarray):

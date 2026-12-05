@@ -81,7 +81,7 @@ class PackSubstrate(_Declared):
 
     kind = "pack"
 
-    def __init__(self, pack, *, m0, name=None, tissue=None, windows=None):
+    def __init__(self, pack, *, m0, name=None, tissue=None, windows=None, allow_uncertified=False):
         from ..replay.replay import ReplayPack
         from dmipy_replay.replay.hub import is_hub_uri, window_prefix
         from dmipy_replay.spec.tissue import Tissue
@@ -96,6 +96,7 @@ class PackSubstrate(_Declared):
                 raise ValueError(f"windows= resolves a hf:// URI's leading windows (ReplayPack.load); got {pack!r}")
             windows = window_prefix(windows)                          # validated to a prefix range(k), kept as the int k
         self._windows = windows
+        self._allow_uncertified = allow_uncertified
         if name is None:
             name = self._pack.meta.get("id") if self._pack is not None else Path(self.uri).stem
         super().__init__(name, m0)
@@ -126,18 +127,16 @@ class PackSubstrate(_Declared):
     def pack(self):
         """The pack: loaded from ``uri`` on first use, and a missing file is reported by its path. ``windows=``
         given at construction loads only that prefix of the walk's windows, by hub byte range
-        (:meth:`~dmipy_replay.replay.replay.ReplayPack.load`)."""
+        (:meth:`~dmipy_replay.replay.replay.ReplayPack.load`). A floorless pack requires
+        ``allow_uncertified=True`` at construction."""
         if self._pack is None:
-            from ..replay.replay import ReplayPack, read_rpk
+            from ..replay.replay import ReplayPack
             from dmipy_replay.replay.hub import is_hub_uri
-            if is_hub_uri(self.uri):                                       # a published pack, fetched and checked by its URI
-                self._pack = (ReplayPack.load(self.uri, windows=range(self._windows))
-                             if self._windows is not None else ReplayPack.load(self.uri))
-            else:
-                if not Path(self.uri).exists():
-                    raise FileNotFoundError(f"substrate {self.name!r} cites the pack {self.uri!r}, which does not exist here; "
-                                            f"pass it in memory with packs={{...}} or restore the file")
-                self._pack = read_rpk(self.uri)
+            if not is_hub_uri(self.uri) and not Path(self.uri).exists():
+                raise FileNotFoundError(f"substrate {self.name!r} cites the pack {self.uri!r}, which does not exist here; "
+                                        f"pass it in memory with packs={{...}} or restore the file")
+            windows = None if self._windows is None else range(self._windows)
+            self._pack = ReplayPack.load(self.uri, windows=windows, allow_uncertified=self._allow_uncertified)
         return self._pack
 
     def to_meta(self):
@@ -153,15 +152,18 @@ class PackSubstrate(_Declared):
             entry = t.to_meta(spec=spec)
             if entry:
                 m["tissue"] = entry
+        if self.uri is not None and self._pack is not None and "uncertified" in self._pack.meta:
+            m["pack_meta"] = {"uncertified": self._pack.meta["uncertified"]}
         return m
 
     @classmethod
     def from_meta(cls, meta, *, pack):
         """An unknown key in the ``tissue`` entry is refused by name (:meth:`~dmipy_replay.spec.tissue.Tissue.from_meta`)."""
+        from ..replay.replay import ReplayPack
         from dmipy_replay.spec.tissue import Tissue
         entry = meta.get("tissue")
         per_pool = bool(entry) and any(entry.get(k) is not None for k in ("T2", "T1"))
-        windows = meta.get("windows")
+        windows = None if isinstance(pack, ReplayPack) else meta.get("windows")
         out = cls(pack, m0=meta["m0"], name=meta["id"],
                   tissue=None if per_pool else Tissue.from_meta(entry),
                   windows=None if windows is None else range(int(windows)))

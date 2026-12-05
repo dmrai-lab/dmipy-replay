@@ -44,6 +44,9 @@ CLASS_HEADER_BOUND = "scanner_class"
 CLASS_HEADER_RULE = "scanner_class/1"
 
 
+CLASS_KEYS = ("G_max", "slew_max", "refocusing_pulses", "edges_on", "raster", "D_max")
+
+
 def _finite(x, what, *, positive=False):
     v = float(x)
     if not np.isfinite(v) or v < 0.0 or (positive and v == 0.0):
@@ -181,6 +184,183 @@ class Envelope:
         return cls(name=name, band_hz=band, G_max=acq["G_max"], B0_list=tuple(acq.get("B0_list") or ()),
                    chi_max=tissue.get("chi_max"), rho2_max=rho2_max,
                    max_refocusing_pulses=acq.get("max_refocusing_pulses"))
+
+
+_AXES = "xyz"
+
+
+def _class_number(v, *, positive):
+    """``v`` as a float when it is a finite number (positive, or non-negative), else ``None``."""
+    if isinstance(v, (bool, np.bool_)) or not isinstance(v, (int, float, np.integer, np.floating)):
+        return None
+    v = float(v)
+    return v if np.isfinite(v) and (v > 0.0 if positive else v >= 0.0) else None
+
+def _class_moves(meta):
+    """``(a, s)``: the time scale of a time-scaled view (``provenance.diffusivity_scaled.a``) and the size scale of a
+    length-scaled view (``provenance.length_scaled.s``), each 1 for a header that is not such a view."""
+    prov = meta.get("provenance") or {}
+    ts, ls = prov.get("diffusivity_scaled"), prov.get("length_scaled")
+    return (float(ts["a"]) if ts else 1.0), (float(ls["s"]) if ls else 1.0)
+
+@dataclass(frozen=True)
+class AcquisitionClass:
+    """The acquisition class a class pack is certified for, ``replay_envelope.class`` as stated (the walk's, never moved
+    by a view; a view's limits are the class's moved by :meth:`limits`). A request outside the class is refused by name
+    as a known limit (RPK.md 11: surfaced, never extrapolated), on every waveform route, by four guards:
+
+    * **G1, amplitude**: per axis ``a``, ``max |G_a| <= G_max[a]`` over the played gradient.
+    * **G2, slew**: per axis, ``max |G_a[i + 1] - G_a[i]| / dt <= slew_max[a]``, measured on the waveform as built. The
+      built waveform's samples are rounded to their storage type (float32), so a ramp built at exactly the limit reads back
+      above it by the rounding of two samples: the guard admits ``slew_max[a]`` plus :meth:`slew_allowance`, two spacings
+      of the storage type at the axis's largest sample over the sample step. No chosen tolerance enters.
+    * **G3, refocusing**: the refocusing pulses of the waveform's whole RF schedule ``<= refocusing_pulses`` (the
+      count is a property of the sequence; storage windows are segments of one walk).
+    * **G4, diffusivity**: the diffusivity of the read (the pack's ``walk_params.diffusivity``, or the one a view is
+      asked at, :meth:`~dmipy_replay.replay.replay.ReplayPack.at_diffusivity`) ``<= D_max``.
+
+    The amplitude's allowance is one spacing of the storage type at the limit (a sample built at the limit rounds to
+    within half a spacing of it). ``edges_on`` and ``raster`` are read and validated as numbers, and not guarded: the
+    certificate's rows are the producer's, and the client holds the four limits above. Every comparison is written so
+    that a NaN fails it."""
+    G_max: tuple
+    slew_max: tuple
+    refocusing_pulses: int
+    edges_on: int
+    raster: float
+    D_max: float
+
+    @classmethod
+    def from_header(cls, meta):
+        """The class ``replay_envelope.class`` of a header ``meta`` states, or ``None`` when it states none: no
+        ``replay_envelope.class``, or one carrying none of :data:`CLASS_KEYS` (a block of the field channel's inputs
+        alone, beside an acquisition envelope, is read as that envelope). Any of the six keys makes the header a class
+        pack's, and then each of them is required: a missing one (the first, in that order), or a value not of its kind
+        (a non-finite number among them), is refused by name; other keys of the class are not read here."""
+        klass = (meta.get("replay_envelope") or {}).get("class")
+        if not isinstance(klass, dict) or not any(k in klass for k in CLASS_KEYS):
+            return None
+        for k in CLASS_KEYS:
+            if k not in klass:
+                raise ValueError(f"pack {meta.get('id')!r} states an acquisition class (replay_envelope.class) without "
+                                 f"replay_envelope.class.{k}")
+        out = {}
+        for key in ("G_max", "slew_max"):
+            v = klass[key]
+            vals = [_class_number(x, positive=True) for x in v] if isinstance(v, (list, tuple)) and len(v) == 3 else None
+            if vals is None or any(x is None for x in vals):
+                raise ValueError(f"replay_envelope.class.{key}: {v!r} is not three positive finite numbers (one per axis)")
+            out[key] = tuple(vals)
+        for key, ok, what in (("refocusing_pulses", lambda n: n >= 0, "an integer at least 0"),
+                              ("edges_on", lambda n: n in (0, 1, 2), "0, 1 or 2")):
+            v = klass[key]
+            if isinstance(v, (bool, np.bool_)) or not isinstance(v, (int, np.integer)) or not ok(int(v)):
+                raise ValueError(f"replay_envelope.class.{key}: {v!r} is not {what}")
+            out[key] = int(v)
+        for key in ("raster", "D_max"):
+            v = _class_number(klass[key], positive=True)
+            if v is None:
+                raise ValueError(f"replay_envelope.class.{key}: {klass[key]!r} is not a positive finite number")
+            out[key] = v
+        return cls(**out)
+
+    def limits(self, meta):
+        """``(G_max, slew_max)``, each ``(3,)`` float64, the per-axis limits of the header ``meta`` read at: the class's
+        own, moved by a view as every amplitude and frequency moves -- ``a`` and ``a^2`` on a time-scaled view (the
+        waveform ``G(t)`` on the view is ``G(t' / a) / a`` on the walk), ``1 / s`` both on a length-scaled one (the view
+        at ``G`` is the walk at ``s G``)."""
+        a, s = _class_moves(meta)
+        return np.asarray(self.G_max, np.float64) * a / s, np.asarray(self.slew_max, np.float64) * (a * a) / s
+
+    @staticmethod
+    def amplitude_allowance(limit, dtype):
+        """One spacing of ``dtype`` at ``limit``: a sample built at the limit and stored in ``dtype`` reads back within
+        half a spacing of it."""
+        return float(np.spacing(np.asarray(limit, dtype)))
+
+    @staticmethod
+    def slew_allowance(G_peak, dt, dtype):
+        """Two spacings of ``dtype`` at the axis's largest sample ``G_peak`` over the sample step ``dt``: the rounding of
+        the two samples of a difference, each within half a spacing at most that of the largest one, divided by the
+        step (a bound with a factor two to spare)."""
+        return 2.0 * float(np.spacing(np.asarray(G_peak, dtype))) / float(dt)
+
+    def check_gradient(self, G, dt, meta=None, *, via="", every_pose=False, dtype=None, scale=None, turned=False,
+                       arrays=1):
+        """Refuse, by name, a gradient ``G`` (``(..., n_t, 3)`` float64, T/m, sampled every ``dt`` seconds, in the
+        SPECIMEN frame: the waveform as it acts on the stored coordinates) beyond the class's per-axis amplitude (G1) or
+        slew (G2), at the limits of ``meta`` (:meth:`limits`; the class's own when ``None``). ``via`` is appended to a
+        message (the view a header is). :func:`~dmipy_replay.replay.replay.check_class` forms ``G``, one way for every
+        route, and states how it was formed:
+
+        * ``dtype`` the built samples' type and ``scale`` (``(3,)``) the largest built sample whose rounding enters each
+          specimen axis; ``arrays`` the built arrays a sample is formed from (2 for the total gradient less a magnet's
+          own); ``turned`` when a rotation mixes the three built components into one axis.
+        * The rounding of one specimen-frame sample is then at most ``arrays * k * spacing(scale) / 2`` with ``k =
+          sqrt(3)`` for ``turned`` (a unit column has L1 norm at most ``sqrt(3)``) and 1 otherwise. The amplitude's
+          allowance is twice that at ``max(limit, scale)``, one spacing per array and component; the slew's is twice that
+          per sample difference over ``dt``: two spacings per array and component. No chosen tolerance enters.
+
+        ``every_pose``: the read serves every rotation of the specimen (a pose expansion, a pose distribution). Over all
+        rotations the largest component of ``R^T g(t)`` on an axis is ``|g(t)|``, exactly, so the waveform is held by the
+        Euclidean norm of its gradient and of its slew against the SMALLEST per-axis limit, with ``turned`` allowances:
+        a class with unequal per-axis limits serves a pose expansion only through its smallest limit. For a distribution
+        of finitely many poses the criterion is sufficient (conservative), not exact."""
+        G64 = np.asarray(G, np.float64)
+        if dtype is None:
+            dtype = G64.dtype
+        dtype = np.dtype(dtype) if np.issubdtype(np.dtype(dtype), np.floating) else np.dtype(np.float64)
+        G_lim, slew_lim = self.limits(meta or {})
+        dt = float(dt)
+        scale = np.abs(G64).reshape(-1, 3).max(axis=0, initial=0.0) if scale is None else np.asarray(scale, np.float64)
+        k = arrays * (float(np.sqrt(3.0)) if (turned or every_pose) else 1.0)
+        if every_pose:
+            peak = float(scale.max())
+            i = int(np.argmin(G_lim))
+            g = float(np.linalg.norm(G64, axis=-1).max(initial=0.0))
+            allow = k * self.amplitude_allowance(max(G_lim[i], peak), dtype)
+            if not g <= G_lim[i] + allow:
+                raise ValueError(f"G1 amplitude, every pose: the waveform's gradient reaches {g:.9g} T/m in norm, beyond the "
+                                 f"smallest replay_envelope.class.G_max, [{i}] = {G_lim[i]:.9g} T/m (allowance {allow:.3g} "
+                                 f"T/m): a pose expansion turns it onto every axis{via}")
+            if G64.shape[-2] >= 2:
+                r = float(np.linalg.norm(np.diff(G64, axis=-2), axis=-1).max(initial=0.0)) / dt
+                j = int(np.argmin(slew_lim))
+                allow = k * self.slew_allowance(peak, dt, dtype)
+                if not r <= slew_lim[j] + allow:
+                    raise ValueError(f"G2 slew, every pose: the waveform's gradient slews {r:.9g} T/m/s in norm, beyond the "
+                                     f"smallest replay_envelope.class.slew_max, [{j}] = {slew_lim[j]:.9g} T/m/s (allowance "
+                                     f"{allow:.3g} T/m/s): a pose expansion turns it onto every axis{via}")
+            return
+        for i, ax in enumerate(_AXES):
+            g_ax = G64[..., i]
+            g = float(np.abs(g_ax).max(initial=0.0))
+            allow = k * self.amplitude_allowance(max(G_lim[i], float(scale[i])), dtype)
+            if not g <= G_lim[i] + allow:
+                raise ValueError(f"G1 amplitude: the waveform plays {g:.9g} T/m on axis {ax}, beyond "
+                                 f"replay_envelope.class.G_max[{i}] = {G_lim[i]:.9g} T/m (allowance {allow:.3g} T/m: the "
+                                 f"{dtype.name} rounding of its built samples){via}")
+            if g_ax.shape[-1] < 2:
+                continue
+            r = float(np.abs(np.diff(g_ax, axis=-1)).max(initial=0.0)) / dt
+            allow = k * self.slew_allowance(float(scale[i]), dt, dtype)
+            if not r <= slew_lim[i] + allow:
+                raise ValueError(f"G2 slew: the waveform slews {r:.9g} T/m/s on axis {ax}, beyond "
+                                 f"replay_envelope.class.slew_max[{i}] = {slew_lim[i]:.9g} T/m/s (allowance {allow:.3g} "
+                                 f"T/m/s: two {dtype.name} spacings at its largest built sample {float(scale[i]):.6g} T/m "
+                                 f"over its step {dt:.6g} s){via}")
+
+    def check_refocusing(self, n):
+        """Refuse ``n`` refocusing pulses, the waveform's whole schedule, beyond the class's (G3)."""
+        if not n <= self.refocusing_pulses:
+            raise ValueError(f"G3 refocusing: the waveform plays {n} refocusing pulses, beyond "
+                             f"replay_envelope.class.refocusing_pulses = {self.refocusing_pulses}")
+
+    def check_diffusivity(self, D):
+        """Refuse a read at the diffusivity ``D`` (m^2/s) beyond the class's ``D_max`` (G4)."""
+        if not float(D) <= self.D_max:
+            raise ValueError(f"G4 diffusivity: the read is at D = {float(D)!r} m^2/s, beyond "
+                             f"replay_envelope.class.D_max = {self.D_max!r} m^2/s")
 
 
 def envelope_of(scanner, *, B0_list=(), chi_max=None, rho2_max=None, max_refocusing_pulses=None):

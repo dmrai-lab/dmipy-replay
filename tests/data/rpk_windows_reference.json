@@ -1,0 +1,153 @@
+{
+  "arrays": {
+    "comp_static": {
+      "dtype": "|i1",
+      "sha256": "14cd7fd4d8cd6e881bf19625926391688f1ebc0e56ec32dfaa292e9413fc523f",
+      "shape": [
+        600
+      ]
+    },
+    "pos_band_scale": {
+      "dtype": "<f4",
+      "sha256": "6f41492d4adb91731df4064b5c4c935fd11e88030297695582b8de11263a29ae",
+      "shape": [
+        1,
+        3,
+        4
+      ]
+    },
+    "pos_x_b0u10": {
+      "dtype": "|u1",
+      "sha256": "1e868753b3ee79689ac946142a6281e77e7f5670728c160031c9db657995738d",
+      "shape": [
+        600,
+        5
+      ]
+    },
+    "pos_x_ends": {
+      "dtype": "<f4",
+      "sha256": "20bebaef39c1da8c994cb4d28086902abf3412049eb35d9e96035fad9a18709a",
+      "shape": [
+        600,
+        2
+      ]
+    },
+    "pos_y_b0u10": {
+      "dtype": "|u1",
+      "sha256": "41d902f5c1df977d5d1e7541f1163aaa76546139f454cad040477bae2a2675da",
+      "shape": [
+        600,
+        5
+      ]
+    },
+    "pos_y_ends": {
+      "dtype": "<f4",
+      "sha256": "59073bfe6de5506781f005b4afca6ac9d2885610a2982eb42a6dfe659d157ce9",
+      "shape": [
+        600,
+        2
+      ]
+    },
+    "pos_z_b0u10": {
+      "dtype": "|u1",
+      "sha256": "6d67a2c9c006a553544a17c715b38caf58b08d66977e4e1ff2a9f011e08b47d3",
+      "shape": [
+        600,
+        5
+      ]
+    },
+    "pos_z_ends": {
+      "dtype": "<f4",
+      "sha256": "63ce2a08c61b84c401e4861ade1a5d2ee6aee2979d9ac6d26804ac582e1541f6",
+      "shape": [
+        600,
+        2
+      ]
+    },
+    "s1/pos_band_scale": {
+      "dtype": "<f4",
+      "sha256": "f85ae73db40973b770a71f806072b304bae0450fa5032150102f7a91de793d46",
+      "shape": [
+        1,
+        3,
+        4
+      ]
+    },
+    "s1/pos_x_b0u10": {
+      "dtype": "|u1",
+      "sha256": "11e3999a94c843e4ba839fb86d9565c5cefdfb4c78c3817e1efe685b9aaa3c22",
+      "shape": [
+        600,
+        5
+      ]
+    },
+    "s1/pos_x_ends": {
+      "dtype": "<f4",
+      "sha256": "3fbea09299ae5599ca9083882505208b092a5b6e09649f615ecb7a6698198097",
+      "shape": [
+        600,
+        2
+      ]
+    },
+    "s1/pos_y_b0u10": {
+      "dtype": "|u1",
+      "sha256": "9eb147cccf1a6dcbcc2a677cb0a1a8506db006baa5568b01fabec023d8dd880f",
+      "shape": [
+        600,
+        5
+      ]
+    },
+    "s1/pos_y_ends": {
+      "dtype": "<f4",
+      "sha256": "ac16c6f21a5ea3a04584d56cae1ef59b8faf0d8dec3d08ec00f0d48f7fda4657",
+      "shape": [
+        600,
+        2
+      ]
+    },
+    "s1/pos_z_b0u10": {
+      "dtype": "|u1",
+      "sha256": "3a825c9ee688ebaf18c572f9dfcc4498b9eda33721135055d41441ae16c393e0",
+      "shape": [
+        600,
+        5
+      ]
+    },
+    "s1/pos_z_ends": {
+      "dtype": "<f4",
+      "sha256": "8dff4071ce166d8b09f44e101f58978778cc0fd615428d54e6f71bc00e1a953f",
+      "shape": [
+        600,
+        2
+      ]
+    },
+    "spin_weights": {
+      "dtype": "<f4",
+      "sha256": "66f0f4bb76c6f002369fd7b7f73375f9c51cc1e5352304b2b5b487b52fd87641",
+      "shape": [
+        600
+      ]
+    }
+  },
+  "fixture_sha256": "65ee174e78a2f494bf2e53386b37d3fda1413b01edff3e123c4c6f78f89c6372",
+  "plan_keys": [
+    "K",
+    "K_stored",
+    "band_error",
+    "band_variance",
+    "bands_chosen",
+    "bytes_read",
+    "bytes_stored",
+    "error",
+    "floor",
+    "floor_source",
+    "limit",
+    "mode_error",
+    "mode_variance",
+    "modes",
+    "modes_chosen",
+    "modes_stored",
+    "tol"
+  ],
+  "plan_text": "K = 4/32 bands (explicit, error 1.36e+00; variance free bridge 2 D T^2 / (pi k)^2 at D = 2e-09 m^2/s, T = 0.1 s); limit 2.18e-02 = 0.25 x floor 8.74e-02 (fidelity.floor_max); reads 23784 of 65184 bytes"
+}

@@ -11,17 +11,34 @@ strength and orientation. Packs live on the Hugging Face Hub under
 container, the acquisition object and its readers (Pulseq, b-tables), the replay, the pose replay over orientation
 distributions, the replay phantoms, and the layouts a whole grid of voxels is stored in.
 
+Replace `owner/repo/path.rpk` with the Hub path of your replay pack.
+
 ```python
 import dmipy_replay as dr
 
-pack = dr.ReplayPack.load("hf://SubstrateCommons/canonical-pores/packs/cylinder/d04.00um.rpk")
+pack = dr.ReplayPack.load("hf://owner/repo/path.rpk")
 seq = dr.pgse([[1, 0, 0], [0, 0, 1]], 0.01, 0.03, bvalues=[3e9, 3e9])        # SI: s, s/m^2
 signal = pack.replay(seq)                                                    # the bare diffusion signal
 signal = pack.replay(seq, tissue=pack.nominal, scanner=pack.nominal_field_T) # the substrate's nominal tissue
 ```
 
-`dr.hub.packs("SubstrateCommons/canonical-pores")` lists a dataset's packs with their sizes, bands, floors and
+`dr.hub.packs("owner/repo")` lists a dataset's packs with their sizes, bands, floors and
 licences.
+
+## Weighted replay
+
+A pack with a membrane-trial weight column can replay an acquisition at a target permeability in m/s.
+Use `pack.replay_weighted(seq, tissue=dr.Tissue(kappa_target=target), v_budget=8.0, weights_tol=0.25)`
+to read the weighted signal and its plans. The target can be a scalar, a value per membrane object,
+or a table indexed by band and object. `pack.replay_weighted_voxels` groups walkers by their starting
+voxels. For columnar layouts, `dmipy_replay.replay.weights.columnar.open_weights` opens the weight
+column for range reads, including FINISH weights in source walker order. The stored trial record
+and its interpretation are described in the Replay Pack Specification.
+
+Pack readers require a certified per-voxel floor and grid. Pass `allow_uncertified=True` to
+`read_rpk`, `ReplayPack.load`, `ReplayPack.open`, or `open_columnar` to read a pack without them.
+Its plans and views carry the advisory `"uncertified pack"`. Columnar planning on a layout without
+a floor requires the caller to supply `floor=`.
 
 ## The knobs
 
@@ -59,7 +76,7 @@ decode cut at the same depth, and each tensor selection is decoded once per pack
 A pack on the Hub need not be downloaded to be replayed:
 
 ```python
-pack = dr.ReplayPack.open("hf://SubstrateCommons/canonical-pores/packs/cylinder/d04.00um.rpk")
+pack = dr.ReplayPack.open("hf://owner/repo/path.rpk")
 plan = pack.plan(seq)            # from the file's header alone
 S = pack.replay(seq)             # fetches by HTTP range only the tensors the plan names
 whole = pack.load()              # the whole file, checked against the dataset's manifest
@@ -132,8 +149,7 @@ cap, `dr.cap_cpu_threads` / `DMIPY_REPLAY_CPU_THREADS`), `jax` and `torch` (the 
 library and device), `all`. Every route runs on numpy unless `backend="jax"` or `backend="torch"` is stated; a route
 whose extra is not installed is refused with its `pip install 'dmipy-replay[...]'`.
 
-The **code** is Apache-2.0. The **packs** carry their own terms in their headers (`pack_license`): the phantoms on
-SubstrateCommons are CC BY-NC-SA 4.0 or a commercial licence, and the canonical pores are CC BY 4.0.
+The **code** is Apache-2.0. The **packs** state their licence terms in their headers (`pack_license`).
 
 ## How this relates to dmipy-sim
 
@@ -142,5 +158,4 @@ the encoding, the certificate, publishing, and the operations that re-encode a p
 `prefix_pack`, `extend_pack`). It imports this package for everything a reader does and re-exports none of it, so
 there is one `ReplayPack` and one implementation of every reading. `tests/test_parity.py`, `tests/test_columnar.py`
 and `tests/test_time_segments.py` hold this package's reads to dmipy-sim's own reads of the same packs and layouts
-(records taken at dmipy-sim `8d7b97f`, frozen); `tests/parity_move/` holds every route that came from dmipy-sim
-bit for bit to its outputs there.
+(records taken at dmipy-sim `8d7b97f`, frozen). The reference in `tests/parity/` checks bitwise agreement across the two packages.

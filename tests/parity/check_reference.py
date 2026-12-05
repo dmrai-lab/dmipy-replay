@@ -1,11 +1,10 @@
-"""Check the installed packages against the replay move's parity reference (dmrai-lab/dmipy-sim#834), with the import
-paths after the move:
+"""Check the installed packages against the parity reference:
 
-    python tests/parity_move/check_reference.py REF_DIR [GROUP ...] [--require-all] [--keep DIR]
-    python tests/parity_move/check_reference.py REF_DIR --against RECORD_DIR
+    python tests/parity/check_reference.py REF_DIR [GROUP ...] [--require-all] [--keep DIR]
+    python tests/parity/check_reference.py REF_DIR --against RECORD_DIR
 
 Every group of :mod:`calls` runs in a fresh interpreter and is compared with the record value by value; a group whose
-names are not yet where the move puts them is reported ``pending``. Exits 1 on any difference (and, with
+imports are unavailable is reported ``pending``. Exits 1 on any difference (and, with
 ``--require-all``, on a pending group). ``--against`` compares two records already taken, running nothing."""
 import sys
 from pathlib import Path

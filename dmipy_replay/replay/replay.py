@@ -43,7 +43,7 @@ import numpy as np
 
 from .compression import c2_bands_K as _cx_bands_K
 from .decoded import PackArrays
-from .planning import PLAN_TOL, ReadPlan, planned
+from .planning import CONTINUOUS_BAND_CAP, PLAN_TOL, ReadPlan, planned, waveform_band_need
 
 from dmipy_analytic.constants import GAMMA
 
@@ -52,15 +52,37 @@ from ..acquisition.scanner_sequence import Protocol, ScannerSequence
 __all__ = ["ReplayPack", "read_rpk", "compile_scheme", "replay_signal", "replay_coefficients", "surface_logweight"]
 
 
-def read_rpk(path):
-    """Read a replay pack into a :class:`ReplayPack` (arrays + metadata). A pack that embeds no substrate spec, or
-    whose spec's pools, tiers and stored field channel disagree (:func:`declared_susceptibility_field`), is
-    refused."""
+def _admit_fidelity(meta, where, *, allow_uncertified):
+    """Apply the shared fidelity check and attach its advisory to an opted-in header."""
+    from .columnar import _UNCERTIFIED, refuse_fidelity_absent
+    try:
+        refuse_fidelity_absent(meta, where)
+    except ValueError as exc:
+        if not allow_uncertified or not str(exc).startswith("columnar_fidelity_absent: "):
+            raise
+        return dict(meta, uncertified=_UNCERTIFIED)
+    return meta
+
+def read_rpk(path, *, allow_uncertified=False):
+    """Read a local replay pack. A header missing its per-voxel floor or grid is refused by name
+    (``columnar_fidelity_absent``) unless ``allow_uncertified=True`` admits it with the advisory ``"uncertified pack"``.
+    The pack's substrate spec and its declared and stored channels must still agree."""
+    return _read_rpk(path, path, allow_uncertified=allow_uncertified)
+
+def _read_rpk(path, source, *, allow_uncertified):
     from .container import read_safetensors
-    arrays, hdr = read_safetensors(path)
-    meta = json.loads(hdr.get("rpk") or hdr.get("json") or "{}")
-    _refuse_predating(meta, path, tensors=arrays)
-    pack = ReplayPack(arrays, meta, source=str(path))
+    from .weights.pack import check_column_declaration
+
+    def admit_header(header, descriptors):
+        nonlocal meta
+        meta = json.loads(header.get("rpk") or header.get("json") or "{}")
+        meta = _admit_fidelity(meta, source, allow_uncertified=allow_uncertified)
+        check_column_declaration(meta, descriptors)
+        _refuse_predating(meta, source, tensors=descriptors)
+
+    meta = None
+    arrays, _ = read_safetensors(path, validate_header=admit_header)
+    pack = ReplayPack(arrays, meta, source=str(source))
     pack.susceptibility_field
     return pack
 
@@ -303,6 +325,69 @@ def check_acquisition_envelope(meta, waveform, *, field_active=False):
 
 
 
+def check_class(meta, waveform=None, *, rotation=None, every_pose=False):
+    """THE one hold of a read of a class pack (header ``meta``) to its class
+    (:class:`~dmipy_replay.replay.envelope.AcquisitionClass`): the read's diffusivity (G4) always, and with a
+    ``waveform`` the amplitude (G1) and slew (G2) of its played gradient as built and the refocusing pulses of its whole
+    RF schedule (G3), each at the limits of the view the header is.
+
+    The class's per-axis limits are held in the SPECIMEN frame -- the waveform as it acts on the stored coordinates --
+    because the class's rows bound the error of coefficients stored per specimen axis: ``rotation`` (a pose, as
+    :meth:`ReplayPack.pose_rotation` gives it) takes the waveform there, ``G @ R`` per sample. A read that serves every
+    rotation (a pose expansion or distribution) gives ``every_pose``: the rotation-invariant hold of
+    :meth:`~dmipy_replay.replay.envelope.AcquisitionClass.check_gradient`, exact over all rotations and sufficient
+    (conservative) for a distribution of finitely many poses (``Distribution.pose(I)`` is held over every pose, the
+    matrix ``I`` at that pose). Returns whether ``meta`` is a class pack's (``False``, and nothing checked, otherwise).
+
+    ONE ARITHMETIC: every route hands this function the waveform as built, and it alone forms the held quantity -- the
+    built total gradient less the magnet's own (``imposed_gradient``), in float64 from the stored samples, then turned
+    by ``rotation`` in float64 -- and states that formation to the guard, whose allowances are derived for it."""
+    from .envelope import AcquisitionClass
+    klass = AcquisitionClass.from_header(meta)
+    if klass is None:
+        return False
+    if waveform is not None:
+        views = _views(meta)
+        G, imposed = _built_gradient(waveform)
+        dtype = G.dtype
+        played = np.asarray(G, np.float64)                   # one formation for every route: float64 from the built
+        arrays = 1                                           # samples, the magnet's own taken out, then turned
+        if imposed is not None:
+            played = played - np.asarray(imposed, np.float64)
+            arrays = 2
+        built = [np.abs(np.asarray(a, np.float64)).reshape(-1, 3) for a in (G, imposed) if a is not None]
+        turned = rotation is not None and not every_pose
+        if turned or every_pose:
+            scale = np.full(3, max(float(b.max(initial=0.0)) for b in built))
+        else:
+            scale = np.max([b.max(axis=0, initial=0.0) for b in built], axis=0)
+        if turned:
+            played = played @ np.asarray(rotation, np.float64)
+        klass.check_gradient(played, waveform.dt, meta, via=f" ({'; '.join(views)})" if views else "",
+                             every_pose=every_pose, dtype=dtype, scale=scale, turned=turned, arrays=arrays)
+        rf = getattr(waveform, "rf", None)
+        klass.check_refocusing(0 if rf is None else int(np.asarray(rf.refocusing_times).size))
+    klass.check_diffusivity((meta.get("walk_params") or {}).get("diffusivity"))
+    return True
+
+def _built_gradient(waveform):
+    """``(G, imposed)``: a waveform's built samples, its total gradient and the magnet's own part of it (``None`` when
+    there is none), as stored; the coils' gradient is their difference."""
+    G = np.asarray(waveform.G)
+    if not np.issubdtype(G.dtype, np.floating):
+        G = G.astype(np.float64)
+    imposed = getattr(waveform, "imposed_gradient", None)
+    return G, (None if imposed is None else np.asarray(imposed))
+
+def refuse_class_route(meta, route):
+    """Refuse, by name, a class pack (header ``meta``, :class:`~dmipy_replay.replay.envelope.AcquisitionClass`) on a
+    ``route`` that does not hold a read to the class; a header that is not a class pack's passes."""
+    from .envelope import AcquisitionClass
+    if AcquisitionClass.from_header(meta) is not None:
+        raise ValueError(f"class: {route} does not serve a class pack (replay_envelope.class); read it as a ReplayPack, "
+                         "whose reads are held to its class")
+
+
 def field_envelope_of(meta):
     """:attr:`ReplayPack.field_envelope` of a header ``meta`` (a pack's, or a columnar layout's)."""
     env = meta.get("replay_envelope") or {}
@@ -343,19 +428,22 @@ class ReplayPack:
     ``n_walkers``) and the tiers carried (``has_relaxation``, ``has_surface``, ``has_field``)."""
 
     @staticmethod
-    def open(uri, workers=8):
+    def open(uri, workers=8, *, allow_uncertified=False):
         """A pack open by reference. ``hf://owner/name/path.rpk`` is a single pack on the Hub, a
         :class:`~dmipy_replay.replay.remote.RemotePack`: it plans an acquisition from the file's header and fetches by HTTP
         range only the tensors the plan names (``load()`` downloads the whole file). Any other ``uri`` is the columnar layout
         (a directory, or ``hf://owner/name/prefix`` on the Hub), open by reference:
         a :class:`~dmipy_replay.replay.columnar.ColumnarPack`, whose ``view`` gives a :class:`ReplayPack` of the rows
-        and bands an acquisition needs and whose ``image`` replays a whole grid in one pass over the rows."""
+        and bands an acquisition needs and whose ``image`` replays a whole grid in one pass over the rows. A pack whose
+        header states no certified per-voxel floor is refused by name (``columnar_fidelity_absent``) unless
+        ``allow_uncertified`` is stated; its plans and views are then labelled ``"uncertified pack"``
+        (:class:`~dmipy_replay.replay.columnar.ColumnarPack`)."""
         from .hub import is_hub_uri
         if is_hub_uri(uri) and uri.endswith(".rpk"):
             from .remote import RemotePack
-            return RemotePack(uri)
+            return RemotePack(uri, allow_uncertified=allow_uncertified)
         from .columnar import open_columnar
-        return open_columnar(uri, workers=workers)
+        return open_columnar(uri, workers=workers, allow_uncertified=allow_uncertified)
 
     #: the vector-Bloch propagators by name: a factory returning the function (``bloch.replay_bloch``'s arguments)
     BLOCH_BACKENDS = {"numpy": lambda: _numpy_bloch(), "jax": lambda: _jax_bloch()}
@@ -374,13 +462,41 @@ class ReplayPack:
     @property
     def arrays(self):
         """The pack's tensors by name, a :class:`~dmipy_replay.replay.decoded.PackArrays`: assigning a mapping gives the
-        pack its tensors with an empty decoded cache."""
+        pack its tensors with an empty decoded cache. The weight column has independent storage and is read by
+        :attr:`weights`."""
         return self._arrays
 
     @arrays.setter
     def arrays(self, arrays):
         from .codec import expand
-        self._arrays = PackArrays(expand(arrays, self.meta))
+        from .weights.pack import is_column_tensor
+        self._column_tensors = {k: v for k, v in arrays.items() if is_column_tensor(k)}
+        self._column = None
+        self._arrays = PackArrays(expand({k: v for k, v in arrays.items() if not is_column_tensor(k)}, self.meta))
+
+    @property
+    def weights(self):
+        """The replay pack's weight column (:class:`~dmipy_replay.replay.weights.read.WeightsColumn`), its streams pulled
+        only when a weighted read needs them, or ``None`` where the replay pack carries none (it serves the permeability
+        it was walked at only). Refused by name (``weights_column_inconsistent``) where the tier flag
+        ``replay_envelope.permeability_weights``, the channel block and the tensors disagree, or the column is of
+        another walker count."""
+        if self._column is None:
+            from .weights.pack import ArraySource, column_block, pack_column
+            from .weights.column import CodecRefusal
+            if column_block(self.meta, self._column_tensors) is None:
+                return None
+            n_col = int(self.meta["compression"]["channels"]["permeability_weights"]["header"]["n_walkers"])
+            held = getattr(self, "_column_prefix", None)
+            if isinstance(held, tuple):
+                raise CodecRefusal("weights_column_inconsistent", f"walkers {held[1]}.. are not a walker prefix: the "
+                                   "column is read on its first walkers only")
+            n = n_col if held is None else held
+            if n != self.n_walkers:
+                raise CodecRefusal("weights_column_inconsistent", f"the column reads {n} walkers, the replay pack holds "
+                                   f"{self.n_walkers}")
+            self._column = pack_column(self.meta, ArraySource(self._column_tensors), n)
+        return self._column
 
     @property
     def decoded_bytes(self):
@@ -408,7 +524,7 @@ class ReplayPack:
         self.arrays.decoded.clear()
 
     @classmethod
-    def load(cls, path, *, windows=None, **kw):
+    def load(cls, path, *, windows=None, allow_uncertified=False, **kw):
         """Read a ``.rpk`` file: a local path, or ``hf://owner/name/path/to/file.rpk`` fetched from the hub into the
         local cache and checked against the dataset's ``manifest.json`` (:func:`~dmipy_replay.replay.hub.fetch`).
 
@@ -416,16 +532,26 @@ class ReplayPack:
         from the hub, by HTTP byte range, through :func:`~dmipy_replay.replay.hub.fetch_windows` -- only ``hf://``
         URIs take it, since a local file is already whole and cheap to read entire. The pack this returns carries
         :attr:`windows_present`; :meth:`_windows` serves only what it holds, and a replay that reaches further is
-        refused by name. Extra keywords (``url=``, ``revision=``) are :func:`~dmipy_replay.replay.hub.fetch_windows`'s."""
+        refused by name. Extra keywords (``url=``, ``revision=``) are :func:`~dmipy_replay.replay.hub.fetch_windows`'s.
+        ``allow_uncertified`` has the same meaning as in :func:`read_rpk`."""
         from .hub import fetch, fetch_windows, is_hub_uri
         if windows is not None:
             if not is_hub_uri(path):
                 raise ValueError(f"windows= reads a pack's leading windows from the hub by byte range; "
                                  f"{path!r} is not an hf:// URI")
-            return read_rpk(fetch_windows(path, windows, **kw))
+            def check_header(meta, names):
+                from .codec import refuse_unknown
+                _refuse_predating(meta, path, tensors=names)
+                refuse_unknown(meta)
+                _admit_fidelity(meta, path, allow_uncertified=allow_uncertified)
+
+            local = fetch_windows(path, windows, _check_header=check_header, **kw)
+            return _read_rpk(local, path, allow_uncertified=allow_uncertified)
         if kw:
             raise TypeError(f"load() takes {sorted(kw)} only together with windows=")
-        return read_rpk(fetch(path) if is_hub_uri(path) else path)
+        if is_hub_uri(path):
+            return _read_rpk(fetch(path), path, allow_uncertified=allow_uncertified)
+        return read_rpk(path, allow_uncertified=allow_uncertified)
 
     @property
     def windows(self):
@@ -1004,6 +1130,33 @@ class ReplayPack:
         S = (P["pathway"] * P["ew"][:, None] * E).sum(0) / P["norm"]
         return planned(S if complex_signal else np.abs(S), P["plan"])
 
+    def replay_weighted(self, waveform, *, tissue, v_budget, weights_tol, scanner=None, orientation=None,
+                        complex_signal=False, strata=None, tol=PLAN_TOL, K=None, modes=None):
+        """The signal of ``waveform`` on this PERMEABLE REFERENCE pack read at ``tissue.kappa_target`` by likelihood
+        weights: the plain replay of the stored paths with one weight per walker at the mean (control variate), every
+        tier the pack carries unchanged. Returns a :class:`~dmipy_replay.replay.weights.read.WeightedReplay` whose plans
+        state each observable's value, standard error, the truncation and quantisation bounds and the flags; a read the
+        plan refuses raises by name. The weights are the replay pack's own column (:attr:`weights`); a replay pack without
+        one is refused by name (``weights_column_absent``). See :func:`~dmipy_replay.replay.weights.read.replay_weighted`."""
+        from .weights.read import replay_weighted
+        return replay_weighted(self, waveform, tissue=tissue, v_budget=v_budget, weights_tol=weights_tol,
+                               scanner=scanner, orientation=orientation, complex_signal=complex_signal, strata=strata,
+                               tol=tol, K=K, modes=modes)
+
+    def replay_weighted_voxels(self, waveform, voxel, *, n_voxels, tissue, v_budget, weights_tol, scanner=None,
+                               orientation=None, complex_signal=False, strata=None, tol=PLAN_TOL, K=None, modes=None):
+        """The weighted read of :meth:`replay_weighted` per voxel of the walk: ``voxel`` ``(n_walkers,)`` the voxel each
+        walker STARTED in (:func:`~dmipy_replay.phantom.partition.start_voxels`), ``n_voxels`` the partition's voxel
+        count (required), each voxel the weighted read of its own
+        walkers, self-normalised over them, with its own standard error, effective-sample floor, variance factor and
+        refusal; a read with any refused voxel raises naming every one. Returns a
+        :class:`~dmipy_replay.replay.weights.read.WeightedVoxels`. See
+        :func:`~dmipy_replay.replay.weights.read.replay_weighted_voxels`."""
+        from .weights.read import replay_weighted_voxels
+        return replay_weighted_voxels(self, waveform, voxel, n_voxels=n_voxels, tissue=tissue, v_budget=v_budget,
+                                      weights_tol=weights_tol, scanner=scanner, orientation=orientation,
+                                      complex_signal=complex_signal, strata=strata, tol=tol, K=K, modes=modes)
+
     def walker_signals(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None,
                        b1_scale=None, off_resonance_T=None, tol=PLAN_TOL, K=None, modes=None,
                        T2_b=None, T1_b=None, delta_omega_b=None):
@@ -1041,7 +1194,8 @@ class ReplayPack:
         return w, w, planned(E, self._full_plan("the vector-Bloch route reads every band and mode"))
 
     def walker_phases(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None,
-                      weights=None, tol=PLAN_TOL, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None):
+                      weights=None, tol=PLAN_TOL, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None,
+                      _band_checked=False):
         """:meth:`walker_signals` before the complex exponential: ``(w, ew, phi)`` with ``phi`` the accumulated
         phase of every walker at every measurement, ``(n_w, n_meas)`` real, so that ``E = exp(1j * phi)``. A
         consumer that reduces many walkers over its own groups (an image: the walkers of each voxel) takes the
@@ -1059,7 +1213,7 @@ class ReplayPack:
                                       T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b)
         read = dict(tol=tol, K=K, modes=modes) if weights is None else dict(tol=None, K=None, modes=None)   # a caller's weights are on every band
         P = self._prepare(waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment, read=read,
-                          T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b)
+                          T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b, _band_checked=_band_checked)
         if np.any(P["voxel"] != 1.0):
             raise ValueError(
                 "this encoding leaves a net moment at the readout, so the voxel's extent multiplies the signal by "
@@ -1317,7 +1471,7 @@ class ReplayPack:
         S = E[:, 0] if single else E
         return S if complex_signal else np.abs(S)
 
-    def walker_primitives(self, acquisition, *, tol=PLAN_TOL, K=None, modes=None):
+    def walker_primitives(self, acquisition, *, tol=PLAN_TOL, K=None, modes=None, _band_checked=False):
         """What ``acquisition`` (a :class:`~dmipy_replay.replay.study.Acquisition`, or a sequence) leaves of every
         walker before any tissue or scanner is applied -- the bands and the path channel contracted once, the
         exposures and the contact read once: a :class:`~dmipy_replay.replay.study.Primitives`, whose ``signals(tissue,
@@ -1326,7 +1480,7 @@ class ReplayPack:
         plan weighs the acquisition's gradient and gate; the tissue and the scanner are not yet known, so a field is
         planned at the pack's certified envelope (its largest ``B0`` and ``chi``) -- the mode count :meth:`replay` reads as well, and a bound for every pair."""
         from .study import walker_primitives
-        return walker_primitives(self, acquisition, tol=tol, K=K, modes=modes)
+        return walker_primitives(self, acquisition, tol=tol, K=K, modes=modes, _band_checked=_band_checked)
 
     def study(self, study):
         """The signal for every pair of a :class:`~dmipy_replay.replay.study.Study`, ``(pairs, n_meas)``: the
@@ -1424,7 +1578,7 @@ class ReplayPack:
 
     def _prepare(self, waveform, *, tissue, scanner, orientation, compartment, relaxation=True, surface=True,
                  pathway=True, read=None, any_field=False, T2_b=None, T1_b=None, delta_omega_b=None,
-                 bound_route=None):
+                 bound_route=None, _band_checked=False):
         """Everything a replay resolves before it reads the bands: the waveform (its physical and its effective gradient,
         rotated into the substrate frame when a pose is given), the tissue's values (none for ``None``), the susceptibility
         term :func:`field_term` resolves from the pack's declared field, the tissue's chi and the scanner's B0 (``B0``
@@ -1455,7 +1609,8 @@ class ReplayPack:
         if not isinstance(waveform, ScannerSequence):
             raise TypeError(f"a replay takes a ScannerSequence (a bare gradient array says nothing about its pulses); "
                             f"got {type(waveform).__name__}")
-        self._check_band(waveform)
+        if not _band_checked:                             # columnar images have checked the stored layout before fetching a prefix
+            self._check_band(waveform)
         G = np.asarray(waveform.G, np.float64)
         G_eff = np.asarray(waveform.G_eff, np.float64)
         dt_wf = float(waveform.dt)
@@ -1468,6 +1623,9 @@ class ReplayPack:
             raise TypeError(f"tissue is a Tissue (pack.nominal, Tissue(...)) or None for the bare diffusion signal; "
                             f"got {type(tissue).__name__}")
         t = tissue if tissue is not None else Tissue()
+        if t.kappa_target is not None:
+            raise ValueError("a tissue's kappa_target is read from the replay pack's weight column by replay_weighted(); a "
+                             "plain replay has no weights to read it with and would silently return the reference's signal")
         T2, T1, rho2, rho1, D = t.T2, t.T1, t.rho2, t.rho1, t.D
         field = field_term(self.susceptibility_field, tissue, scanner, self.field_envelope)   # the one rule of tissue chi x pack field x B0
         self._check_envelope(waveform, field)
@@ -1647,7 +1805,7 @@ class ReplayPack:
         return ReadPlan(K=int(K), K_stored=int(self.K), band_error=float(eK), band_variance=src_K, bands_chosen=how_K,
                         modes=int(M), modes_stored=int(M_st), mode_error=float(eM), mode_variance=src_M, modes_chosen=how_M,
                         tol=float(tol), floor=float(floor), bytes_read=int(read), bytes_stored=int(stored),
-                        floor_source=floor_source)
+                        floor_source=floor_source, uncertified=self.meta.get("uncertified"))
 
     def _read_plan(self, G_eff, dt_wf, gate, windows, field, *, tol, K, modes, any_field=False):
         """The :class:`~dmipy_replay.replay.planning.ReadPlan` for the effective gradient ``G_eff`` (in the pack's frame) and
@@ -1800,7 +1958,6 @@ class ReplayPack:
         walk's. The bands are sought up to :data:`CONTINUOUS_BAND_CAP` times the pack's; a waveform beyond that returns
         ``inf``.
         """
-        from .compression import band_phase_variances
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
         T, windows = self._span(_duration(waveform))
         D = self.diffusivity
@@ -1809,22 +1966,8 @@ class ReplayPack:
         if tol is None:
             tol = self.truncation_budget["budget"]
         G = np.asarray(waveform.G_eff, np.float64)
-        K_have = self.K * windows
-        K_try = max(64, 2 * K_have)
-        K_cap = CONTINUOUS_BAND_CAP * max(K_have, 1)
-        while True:
-            per_band, total = band_phase_variances(G, float(waveform.dt), T, K_try, D)
-            kept = np.concatenate([np.zeros((per_band.shape[0], 1)), np.cumsum(per_band, axis=1)], axis=1)
-            err = 0.5 * np.clip(total[:, None] - kept, 0.0, None).max(axis=0)          # err[j]: keeping j bands
-            ok = np.flatnonzero(err <= float(tol))
-            if len(ok) or K_try >= K_cap:
-                break
-            K_try = min(2 * K_try, K_cap)
-        at = float(err[min(K_have, K_try)])
-        if len(ok) == 0:
-            return np.inf, np.inf, at
-        bands = int(ok[0])
-        return bands / (2.0 * T), bands, at
+        bands, error = waveform_band_need(G, float(waveform.dt), T, self.K * windows, D, float(tol))
+        return bands / (2.0 * T), bands, float(error.max())
 
     def _span(self, T_acq):
         """``(T, windows)``: the stretch of this walk an acquisition of duration ``T_acq`` (s, from the walk's start)
@@ -1840,17 +1983,17 @@ class ReplayPack:
     def _check_band(self, waveform):
         """Refuse a waveform whose gradient needs more temporal band than this pack's envelope admits over the stretch
         it spans (#277; :meth:`waveform_band`): the fewer of the bands it stores and ``ceil(2 band_hz T)`` of its
-        :attr:`envelope`. Beyond them the replay would return a smooth, plausible, wrong signal. A pack that records no
-        diffusivity (a synthetic master) cannot be judged and is not refused."""
+        :attr:`envelope`. Return the minimum count per storage window. A pack that records no diffusivity
+        (a synthetic master) cannot be judged and returns zero."""
         if self.diffusivity is None:
-            return
+            return 0
         hz, bands, err = self.waveform_band(waveform)
         T, windows = self._span(_duration(waveform))
         env = self.envelope
         stored = self.K * windows
         admitted = min(stored, env.mode_count(T))
         if bands <= admitted:
-            return
+            return -(-bands // windows)
         b = self.truncation_budget
         if b["budget"] == 0.0:
             raise ValueError(zero_budget_message(b))
@@ -2028,7 +2171,11 @@ class ReplayPack:
         from .compression import position_shape, walker_rows
         arrays = walker_rows(self.arrays, start, stop)
         wp = dict(self.meta.get("walk_params") or {}, n_walkers=position_shape(arrays)[0])
-        return type(self)(arrays, dict(self.meta, walk_params=wp), source=self.source)
+        out = type(self)(arrays, dict(self.meta, walk_params=wp), source=self.source)
+        if self._column_tensors:                                       # a walker prefix carries the column's prefix
+            out._column_tensors = self._column_tensors
+            out._column_prefix = position_shape(arrays)[0] if int(start) <= 0 else ("rows", int(start))
+        return out
 
     @property
     def block(self):
@@ -2156,13 +2303,6 @@ def zero_budget_message(b):
     return (f"this pack's cap {b['cap']:.2e} (from {b['cap_source']}) is spent by {b['other_terms']:.2e} of other certified "
             f"terms: they exhaust the cap and leave zero allowance for truncation error, so no waveform with a gradient "
             f"can be replayed on it. Replay on a pack certified with a larger cap or smaller numerical terms")
-
-
-CONTINUOUS_BAND_CAP = 64
-
-
-
-
 
 
 def _container_of(ranges):

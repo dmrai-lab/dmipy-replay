@@ -16,7 +16,9 @@ sub-cell, index rows that state no pool, events streams as a per-row count and r
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -29,7 +31,8 @@ import numpy as np
 from . import hub
 from ..phantom.grid import Grid
 
-__all__ = ["ColumnarPack", "open_columnar", "ColumnSource"]
+__all__ = ["ColumnarPack", "open_columnar", "ColumnSource", "ColumnFileMissing"]
+_UNCERTIFIED = "uncertified pack"
 
 POOL_KEY = "comp_static"
 EVENT_COUNT_SUFFIX = "_events_count"        #: the per-row column of an events stream ``<c>``: each row's records
@@ -53,11 +56,73 @@ def _floor_of(meta, uri):
     fid = meta.get("fidelity") or {}
     v = (fid.get("per_voxel") or {}).get("floor_median")
     if v is not None:
+        if not _valid_certificate_number(v, positive=True):
+            raise ValueError(f"columnar_fidelity_absent: {uri}: invalid fidelity.{FLOOR_KEY}")
         return float(v), None
     entry = next((dict(a) for a in fid.get("absent") or [] if isinstance(a, dict) and a.get("key") == FLOOR_KEY), None)
     if entry is None:
         raise ValueError(f"{uri}: the certificate states no fidelity.{FLOOR_KEY} and does not list it under fidelity.absent")
     return None, entry
+
+
+def _valid_certificate_number(value, *, positive=False):
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value) and (value > 0 if positive else value >= 0)
+    except OverflowError:
+        return False
+
+
+def refuse_fidelity_absent(meta, where):
+    """Refuse, by name (``columnar_fidelity_absent``), a columnar header that states no fidelity a layout serves: no
+    ``fidelity``, ``fidelity`` None, or a ``fidelity.per_voxel`` without its ``floor_median`` or its ``grid``. Every
+    pack carries its certificate (RPK.md 9.4 rule 4; 13, item 5), and a layout serves its median per-voxel floor
+    (:attr:`ColumnarPack.floor`: the planner's tolerance and the truncation budget) on the certificate's grid, so a
+    header without them is not a production object and is not read."""
+    if "fidelity" not in meta:
+        shape = "meta.fidelity absent"
+    elif meta["fidelity"] is None:
+        shape = "meta.fidelity is None"
+    elif not isinstance(meta["fidelity"], dict):
+        shape = f"meta.fidelity is a {type(meta['fidelity']).__name__}, not an object"
+    elif not isinstance(meta["fidelity"].get("per_voxel"), dict):
+        shape = ("meta.fidelity without per_voxel" if meta["fidelity"].get("per_voxel") is None
+                 else "meta.fidelity.per_voxel is not an object")
+    else:
+        pv = meta["fidelity"]["per_voxel"]
+        missing = [k for k in ("floor_median", "grid") if pv.get(k) is None]
+        if missing:
+            shape = f"meta.fidelity.per_voxel without {' or '.join(missing)}"
+        elif not _valid_certificate_number(pv["floor_median"], positive=True):
+            shape = "invalid meta.fidelity.per_voxel.floor_median"
+        elif not isinstance(pv["grid"], dict):
+            shape = "invalid meta.fidelity.per_voxel.grid"
+        else:
+            return
+    raise ValueError(f"columnar_fidelity_absent: {where}: the header states no fidelity ({shape}); a columnar layout "
+                     "serves its certificate's median per-voxel floor on the certificate's grid (RPK.md 9.4 rule 4: "
+                     "every pack carries its fidelity), so a layout without it is not a production object and is not "
+                     "read. Convert it again with the pack's certificate stated.")
+
+
+
+def _admit_object_fidelity(meta, where, layout):
+    refuse_fidelity_absent(meta, where)
+    if layout == "shard_set/1":
+        for field in ("err_max", "floor_max"):
+            if not _valid_certificate_number(meta["fidelity"].get(field)):
+                raise ValueError(f"columnar_fidelity_absent: {where}: invalid or missing fidelity.{field}")
+
+class ColumnFileMissing(FileNotFoundError):
+    """``columnar_file_missing: <relative path>``: a file the layout states (its ``manifest.json``, or a weight column's
+    ``weights.json``) that is absent -- locally a missing file, on the Hub a 404 (after the source's retries, for a range)
+    -- refused by name, never a bare ``FileNotFoundError`` or ``HTTPError``. ``rel`` the path in the layout."""
+    name = "columnar_file_missing"
+
+    def __init__(self, rel, detail=""):
+        self.rel = rel
+        super().__init__(f"columnar_file_missing: {rel}: a file the layout states is absent" + (f" ({detail})" if detail else ""))
 
 
 class ColumnSource:
@@ -98,9 +163,13 @@ class ColumnSource:
         with self._lock:
             self.requests += 1; self.bytes_read += length
         if not self.remote:
-            with open(os.path.join(self.uri, rel), "rb") as fh:
+            try:
+                fh = open(os.path.join(self.uri, rel), "rb")
+            except FileNotFoundError:
+                raise ColumnFileMissing(rel, f"no file under {self.uri}") from None
+            with fh:
                 fh.seek(start); return fh.read(length)
-        err = None
+        err, missing = None, True
         for attempt in range(RETRIES):
             try:
                 with self._lock:
@@ -113,9 +182,14 @@ class ColumnSource:
                 err = f"{len(body)} of {length} bytes"
             except (OSError, urllib.error.URLError) as e:
                 err = repr(e)
+                missing = missing and isinstance(e, urllib.error.HTTPError) and e.code == 404
+            else:
+                missing = False                                    # an answer, short: not a missing file
             with self._lock:
                 self._resolved.pop(rel, None)
             time.sleep(min(60, 2 * 2 ** attempt))
+        if missing:
+            raise ColumnFileMissing(rel, f"404 on each of {RETRIES} attempts at revision {self.revision}")
         raise IOError(f"range read of {rel} [{start}, +{length}) failed after {RETRIES} attempts: {err}")
 
     def read_many(self, jobs):
@@ -126,11 +200,35 @@ class ColumnSource:
         with ThreadPoolExecutor(max_workers=self.workers) as ex:
             return list(ex.map(lambda j: self.read(*j), jobs))
 
-    def text(self, rel):
+    def require_file(self, rel):
+        """Check existence at the pinned revision without reading the file body."""
         if not self.remote:
-            with open(os.path.join(self.uri, rel)) as fh:
-                return fh.read()
-        return hub._get(self._url(rel)).decode()
+            if not os.path.isfile(os.path.join(self.uri, rel)):
+                raise ColumnFileMissing(rel, f"no file under {self.uri}")
+            return
+        req = urllib.request.Request(self._url(rel), headers=self._headers(), method="HEAD")
+        try:
+            with urllib.request.urlopen(req, timeout=hub.TIMEOUT_S):
+                pass
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                raise ColumnFileMissing(rel, f"404 at revision {self.revision}") from None
+            raise
+
+    def text(self, rel):
+        """The whole of a JSON file of the layout (no Range; not counted in :attr:`bytes_read`)."""
+        if not self.remote:
+            try:
+                with open(os.path.join(self.uri, rel), encoding="utf-8", newline="") as fh:
+                    return fh.read()
+            except FileNotFoundError:
+                raise ColumnFileMissing(rel, f"no file under {self.uri}") from None
+        try:
+            return hub._get(self._url(rel)).decode()
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                raise ColumnFileMissing(rel, f"404 at revision {self.revision}") from None
+            raise
 
 
 def _numpy_voxel_sums(phi, ew, starts):
@@ -188,20 +286,49 @@ class ColumnarPack:
 
     IMAGE_BACKENDS = {"numpy": lambda: _numpy_voxel_sums, "jax": _jax_voxel_sums}
 
-    def __init__(self, uri, *, revision="main", workers=8):
+    def __init__(self, uri, *, revision="main", workers=8, src=None, allow_uncertified=False, _weights_checked=False):
+        """Open the layout at ``uri`` (its bytes from ``src`` where given, else a :class:`ColumnSource`). A header that
+        states no certified per-voxel floor on its grid is refused by name (:func:`refuse_fidelity_absent`,
+        ``columnar_fidelity_absent``) unless ``allow_uncertified`` is stated: the layout is then read, :attr:`certified`
+        is False, and every plan and view it gives is labelled ``uncertified = "uncertified pack"``; its floor follows
+        :attr:`floor_absent` (planning needs ``floor=``)."""
         from .replay import _refuse_predating
-        self.uri = uri; self.src = ColumnSource(uri, revision=revision, workers=workers)
-        m = json.loads(self.src.text("manifest.json")); self.meta, self.columns = m["meta"], m["columns"]
-        _refuse_predating(self.meta, uri, tensors=list(self.columns))
+        self.uri = uri; self.src = ColumnSource(uri, revision=revision, workers=workers) if src is None else src
+        manifest = self.src.text("manifest.json")
+        m = json.loads(manifest)
+        self.meta = m["meta"]
+        self._manifest_sha256 = hashlib.sha256(manifest.encode("utf-8")).hexdigest()
+        try:                                                    # certified: the header passes the refusal itself
+            _admit_object_fidelity(self.meta, uri, m.get("format"))
+            self.certified = True
+        except ValueError:
+            if not allow_uncertified:
+                raise
+            self.certified = False
+        try:
+            self.grid = _grid_of(self.meta)
+        except (KeyError, TypeError, ValueError) as error:
+            if self.certified:
+                raise ValueError(f"columnar_fidelity_absent: {uri}: invalid fidelity.per_voxel.grid") from error
+            raise
+        self.floor, self.floor_absent = _floor_of(self.meta, uri)
+        self.columns = m["columns"]
+        self.shards = m.get("shards", [])
         from . import codec
+        from .replay import refuse_class_route
+        refuse_class_route(self.meta, "columnar")
+        if m.get("format") == "shard_set/1" and not _weights_checked:
+            from .weights.columnar import check_weight_declaration
+
+            if check_weight_declaration(self.src, self.meta):
+                self.src.require_file("certificate.json")
+        _refuse_predating(self.meta, uri, tensors=list(self.columns))
         codec.refuse_unknown(self.meta)
         if any("codec" in r for _, ranges in codec.container_ranges(self.meta) for r in ranges):
             raise NotImplementedError(f"{uri}: the columnar layout reads fixed-width band ranges only; this pack stores a range "
                                       f"under the {codec.CODEC!r} codec (read it from a .rpk file)")
         self.index = json.loads(self.src.text("index.json")); self._edges = {}
         self.n_rows = int(self.index["n_rows"]); self.band_groups = list(self.index["band_groups"]); self.path_groups = list(self.index.get("path_groups", []))
-        self.grid = _grid_of(self.meta)
-        self.floor, self.floor_absent = _floor_of(self.meta, uri)
         self.K = int(self.meta["compression"]["K"])
         self.susceptibility_field
 
@@ -260,7 +387,21 @@ class ColumnarPack:
         from .replay import truncation_budget
         stated_cap = (self.meta.get("fidelity") or {}).get("target_floor") is not None
         fl, src = (None, None) if stated_cap else self.planning_floor(floor)      # a stated cap reads no floor
-        return truncation_budget(self.meta, floor=fl, floor_source=src)
+        if not stated_cap:
+            return truncation_budget(self.meta, floor=fl, floor_source=src)
+        from .replay import NUMERICAL_TERMS
+
+        certificate = json.loads(self.src.text("certificate.json"))
+        figures = certificate.get("figures") if isinstance(certificate, dict) else None
+        truncation = figures.get("err_truncation") if isinstance(figures, dict) else None
+        fidelity = self.meta["fidelity"]
+        if figures is None or certificate.get("object_manifest_sha256") != self._manifest_sha256:
+            raise ValueError(f"columnar_certificate_invalid: {self.uri}: certificate.json object_manifest_sha256")
+        if not _valid_certificate_number(truncation) or truncation > fidelity["err_max"]:
+            raise ValueError(f"columnar_certificate_invalid: {self.uri}: certificate.json figures.err_truncation")
+        budget_fidelity = {key: value for key, value in fidelity.items() if key not in NUMERICAL_TERMS}
+        budget_fidelity["err_truncation"] = truncation
+        return truncation_budget({"fidelity": budget_fidelity}, floor=fl, floor_source=src)
 
     @property
     def truncation_budget(self):
@@ -269,39 +410,38 @@ class ColumnarPack:
 
     # ---- the plan: what an acquisition needs, before any byte moves
     def bands_for(self, seq, tol=0.25, *, floor=None):
-        """``(K', error)``: the fewest stored band groups whose truncation costs less than ``tol`` x the pack's
-        :meth:`planning_floor` (``floor`` the caller's, where stated) on every measurement, and that truncation's bound, by the rule of :mod:`~dmipy_replay.replay.planning`
-        (:func:`~dmipy_replay.replay.planning.band_tail` and :func:`~dmipy_replay.replay.planning.fewest`): the stored bands
-        between ``K'`` and ``K`` at the manifest's per-band variance of the worst populated voxel, and the bands beyond
-        the layout's envelope (its ``band_hz``, at most the ``K`` it stores; never read) at the free bridge's variance at
-        the walk's diffusivity, in closed form to infinity
-        (:func:`~dmipy_replay.replay.compression.band_phase_variances`), which bounds every restricted walk's. A waveform
-        whose cost there exceeds :meth:`truncation_budget_for` is refused by name; the walk is not read."""
-        from .envelope import Envelope
-        from .planning import band_tail, fewest
-        from .compression import band_phase_variances
-        env = Envelope.from_header(self.meta)
-        K = min(self.K, env.mode_count(self.T_window))
+        """``(K', error)``: the stored band group covering both the error-budget plan and the waveform's need.
+
+        The budget plan bounds the stored tail by the worst populated voxel's band variances, plus the
+        free-bridge tail beyond storage, against ``tol * planning_floor``. The waveform's need is measured
+        at the pack's truncation budget. A need beyond storage is refused before any walker rows are read.
+        """
+        from .planning import band_tail, fewest, stored_band_variance, waveform_band_need
+        from .replay import truncation_budget, zero_budget_message
+
+        K, T = self.K, self.T_window
         G = np.asarray(seq.G_eff, np.float64)
         D = self.meta["walk_params"].get("diffusivity")
         if D is None:
             raise ValueError("the layout records no diffusivity, so the truncation beyond its stored bands cannot be bounded")
-        pb, total = band_phase_variances(G, float(seq.dt), self.T_window, K, float(D))
-        beyond = 0.5 * np.clip(total - pb.sum(axis=1), 0.0, None)                  # the bands never read, per measurement
-        fl = self.planning_floor(floor)[0]                                        # plan_needs_voxel_floor where none is stated
+        fl = self.planning_floor(floor)[0]
         budget = self.truncation_budget_for(floor)
-        if beyond.max() > budget["budget"]:
+        fidelity = self.meta["fidelity"]
+        pack_floor = fidelity.get("floor_max")
+        if fidelity.get("target_floor") is None and pack_floor and pack_floor < budget["budget"]:
+            budget = truncation_budget(self.meta, floor=pack_floor, floor_source="fidelity.floor_max")
+        need, beyond = waveform_band_need(G, float(seq.dt), T, K, float(D), budget["budget"])
+        if need > K:
             if budget["budget"] == 0.0:
-                from .replay import zero_budget_message
                 raise ValueError(zero_budget_message(budget))
-            raise ValueError(f"the waveform's gradient reaches beyond this layout's temporal band: the {K} bands of its "
-                             f"envelope {env.name!r} ({K / (2.0 * self.T_window):.4g} Hz) leave up to {beyond.max():.2e} of the "
-                             f"signal in phase the layout does not carry, against the {budget['budget']:.2e} it may cost (its "
-                             f"cap {budget['cap']:.2e} from {budget['cap_source']} less {budget['other_terms']:.2e} of other "
-                             "certified terms)")
-        var = np.asarray(self.meta["columnar"].get("band_variance_max") or self.meta["columnar"]["band_variance"], np.float64).T   # (K, 3)
-        tail = (band_tail(G, seq.dt, [(self.T_window, None)], var[:K]) + beyond[:, None]).max(axis=0)
-        return fewest(tail, [g for g in self.band_groups if g <= K] or [K], tol * fl)
+            needed = f"{need} bands ({need / (2.0 * T):.4g} Hz)" if np.isfinite(need) else "more than the search limit"
+            raise ValueError(f"replay_band_beyond_stored: the waveform needs {needed} over {T * 1e3:.4g} ms and "
+                             f"the layout stores {K} bands ({K / (2.0 * T):.4g} Hz), leaving up to {beyond.max():.2e} "
+                             f"of the signal in unstored phase against a budget of {budget['budget']:.2e} "
+                             f"from {budget['cap_source']}")
+        var, _ = stored_band_variance(self.meta, K)
+        tail = (band_tail(G, seq.dt, [(T, None)], var) + beyond[:, None]).max(axis=0)
+        return fewest(tail, [g for g in self.band_groups if need <= g <= K] or [K], tol * fl)
 
     def bands_for_envelope(self, envelope):
         """``K'``: the fewest stored band groups holding the band of ``envelope`` (an
@@ -356,6 +496,8 @@ class ColumnarPack:
         out = dict(K=K, band_error=eK, modes=M, mode_error=eM, contact=contact, relaxation=relax, rows=rows,
                    bytes=per_row * rows, bytes_per_row=per_row,
                    columns=names + [r for recs in streams.values() for r in recs])
+        if not self.certified:
+            out.update(uncertified=_UNCERTIFIED)
         if streams:                                                    # a layout of no events stream reads no records
             ev = self._events_bytes(ranges)
             if ev is None:
@@ -387,15 +529,20 @@ class ColumnarPack:
             out.update(floor=fl, floor_source=src)
         return out
 
-    def plan_for_envelope(self, envelope, *, tissue=None, scanner=None, voxels=None):
+    def plan_for_envelope(self, envelope, *, tissue=None, scanner=None, voxels=None, floor=None):
         """What a replay of ANY waveform inside ``envelope`` reads (an :class:`~dmipy_replay.replay.envelope.Envelope`;
         :func:`~dmipy_replay.replay.envelope.envelope_of` for a scanner class): its bands (:meth:`bands_for_envelope`),
         every stored field mode when the tissue and the field make a field term (the gate of a waveform not yet named
-        cannot be projected), the tiers the tissue asks for, rows and bytes."""
+        cannot be projected), the tiers the tissue asks for, rows and bytes. A marked absent floor requires
+        a positive caller floor, as in :meth:`plan`."""
         from .replay import field_term
+        fl, src = self.planning_floor(floor)
         K = self.bands_for_envelope(envelope)
         M = int(self.path_groups[-1]) if field_term(self.susceptibility_field, tissue, scanner).active else 0
-        return self._plan(K, None, M, None, *self._tiers_of(tissue), voxels)
+        out = self._plan(K, None, M, None, *self._tiers_of(tissue), voxels)
+        if floor is not None:
+            out.update(floor=fl, floor_source=src)
+        return out
 
     def _names(self, K, M, contact, relaxation):
         """The per-row columns a replay at ``K`` bands, ``M`` field modes and the tiers asked for reads: every
@@ -613,14 +760,17 @@ class ColumnarPack:
                 meta["view"] = dict(field="unread")                    # the layout holds C3; this view reads none of it
         if not contact:
             meta["compression"]["channels"].pop("boundary_local_time", None)
+        if not self.certified:                                             # the view's header says so, as a plan does
+            meta["uncertified"] = _UNCERTIFIED
         from .replay import ReplayPack
         return ReplayPack(arrays, meta)
 
-    def row_groups(self, chunk_rows=2_000_000):
+    def row_groups(self, chunk_rows=2_000_000, *, voxels=None):
         """The index rows in groups of about ``chunk_rows`` rows, cut on (voxel, pool) boundaries: the groups
-        :meth:`iter_views` reads, each a list of the index's ``{ijk, pool, start, end}`` rows in row order."""
+        :meth:`iter_views` reads, each a list of the index's ``{ijk, pool, start, end}`` rows in row order,
+        restricted to ``voxels`` when given."""
         groups, cur, n = [], [], 0
-        for r in self.index["rows"]:
+        for r in self._index_rows(voxels):
             cur.append(r); n += r["end"] - r["start"]
             if n >= chunk_rows:
                 groups.append(cur); cur, n = [], 0
@@ -643,22 +793,19 @@ class ColumnarPack:
         """The pack in row groups of about ``chunk_rows`` on (voxel, pool) boundaries (:meth:`row_groups`; only the
         ``voxels`` asked for when given), each a view (``**kw`` as :meth:`view`), the next group's bytes fetched
         while the current one is contracted; a failed fetch reaches the consumer."""
+        for view, _ in self._iter_indexed_views(chunk_rows, voxels=voxels, **kw):
+            yield view
+
+    def _iter_indexed_views(self, chunk_rows, *, voxels=None, **kw):
+        """Prefetch each view together with the index entries that supplied its rows."""
         import queue
-        want = None if voxels is None else {tuple(int(x) for x in v) for v in voxels}
-        rows = [r for r in self.index["rows"] if want is None or tuple(r["ijk"]) in want]
-        groups, cur, n = [], [], 0
-        for r in rows:
-            cur.append(r); n += r["end"] - r["start"]
-            if n >= chunk_rows:
-                groups.append(self.group_ranges(cur)); cur, n = [], 0
-        if cur:
-            groups.append(self.group_ranges(cur))
+        groups = self.row_groups(chunk_rows, voxels=voxels)
         q = queue.Queue(maxsize=1)
 
         def fetch():
             try:
                 for g in groups:
-                    q.put(self.view(ranges=g, **kw))
+                    q.put((self.view(ranges=self.group_ranges(g), **kw), g))
                 q.put(None)
             except BaseException as e:
                 q.put(e)
@@ -670,6 +817,19 @@ class ColumnarPack:
             if isinstance(v, BaseException):
                 raise v
             yield v
+
+    def _voxel_runs(self, index_rows):
+        """The start offset in the view and flat voxel ID of each consecutive run of rows."""
+        starts, voxels, offset = [], [], 0
+        for row in index_rows:
+            size = row["end"] - row["start"]
+            if size:
+                if not voxels or row["ijk"] != voxels[-1]:
+                    starts.append(offset)
+                    voxels.append(row["ijk"])
+                offset += size
+        ijk = np.asarray(voxels, dtype=np.intp).reshape(-1, 3)
+        return np.asarray(starts, dtype=np.intp), np.ravel_multi_index(ijk.T, self.grid.shape)
 
     # ---- the image loop
     def image(self, seq, *, tissue=None, scanner=None, settings=None, tol=0.25, voxels=None, chunk_rows=2_000_000,
@@ -697,18 +857,17 @@ class ColumnarPack:
         self.src.bytes_read = self.src.requests = 0
         n_meas = sum(int(np.asarray(s.G_eff).shape[0]) for s in seqs); n_vox = int(np.prod(self.grid.shape))
         num = np.zeros((len(settings), n_vox, n_meas), complex); den = np.zeros(n_vox); rows = 0
-        for pk in self.iter_views(chunk_rows=chunk_rows, voxels=voxels, K=plan["K"], modes=plan["modes"], contact=plan["contact"]):
+        for pk, index_rows in self._iter_indexed_views(chunk_rows, voxels=voxels, K=plan["K"], modes=plan["modes"], contact=plan["contact"]):
             n = pk.n_walkers
-            ijk, _ = self.grid.bin(pk.r0); v = np.ravel_multi_index(ijk.T, self.grid.shape)
-            starts = np.flatnonzero(np.r_[True, v[1:] != v[:-1]])            # runs of one voxel
+            starts, voxel_ids = self._voxel_runs(index_rows)
             w = None
             for si, (t_, B_) in enumerate(settings):
                 sums = []
                 for s in seqs:                                                # each sequence's own relaxation and contact weights
-                    w, ew, p = pk.walker_phases(s, tissue=t_, scanner=B_, tol=None)
+                    w, ew, p = pk.walker_phases(s, tissue=t_, scanner=B_, tol=None, _band_checked=True)
                     sums.append(np.asarray(sums_of(np.asarray(p, np.float64), np.asarray(ew, np.float64), starts)))
-                np.add.at(num[si], v[starts], np.concatenate(sums, axis=1))
-            np.add.at(den, v[starts], np.add.reduceat(np.asarray(w), starts))   # a voxel may sit in two row groups
+                np.add.at(num[si], voxel_ids, np.concatenate(sums, axis=1))
+            np.add.at(den, voxel_ids, np.add.reduceat(np.asarray(w), starts))   # a voxel may sit in two row groups
             rows += n
             if progress:
                 progress(rows, self.src.bytes_read, time.time() - t0)
@@ -775,16 +934,15 @@ class ColumnarPack:
                     out = np.zeros((n_seg2, E.shape[1]), E.dtype)
                     np.add.at(out, seg2, E)
                     return out
-            for pk in self.iter_views(chunk_rows=chunk_rows, K=plan["K"], modes=plan["modes"], contact=plan["contact"]):
+            for pk, index_rows in self._iter_indexed_views(chunk_rows, K=plan["K"], modes=plan["modes"], contact=plan["contact"]):
                 n = pk.n_walkers
-                ijk, _ = self.grid.bin(pk.r0); v = np.ravel_multi_index(ijk.T, self.grid.shape)
-                starts = np.flatnonzero(np.r_[True, v[1:] != v[:-1]]); n_seg = len(starts)
+                starts, voxel_ids = self._voxel_runs(index_rows); n_seg = len(starts)
                 seg = np.repeat(np.arange(n_seg), np.diff(np.r_[starts, n])); half = (np.arange(n) - starts[seg]) % 2
                 n_pad = -(-n // ROWS) * ROWS; s_pad = -(-(n_seg + 1) // SEGS) * SEGS
                 seg2 = np.full(n_pad, 2 * n_seg, np.int32); seg2[:n] = 2 * seg + half
                 w_all = None
                 for a, sl in zip(study.protocol, study.protocol.slices):
-                    prim = pk.walker_primitives(a, tol=None); w_all = prim.w
+                    prim = pk.walker_primitives(a, tol=None, _band_checked=True); w_all = prim.w
                     prim.refuse_bound_pool([t_ for t_, _ in pairs], "image_study")
                     pad = lambda x, shape: (np.zeros((n_pad,) + shape) if x is None else np.concatenate([np.asarray(x, np.float64), np.zeros((n_pad - n,) + shape)]))
                     n_pools = prim.n_pools or 1
@@ -798,9 +956,9 @@ class ColumnarPack:
                                  f64(rt["rho1_over_D"]), put(rt["invT2"]), put(rt["invT1"]),
                                  f64(rt["amplitude"]), put(np.asarray(rt["voxel"], np.float64)))
                         sums = np.asarray(pair_sums(*dev, terms, 2 * s_pad))[:2 * n_seg].reshape(n_seg, 2, -1)
-                        np.add.at(num[k, 0, :, sl], v[starts], sums[:, 0]); np.add.at(num[k, 1, :, sl], v[starts], sums[:, 1])
+                        np.add.at(num[k, 0, :, sl], voxel_ids, sums[:, 0]); np.add.at(num[k, 1, :, sl], voxel_ids, sums[:, 1])
                 wh = np.zeros((2, n)); wh[half, np.arange(n)] = w_all
-                np.add.at(den[0], v[starts], np.add.reduceat(wh[0], starts)); np.add.at(den[1], v[starts], np.add.reduceat(wh[1], starts))
+                np.add.at(den[0], voxel_ids, np.add.reduceat(wh[0], starts)); np.add.at(den[1], voxel_ids, np.add.reduceat(wh[1], starts))
                 rows += n
                 if progress:
                     progress(rows, self.src.bytes_read, time.time() - t0)
@@ -816,9 +974,10 @@ class ColumnarPack:
                 jax.config.update("jax_enable_x64", was_x64)
 
 
-def open_columnar(uri, *, revision="main", workers=8):
-    """The columnar layout at ``uri`` (a directory, or ``hf://owner/name/prefix``) as a :class:`ColumnarPack`."""
-    return ColumnarPack(uri, revision=revision, workers=workers)
+def open_columnar(uri, *, revision="main", workers=8, allow_uncertified=False):
+    """The columnar layout at ``uri`` (a directory, or ``hf://owner/name/prefix``) as a :class:`ColumnarPack`; a header
+    without a certified per-voxel floor is refused unless ``allow_uncertified`` (:class:`ColumnarPack`)."""
+    return ColumnarPack(uri, revision=revision, workers=workers, allow_uncertified=allow_uncertified)
 
 
 def __getattr__(name):

@@ -6,7 +6,7 @@ schedule, relaxation, surface relaxivity, field strength and orientation is an i
 walk and no GPU::
 
     import dmipy_replay as dr
-    pack = dr.ReplayPack.load("hf://SubstrateCommons/canonical-pores/packs/cylinder-d4um.rpk")
+    pack = dr.ReplayPack.load("hf://owner/repo/path.rpk")
     seq = dr.pgse([[1, 0, 0]], 0.01, 0.03, bvalues=[1e9, 3e9])
     signal = pack.replay(seq, tissue=pack.nominal, scanner=pack.nominal_field_T)
 
@@ -45,7 +45,7 @@ def __getattr__(name):
     from ._moved import refuse
     raise refuse(__name__, name)
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = ["ScannerSequence", "Encoding", "Protocol", "Prescription", "B1Pulse", "RFEvent", "RFSchedule",
            "SequenceTiming", "ScannerLimits", "set_b", "btensor_invariants", "rotate_waveform",

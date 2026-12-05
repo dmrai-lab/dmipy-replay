@@ -1,9 +1,9 @@
-"""The call table of the replay move's parity record (dmrai-lab/dmipy-sim#834): thirteen groups of calls on the
+"""The call table of the parity reference: thirteen groups of calls on the
 committed fixtures of ``tests/data``, each a function of a spelling (:mod:`apis`) returning ``{name: value}``.
 
 A value is an array, a number, a string, ``None``, bytes (recorded by their sha256) or a dict/list of these
 (flattened by :func:`record`). Timing fields are recorded by their keys only (``seconds/...`` names). Every call states
-its backend, so a default that changes with the move (the image and pose backends are NumPy in dmipy-replay) does not
+its backend, so a different package default (the image and pose backends are NumPy in dmipy-replay) does not
 change what is compared."""
 import hashlib
 import json
@@ -169,7 +169,7 @@ def _ramped_pgse(api, T, dirs, g, slew=200.0, n_t=1000):
     the first lobe ending on the last step before its edge of the 180's gap and the second starting on the first step
     after the other. Its last ramp sample drops to zero in one step, so it steps past the slew it names; the builders
     no longer play it. It is written out here, with the square PGSE's schedule, so that both spellings replay the same
-    samples and the move's recorded values (the pose series of group g04) compare like with like."""
+    samples and the reference values (the pose series of group g04) compare like with like."""
     delta, Delta, TE = 0.2 * T, 0.5 * T, 0.95 * T
     sq = api.pgse([list(d) for d in dirs], delta, Delta, gradient_strengths=list(g), TE=TE, n_t=n_t, slew_rate=np.inf)
     dt = TE / (n_t - 1)
@@ -299,9 +299,7 @@ def _report(rep):
 
 
 def _masked(meta):
-    """A pack's or a phantom's metadata without the producing code's commit: the move changes the commit that writes a
-    pack, and whether one is recorded at all (a package installed from a checkout records it, one installed from an
-    archive does not); versions are frozen."""
+    """Compare pack and phantom metadata without the producer commit, which depends on how the package was installed."""
     if isinstance(meta, dict):
         return {k: _masked(v) for k, v in meta.items() if k != "commit"}
     if isinstance(meta, list):
@@ -520,8 +518,7 @@ def g12_writer(api):
 
 
 def _said(exc):
-    """An exception as its type and message, a package's dotted names reduced to their last part: the move renames
-    the package a message names, and nothing else of it."""
+    """Compare an exception by type and message, reducing dotted package names to their last component."""
     said = re.sub(r"dmipy_(sim|replay)(\.\w+)*\.(\w+)", r"<pkg>.\3", str(exc))
     return f"{type(exc).__name__}: " + re.sub(r"\S*/(\w+\.rpk)", r"\1", said)
 

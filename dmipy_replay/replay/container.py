@@ -50,9 +50,10 @@ def tensor_of(buf, entry, name="tensor"):
     return np.frombuffer(buf, dtype=dt, count=count, offset=a).reshape(shape)
 
 
-def read_safetensors(path):
+def read_safetensors(path, *, validate_header=None):
     """``(arrays, metadata)`` of the safetensors file at ``path``: every tensor as a view of the file mapped
-    copy-on-write, and the ``__metadata__`` string map (``{}`` when the file has none)."""
+    copy-on-write, and the ``__metadata__`` string map (``{}`` when the file has none).
+    If specified, ``validate_header(metadata, tensor_descriptors)`` runs before any tensor view is created."""
     with open(os.fspath(path), "rb") as f:
         size = os.fstat(f.fileno()).st_size
         if size < 8:
@@ -60,6 +61,8 @@ def read_safetensors(path):
         m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_COPY)
     n, header = parse_header(m[:8 + min(int.from_bytes(m[:8], "little"), MAX_HEADER)])
     meta = header.pop("__metadata__", None) or {}
+    if validate_header is not None:
+        validate_header(meta, header)
     buf = memoryview(m)[8 + n:]
     arrays = {k: tensor_of(buf, v, k) for k, v in header.items()}
     return arrays, meta

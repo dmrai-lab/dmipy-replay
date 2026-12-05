@@ -75,7 +75,7 @@ def test_replay_knobs_are_tissue_orientation_and_scanner():
 
 
 def test_a_bare_gradient_array_is_refused():
-    p = dr.read_rpk(Path(__file__).parent / "data" / "cylinder.rpk")
+    p = dr.read_rpk(Path(__file__).parent / "data" / "cylinder.rpk", allow_uncertified=True)
     seq = dr.pgse([[1, 0, 0]], 0.006, 0.02, bvalues=[1e9])
     with pytest.raises(TypeError, match="ScannerSequence"):
         p.replay(np.asarray(seq.G))
@@ -99,7 +99,7 @@ def test_a_pack_that_predates_the_one_basis_is_refused_by_name(meta, key):
 
 def test_a_knob_the_pack_does_not_carry_is_refused():
     """The cylinder walk has no field channel: a susceptibility is refused, never returned as a field-free signal."""
-    p = dr.read_rpk(Path(__file__).parent / "data" / "cylinder.rpk")
+    p = dr.read_rpk(Path(__file__).parent / "data" / "cylinder.rpk", allow_uncertified=True)
     with pytest.raises(ValueError):
         p.replay(dr.gre(0.006), tissue=dr.Tissue(chi_iso=-1e-7), scanner=3.0)
 

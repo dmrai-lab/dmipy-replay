@@ -16,7 +16,7 @@ import sys
 sys.path.insert(0, {str(ROOT)!r})
 import dmipy_replay as dr
 from dmipy_replay.sequences.pulseq import from_pulseq
-p = dr.read_rpk({str(ROOT / 'tests' / 'data' / 'cylinder.rpk')!r})
+p = dr.read_rpk({str(ROOT / 'tests' / 'data' / 'cylinder.rpk')!r}, allow_uncertified=True)
 p.replay(dr.pgse([[1, 0, 0]], 0.006, 0.02, bvalues=[1e9]))
 p.replay_bloch(dr.pgse([[1, 0, 0]], 0.006, 0.02, bvalues=[1e9]), b1_scale=0.9)
 from_pulseq({str(ROOT / 'tests' / 'data' / 'seq' / 'foreign_sinc_se.seq')!r})

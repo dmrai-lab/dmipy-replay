@@ -17,6 +17,13 @@ from dmipy_replay.replay.remote import RemotePack
 DATA = Path(__file__).parent / "data"
 
 
+def _slice_range(body, range_header, asked):
+    start_s, _, end_s = range_header.split("=", 1)[1].partition("-")
+    start, end = int(start_s), min(int(end_s), len(body) - 1)
+    asked.append((start, end))
+    return start, end, body[start:end + 1]
+
+
 class _Ranges(http.server.BaseHTTPRequestHandler):
     """A GET that honours ``Range`` over one in-memory payload, recording every range asked (``type(self).asked``)."""
     data = b""
@@ -24,10 +31,7 @@ class _Ranges(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         body = type(self).data
-        start_s, _, end_s = self.headers.get("Range").split("=", 1)[1].partition("-")
-        start, end = int(start_s), min(int(end_s), len(body) - 1)
-        type(self).asked.append((start, end))
-        chunk = body[start:end + 1]
+        start, end, chunk = _slice_range(body, self.headers["Range"], type(self).asked)
         self.send_response(206)
         self.send_header("Content-Range", f"bytes {start}-{end}/{len(body)}")
         self.send_header("Content-Length", str(len(chunk)))
@@ -64,10 +68,10 @@ def _pgse():
 
 def test_a_remote_pack_plans_from_its_header_and_fetches_only_the_planned_ranges():
     data = (DATA / "cylinder.rpk").read_bytes()
-    whole = dr.read_rpk(DATA / "cylinder.rpk")
+    whole = dr.read_rpk(DATA / "cylinder.rpk", allow_uncertified=True)
     seq = _pgse()
     with _serve(data) as (url, handler):
-        remote = RemotePack("hf://owner/plan/cylinder.rpk", url=url, revision="rev0")
+        remote = RemotePack("hf://owner/plan/cylinder.rpk", url=url, revision="rev0", allow_uncertified=True)
         header = remote.bytes_fetched
         assert header < 0.05 * len(data)
         plan = remote.plan(seq)
@@ -111,11 +115,11 @@ def test_a_remote_pack_plans_from_its_header_and_fetches_only_the_planned_ranges
 
 def test_a_remote_pack_with_field_modes_replays_as_the_whole_file():
     data = (DATA / "field.rpk").read_bytes()
-    whole = dr.read_rpk(DATA / "field.rpk")
+    whole = dr.read_rpk(DATA / "field.rpk", allow_uncertified=True)
     tissue = dr.Tissue(chi_iso=-1e-7)
     seq = dr.gre(0.006)
     with _serve(data) as (url, _):
-        remote = RemotePack("hf://owner/plan/field.rpk", url=url, revision="rev0")
+        remote = RemotePack("hf://owner/plan/field.rpk", url=url, revision="rev0", allow_uncertified=True)
         assert remote.plan(seq, tissue=tissue, scanner=7.0) == whole.plan(seq, tissue=tissue, scanner=7.0)
         np.testing.assert_array_equal(np.asarray(remote.replay(seq, tissue=tissue, scanner=7.0)),
                                       np.asarray(whole.replay(seq, tissue=tissue, scanner=7.0)))

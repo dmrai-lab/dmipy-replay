@@ -16,8 +16,11 @@ import pytest
 
 import dmipy_replay as dr
 from dmipy_replay import read_rpk
+from dmipy_replay.phantom.partition import start_voxels
 from dmipy_replay.replay.columnar import open_columnar
 from dmipy_replay.replay.compression import occupancy_events
+from dmipy_replay.replay.container import read_safetensors
+from dmipy_replay.replay.study import Acquisition, Study, StudyProtocol
 
 DATA = Path(__file__).parent / "data" / "shard_set"
 LAYOUT = DATA / "layout"
@@ -32,12 +35,30 @@ def _voxel_floor(lay):
 
 @pytest.fixture(scope="module")
 def lay():
-    return open_columnar(str(LAYOUT))
+    return open_columnar(str(LAYOUT), allow_uncertified=True)
+
+
+@pytest.fixture
+def periodic_layout(tmp_path, lay):
+    """Reuse the writer's shard-set fixture, storing a periodic image of the first start in each y part."""
+    path = tmp_path / "layout"
+    shutil.copytree(LAYOUT, path)
+    domain = lay.meta["substrate"]["domain"]
+    period = domain["box_max"][1] - domain["box_min"][1]
+    for part in lay.columns["pos_y_ends"]["parts"]:
+        file = path / part["file"]
+        arrays, _ = read_safetensors(file)
+        ends = arrays["pos_y_ends"]
+        ends[0, 0] += 2 * period  # r(0); the second column stores r(T) - r(0)
+        with file.open("r+b") as f:
+            f.seek(part["data_offset"])
+            f.write(ends.tobytes())
+    return open_columnar(str(path), allow_uncertified=True)
 
 
 @pytest.fixture(scope="module")
 def shards():
-    return [read_rpk(str(DATA / "shards" / f"shard-{i}.rpk")) for i in range(3)]
+    return [read_rpk(str(DATA / "shards" / f"shard-{i}.rpk"), allow_uncertified=True) for i in range(3)]
 
 
 def _shard_events(shards, rs, name):
@@ -142,6 +163,22 @@ def test_planning_without_a_per_voxel_floor_is_refused_by_name(lay):
             call()
 
 
+
+def test_envelope_planning_requires_and_labels_a_caller_floor(lay):
+    from dataclasses import replace
+
+    envelope = replace(dr.Envelope.from_header(lay.meta), band_hz=1)
+    with pytest.raises(ValueError, match="^plan_needs_voxel_floor:"):
+        lay.plan_for_envelope(envelope)
+    with pytest.raises(ValueError, match="positive, finite"):
+        lay.plan_for_envelope(envelope, floor=0)
+    floor = _voxel_floor(lay)
+    plan = lay.plan_for_envelope(envelope, floor=floor)
+    assert plan["floor"] == floor
+    assert plan["floor_source"] == "floor= (the caller's)"
+    assert plan["uncertified"] == "uncertified pack"
+
+
 def test_planning_with_a_caller_stated_floor_records_it_as_the_callers(lay):
     seq, fid = _seq(), lay.meta["fidelity"]
     stated = _voxel_floor(lay)
@@ -158,6 +195,51 @@ def test_planning_with_a_caller_stated_floor_records_it_as_the_callers(lay):
         lay.plan(seq, floor=0.0)
 
 
+@pytest.mark.parametrize("kind", ["image", "study", "subset"])
+def test_periodic_image_uses_the_index_for_every_row(periodic_layout, monkeypatch, kind):
+    layout = periodic_layout
+    seq, floor = _seq(), _voxel_floor(layout)
+    voxels = [tuple(row["ijk"]) for row in layout.index["rows"]]
+    selected = voxels[::3] if kind == "subset" else voxels
+    plan = layout.plan(seq, floor=floor)
+    reference = np.full(layout.grid.shape + (seq.G_eff.shape[0],), np.nan)
+    expected_rows = []
+    outside = 0
+    for voxel in selected:
+        pk = layout.view(voxels=[voxel], K=plan["K"], modes=plan["modes"], contact=plan["contact"])
+        expected_rows.extend(pk.arrays["row_source"])
+        outside += np.count_nonzero(~layout.grid.bin(pk.r0)[1])
+        wrapped = start_voxels(pk.r0, pk.meta["substrate"]["domain"], layout.grid)
+        np.testing.assert_array_equal(wrapped, np.ravel_multi_index(voxel, layout.grid.shape))
+        w, ew, phase = pk.walker_phases(seq, tol=None)
+        terms = np.exp(1j * np.asarray(phase, np.float64)) * np.asarray(ew, np.float64)[:, None]
+        reference[voxel] = np.abs(np.add.reduceat(terms, [0], axis=0)[0] / np.add.reduceat(w, [0])[0])
+    assert outside > 0
+
+    read_rows = []
+    original_view = layout.view
+
+    def track_view(**kwargs):
+        pk = original_view(**kwargs)
+        read_rows.extend(pk.arrays["row_source"])
+        return pk
+
+    monkeypatch.setattr(layout, "view", track_view)
+    if kind == "study":
+        study = Study(StudyProtocol([Acquisition(seq)]))
+        actual, split_floor, plan = layout.image_study(study, floor=floor, chunk_rows=48)
+        # Study uses two separate sums per voxel for the split-half floor.
+        np.testing.assert_allclose(actual[0], reference, rtol=0, atol=1e-15)
+        assert np.isfinite(split_floor).all()
+    else:
+        actual, _, plan = layout.image(seq, floor=floor, voxels=selected, chunk_rows=48)
+        assert actual.tobytes() == reference.tobytes()
+    np.testing.assert_array_equal(read_rows, expected_rows)
+    assert plan["rows"] == len(expected_rows) == len(set(map(tuple, read_rows)))
+    if kind != "subset":
+        assert plan["rows"] == layout.n_rows
+
+
 def test_a_view_with_no_planning_opens_and_reads_without_a_floor(lay, shards):
     v = lay.view()                                                        # every stored band, no field modes stored
     assert lay.path_groups == [] and v.n_walkers == lay.n_rows and int(v.meta["compression"]["K"]) == lay.band_groups[-1]
@@ -172,4 +254,4 @@ def test_a_floor_neither_stated_nor_named_absent_is_refused(tmp_path):
     m["meta"]["fidelity"].pop("absent")
     (tmp_path / "layout" / "manifest.json").write_text(json.dumps(m))
     with pytest.raises(ValueError, match="floor_median and does not list it under fidelity.absent"):
-        open_columnar(str(tmp_path / "layout"))
+        open_columnar(str(tmp_path / "layout"), allow_uncertified=True)

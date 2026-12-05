@@ -1,0 +1,284 @@
+{
+ "step_s": "1.3732113921617095e-07",
+ "step_s_of_block": "1.3732113921617095e-07",
+ "window_s": 0.135,
+ "steps": 983097,
+ "band_edges": [
+  0,
+  436932,
+  983097
+ ],
+ "walk_segments_s": [
+  0.0,
+  0.06,
+  0.135
+ ],
+ "points": [
+  {
+   "protocol": "NEXI-U",
+   "label": "NEXI-U (Delta=0.02, bvalues=1e+09)",
+   "extent_s": "0.02943981695838087",
+   "read": "prefix",
+   "end_step": 436932,
+   "segments": [
+    0
+   ]
+  },
+  {
+   "protocol": "NEXI-U",
+   "label": "NEXI-U (Delta=0.02, bvalues=2.5e+09)",
+   "extent_s": "0.029695607600331683",
+   "read": "prefix",
+   "end_step": 436932,
+   "segments": [
+    0
+   ]
+  },
+  {
+   "protocol": "NEXI-U",
+   "label": "NEXI-U (Delta=0.02, bvalues=4e+09)",
+   "extent_s": "0.029879906984457992",
+   "read": "prefix",
+   "end_step": 436932,
+   "segments": [
+    0
+   ]
+  },
+  {
+   "protocol": "NEXI-U",
+   "label": "NEXI-U (Delta=0.02, bvalues=6e+09)",
+   "extent_s": "0.030107019596707682",
+   "read": "prefix",
+   "end_step": 436932,
+   "segments": [
+    0
+   ]
+  },
+  {
+   "protocol": "NEXI-U",
+   "label": "NEXI-U (Delta=0.02, bvalues=7.5e+09)",
+   "extent_s": "0.030234642779546662",
+   "read": "prefix",
+   "end_step": 436932,
+   "segments": [
+    0
+   ]
+  },
+  {
+   "protocol": "NEXI-U",
+   "label": "NEXI-U (Delta=0.029, bvalues=1e+09)",
+   "extent_s": "0.038393786097308064",
+   "read": "prefix",
+   "end_step": 436932,
+   "segments": [
+    0
+   ]
+  },
+  {
+   "protocol": "NEXI-U",
+   "label": "NEXI-U (Delta=0.029, bvalues=2.5e+09)",
+   "extent_s": "0.0386005090985266",
+   "read": "prefix",
+   "end_step": 436932,
+   "segments": [
+    0
+   ]
+  },
+  {
+   "protocol": "NEXI-U",
+   "label": "NEXI-U (Delta=0.029, bvalues=4e+09)",
+   "extent_s": "0.03874960869716785",
+   "read": "prefix",
+   "end_step": 436932,
+   "segments": [
+    0
+   ]
+  },
+  {
+   "protocol": "NEXI-U",
+   "label": "NEXI-U (Delta=0.029, bvalues=6e+09)",
+   "extent_s": "0.03890954913889754",
+   "read": "prefix",
+   "end_step": 436932,
+   "segments": [
+    0
+   ]
+  },
+  {
+   "protocol": "NEXI-U",
+   "label": "NEXI-U (Delta=0.029, bvalues=7.5e+09)",
+   "extent_s": "0.039012489145503246",
+   "read": "prefix",
+   "end_step": 436932,
+   "segments": [
+    0
+   ]
+  },
+  {
+   "protocol": "NEXI-U",
+   "label": "NEXI-U (Delta=0.039, bvalues=1e+09)",
+   "extent_s": "0.04830222774614839",
+   "read": "prefix",
+   "end_step": 436932,
+   "segments": [
+    0
+   ]
+  },
+  {
+   "protocol": "NEXI-U",
+   "label": "NEXI-U (Delta=0.039, bvalues=2.5e+09)",
+   "extent_s": "0.04847787338459305",
+   "read": "prefix",
+   "end_step": 436932,
+   "segments": [
+    0
+   ]
+  },
+  {
+   "protocol": "NEXI-U",
+   "label": "NEXI-U (Delta=0.039, bvalues=4e+09)",
+   "extent_s": "0.04860447048390078",
+   "read": "prefix",
+   "end_step": 436932,
+   "segments": [
+    0
+   ]
+  },
+  {
+   "protocol": "NEXI-U",
+   "label": "NEXI-U (Delta=0.039, bvalues=6e+09)",
+   "extent_s": "0.04878869091860552",
+   "read": "prefix",
+   "end_step": 436932,
+   "segments": [
+    0
+   ]
+  },
+  {
+   "protocol": "NEXI-U",
+   "label": "NEXI-U (Delta=0.039, bvalues=7.5e+09)",
+   "extent_s": "0.04882795769842007",
+   "read": "prefix",
+   "end_step": 436932,
+   "segments": [
+    0
+   ]
+  },
+  {
+   "protocol": "NEXI-U",
+   "label": "NEXI-U (Delta=0.049, bvalues=1e+09)",
+   "extent_s": "0.058325663190217154",
+   "read": "prefix",
+   "end_step": 436932,
+   "segments": [
+    0
+   ]
+  },
+  {
+   "protocol": "NEXI-U",
+   "label": "NEXI-U (Delta=0.049, bvalues=2.5e+09)",
+   "extent_s": "0.058422804869213946",
+   "read": "prefix",
+   "end_step": 436932,
+   "segments": [
+    0
+   ]
+  },
+  {
+   "protocol": "NEXI-U",
+   "label": "NEXI-U (Delta=0.049, bvalues=4e+09)",
+   "extent_s": "0.05859333085454035",
+   "read": "prefix",
+   "end_step": 436932,
+   "segments": [
+    0
+   ]
+  },
+  {
+   "protocol": "NEXI-U",
+   "label": "NEXI-U (Delta=0.049, bvalues=6e+09)",
+   "extent_s": "0.058654936452028655",
+   "read": "prefix",
+   "end_step": 436932,
+   "segments": [
+    0
+   ]
+  },
+  {
+   "protocol": "NEXI-U",
+   "label": "NEXI-U (Delta=0.049, bvalues=7.5e+09)",
+   "extent_s": "0.05879064284343979",
+   "read": "prefix",
+   "end_step": 436932,
+   "segments": [
+    0
+   ]
+  },
+  {
+   "protocol": "FEXI-L",
+   "label": "FEXI-L (b_f=8.3e+08, bvalues=4e+07, t_m=0.016)",
+   "extent_s": "0.10260000000000001",
+   "read": "full",
+   "end_step": 983097,
+   "segments": [
+    0,
+    1
+   ]
+  },
+  {
+   "protocol": "FEXI-L",
+   "label": "FEXI-L (b_f=8.3e+08, bvalues=1.3e+09, t_m=0.016)",
+   "extent_s": "0.10260000000000001",
+   "read": "full",
+   "end_step": 983097,
+   "segments": [
+    0,
+    1
+   ]
+  },
+  {
+   "protocol": "FEXI-L",
+   "label": "FEXI-L (b_f=8.3e+08, bvalues=4e+07, t_m=0.048)",
+   "extent_s": "0.1346",
+   "read": "full",
+   "end_step": 983097,
+   "segments": [
+    0,
+    1
+   ]
+  },
+  {
+   "protocol": "FEXI-L",
+   "label": "FEXI-L (b_f=8.3e+08, bvalues=1.3e+09, t_m=0.048)",
+   "extent_s": "0.1346",
+   "read": "full",
+   "end_step": 983097,
+   "segments": [
+    0,
+    1
+   ]
+  },
+  {
+   "protocol": "FEXI-L",
+   "label": "FEXI-L (b_f=0, bvalues=4e+07, t_m=0.016)",
+   "extent_s": "0.1022",
+   "read": "full",
+   "end_step": 983097,
+   "segments": [
+    0,
+    1
+   ]
+  },
+  {
+   "protocol": "FEXI-L",
+   "label": "FEXI-L (b_f=0, bvalues=1.3e+09, t_m=0.016)",
+   "extent_s": "0.10260000000000001",
+   "read": "full",
+   "end_step": 983097,
+   "segments": [
+    0,
+    1
+   ]
+  }
+ ]
+}

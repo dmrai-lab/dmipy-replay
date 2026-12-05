@@ -177,16 +177,17 @@ class Phantom:
         return PartitionPhantom(packs, grid, declared=declared, outside=outside, pose=pose)
 
     @classmethod
-    def read(cls, path, *, packs=None):
+    def read(cls, path, *, packs=None, allow_uncertified=False):
         """A phantom from a ``.rph``. ``packs`` -- ``{substrate name: pack or path}`` -- supplies packs for
         substrates the file cites by ``uri``; otherwise the recorded path is read on first use, and a missing file
-        is reported by name. A partition file (``addressing: "partition"``) comes back as a
+        is reported by name. ``allow_uncertified=True`` admits floorless embedded packs. To opt in for a cited
+        pack, supply an already admitted pack in ``packs``. A partition file (``addressing: "partition"``) comes back as a
         :class:`~dmipy_replay.phantom.partition.PartitionPhantom`."""
         from ..replay.phantom import read_rph
-        f = read_rph(path)
+        f = read_rph(path, allow_uncertified=allow_uncertified)
         if f.meta.get("addressing") == "partition":
             from .partition import PartitionPhantom
-            return PartitionPhantom._read(path, f.meta, f.arrays, packs=packs)
+            return PartitionPhantom._read(f, packs=packs)
         given = dict(packs or {})
         subs = []
         for i, m in enumerate(f.substrates):

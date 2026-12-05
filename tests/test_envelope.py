@@ -22,7 +22,7 @@ TD = dict(delta=0.006, Delta=0.02)
 def pack_of(fixture, **acq):
     """The fixture pack ``fixture`` with its envelope's acquisition fields updated by ``acq`` (a ``None`` drops a key);
     the fixtures state ``G_max = 0.3`` T/m here."""
-    p = dr.read_rpk(DATA / f"{fixture}.rpk")
+    p = dr.read_rpk(DATA / f"{fixture}.rpk", allow_uncertified=True)
     meta = {k: (dict(v) if isinstance(v, dict) else v) for k, v in p.meta.items()}
     meta["replay_envelope"] = {k: (dict(v) if isinstance(v, dict) else v) for k, v in p.meta["replay_envelope"].items()}
     a = {**meta["replay_envelope"]["acquisition"], "G_max": 0.3, **acq}
@@ -169,13 +169,15 @@ def test_the_columnar_plan_applies_the_check():
     from columnar_scenarios import seqs
     seq = seqs(dr)["pgse_short"]                                          # square lobes, 6.97 T/m
     lay = open_columnar(str(DATA / "columnar_quant"))
-    lay.plan(seq)                                                         # the fixture envelope is wide
+    wide = lay.plan(seq)
     acq = lay.meta["replay_envelope"]["acquisition"]
     acq.update(G_max=1.0)
     with pytest.raises(ValueError, match=r"plays 6\.9\d* T/m on one axis, beyond the G_max = 1 T/m"):
         lay.plan(seq)
-    acq.update(G_max=10.0, band_hz=1.0)                                  # the bands read stop at the envelope's
-    assert lay.plan(seq)["K"] <= dr.Envelope.from_header(lay.meta).mode_count(lay.T_window) < lay.K
+    acq.update(G_max=10.0, band_hz=1.0)
+    assert dr.Envelope.from_header(lay.meta).mode_count(lay.T_window) < wide["K"] <= lay.K
+    assert lay.plan(seq) == wide
+    assert lay.image(seq)[2]["K"] == wide["K"]
 
 
 # ------------------------------------------------------------------------------------------------ the views
@@ -311,7 +313,7 @@ def test_the_stamp_states_what_the_rule_reads_and_changes_only_the_header(tmp_pa
     assert row["stamped"]
     a2, m2 = read_safetensors(tmp_path / "out" / "field.rpk")
     assert sorted(a2) == sorted(arrays) and all(np.array_equal(a2[k], arrays[k]) for k in arrays)
-    assert dr.read_rpk(tmp_path / "out" / "field.rpk").envelope == c.envelope
+    assert dr.read_rpk(tmp_path / "out" / "field.rpk", allow_uncertified=True).envelope == c.envelope
     with pytest.raises(ValueError, match="no guarantee to stamp"):
         stamp_meta(pack_of("cylinder", bound="b_max").meta)
 
@@ -363,14 +365,24 @@ def test_a_waveform_beyond_the_band_of_a_pack_with_a_budget_keeps_its_message():
         p.replay(seq)
 
 
-def test_the_columnar_plan_names_a_spent_cap_the_same_way():
+def test_the_columnar_plan_names_a_spent_cap_the_same_way(tmp_path):
+    import hashlib
+    import json
+    from shutil import copytree
+
     from columnar_scenarios import seqs
-    seq = seqs(dr)["pgse_short"]
-    lay = open_columnar(str(DATA / "columnar_quant"))
-    fid = lay.meta["fidelity"]
-    fid.update(target_floor=3e-3, err_quadrature=3e-3)
-    fid.pop("err_max", None)
-    fid.pop("err_truncation", None)
+
+    root = copytree(DATA / "columnar_quant", tmp_path / "layout")
+    manifest = root / "manifest.json"
+    document = json.loads(manifest.read_bytes())
+    document["meta"]["fidelity"].update(target_floor=0.003, err_max=0.004)
+    manifest.write_text(json.dumps(document))
+    (root / "certificate.json").write_text(json.dumps({
+        "object_manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
+        "figures": {"err_truncation": 0.001},
+    }))
+
+    lay = open_columnar(root)
     assert lay.truncation_budget["budget"] == 0.0
     with pytest.raises(ValueError, match=r"they exhaust the cap and leave zero allowance for truncation error"):
-        lay.plan(seq)
+        lay.plan(seqs(dr)["pgse_short"])

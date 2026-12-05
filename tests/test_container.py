@@ -71,10 +71,10 @@ def test_windowed_read(server, tmp_path, monkeypatch):
     an acquisition inside it equal to the whole pack's."""
     import dmipy_replay as dr
     monkeypatch.setenv("DMIPY_REPLAY_CACHE", str(tmp_path))
-    whole = dr.read_rpk(DATA / "windows.rpk")
+    whole = dr.read_rpk(DATA / "windows.rpk", allow_uncertified=True)
     assert whole.n_windows == 2
     local = hub.fetch_windows("hf://fixture/local/windows.rpk", range(1), url=f"{server}/windows.rpk", revision="test")
-    part = dr.read_rpk(local)
+    part = dr.read_rpk(local, allow_uncertified=True)
     assert part.windows_present == 1
     assert not any(k.startswith("s1/") for k in part.arrays)
     seq = dr.pgse([[1, 0, 0], [0, 1, 0]], 0.006, 0.02, bvalues=[1e9, 1e9])

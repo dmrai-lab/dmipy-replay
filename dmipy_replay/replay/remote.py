@@ -8,7 +8,7 @@ reads the header (two HTTP Range requests), plans an acquisition from it
 (:meth:`RemotePack.plan`: the rule of :mod:`~dmipy_replay.replay.planning`, the same plan the pack gives once downloaded), fetches
 the byte ranges of the tensors that plan names and of nothing else (adjacent ranges in one request), and replays on them::
 
-    pack = ReplayPack.open("hf://SubstrateCommons/canonical-pores/packs/cylinder/d05.00um.rpk")
+    pack = ReplayPack.open("hf://owner/repo/path.rpk")
     plan = pack.plan(seq)                        # bands, modes, error and bytes, from the header alone (modes: a pilot of walkers)
     S = pack.replay(seq)                         # fetches the plan's tensors; S.plan is the plan, pack.bytes_fetched the cost
     whole = pack.load()                          # the whole file, when it is asked for
@@ -28,6 +28,9 @@ from .container import DTYPES, parse_header
 from .hub import _coalesce, parse_uri
 from .planning import PLAN_TOL, planned
 from .replay import ReplayPack
+
+from .weights.pack import check_column_declaration, is_column_tensor
+
 
 _POS_RANGE = re.compile(r"pos_[xyz]_b(\d+)(?:u\d+)?$")
 _MODE_RANGE = re.compile(r"susc_path_dct_b(\d+)(?:u\d+)?$")
@@ -66,8 +69,9 @@ class RemotePack:
     :func:`~dmipy_replay.replay.hub.fetch_windows` is). ``meta`` is the pack's header; :attr:`bytes_fetched` the bytes
     read so far, the header's included. The packs it builds are :class:`~dmipy_replay.replay.replay.ReplayPack`."""
 
-    def __init__(self, uri, *, url=None, revision=None):
+    def __init__(self, uri, *, url=None, revision=None, allow_uncertified=False):
         self.uri = uri
+        self._allow_uncertified = allow_uncertified
         repo, path = parse_uri(uri)
         if not path.endswith(".rpk"):
             raise ValueError(f"{uri}: a pack on the Hub is a .rpk file; a columnar layout is opened by its prefix "
@@ -81,15 +85,19 @@ class RemotePack:
         self._base = 8 + n
         self.bytes_fetched = 8 + n + 8
         self.meta = json.loads((header.pop("__metadata__", None) or {}).get("rpk") or "{}")
+        from .replay import _admit_fidelity, _refuse_predating, refuse_class_route
+        self.meta = _admit_fidelity(self.meta, uri, allow_uncertified=allow_uncertified)
+        refuse_class_route(self.meta, "remote")
+        check_column_declaration(self.meta, header)
         self._table = header
         self._held = {}
         self._views = {}
         self._variance = {}
-        from .replay import _refuse_predating
         _refuse_predating(self.meta, uri, tensors=list(header))
         _codec.refuse_unknown(self.meta)
         self._coded = self._coded_ranges(header)
-        stubs = {k: _Stub(d["shape"], _NP[d["dtype"]]) for k, d in header.items() if not _codec.is_stored_range(k)}
+        stubs = {k: _Stub(d["shape"], _NP[d["dtype"]]) for k, d in header.items()
+                 if not _codec.is_stored_range(k) and not is_column_tensor(k)}
         for fixed, c in self._coded.items():           # a coded range is planned by the bytes it is stored in
             dt = _codec.lane_dtype(c["bits"])
             stubs[fixed] = _Stub((-(-self._stored_bytes(c) // dt.itemsize),), dt)
@@ -124,7 +132,7 @@ class RemotePack:
     def _names(self):
         """The tensors of the file as a reader names them: the file's, with each coded range's stream and chunk table
         replaced by the fixed-width name of the range."""
-        return [n for n in self._table if not _codec.is_stored_range(n)] + list(self._coded)
+        return [n for n in self._table if not _codec.is_stored_range(n) and not is_column_tensor(n)] + list(self._coded)
 
     def _coded_range(self, fixed, n_rows=None):
         """The :class:`~dmipy_replay.replay.codec.CodecRange` of coded range ``fixed`` over its first ``n_rows`` walkers (all by
@@ -164,8 +172,9 @@ class RemotePack:
         dataset's manifest at that commit (:func:`~dmipy_replay.replay.hub.fetch`): the one call that moves the whole
         pack."""
         from .hub import fetch
-        from .replay import read_rpk
-        return read_rpk(fetch(self.uri, revision=self.revision))
+        from .replay import _read_rpk
+        return _read_rpk(fetch(self.uri, revision=self.revision or "main"), self.uri,
+                         allow_uncertified=self._allow_uncertified)
 
     # ---- the plan
     def plan(self, waveform, *, tissue=None, scanner=None, orientation=None, tol=PLAN_TOL, K=None, modes=None):
@@ -286,6 +295,16 @@ class RemotePack:
         self._views[key] = pack
         return pack
 
+    def _replay_view(self, waveform, plan, *, contact, field):
+        """Fetch ranges covering the stored-band check and the .rpk contraction's requested count."""
+        from dataclasses import replace
+
+        if plan.K < self.K:
+            needed = self._skeleton._check_band(waveform)
+            if needed > plan.K:
+                plan = replace(plan, K=needed)
+        return self.view(plan, contact=contact, field=field)
+
     def _select(self, plan, contact, field):
         """``(names, K_read, M_read)``: the tensors a read of ``plan`` takes from the file, the bands the band ranges cover
         and the modes the mode ranges cover (0 without the field channel)."""
@@ -336,10 +355,65 @@ class RemotePack:
         plan = self.plan(waveform, tissue=tissue, scanner=scanner, orientation=orientation, tol=tol, K=K, modes=modes)
         contact = tissue is not None and (getattr(tissue, "rho2", None) is not None or getattr(tissue, "rho1", None) is not None)
         field = plan.modes_stored > 0 and self._field_active(tissue, scanner)
-        view = self.view(plan, contact=contact, field=field)
+        view = self._replay_view(waveform, plan, contact=contact, field=field)
         S = view.replay(waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
                         complex_signal=complex_signal, K=plan.K, modes=(plan.modes if field else None))
         return planned(S, plan)
+
+    # ---- the weight column
+    @property
+    def weights(self):
+        """The replay pack's weight column on all its walkers (:class:`~dmipy_replay.replay.weights.read.WeightsColumn`),
+        its streams pulled by byte range when a read first needs them, or ``None`` where the replay pack carries none;
+        refused by name where its flag, channel block and tensors disagree (``weights_column_inconsistent``)."""
+        from .weights.column import CodecRefusal
+        from .weights.pack import column_block, pack_column
+        if not hasattr(self, "_weights"):
+            self._rung_bytes = 0
+            block = column_block(self.meta, self._table)
+            if block is not None and block["header"]["n_walkers"] != self.n_walkers:
+                raise CodecRefusal("weights_column_inconsistent", "the trial record and path walker counts differ")
+            self._weights = None if block is None else pack_column(self.meta, _RangeSource(self))
+            self._columns = [] if self._weights is None else [self._weights]
+        return self._weights
+
+    @property
+    def weights_bytes(self):
+        """The column's bytes fetched so far: its rung tables (``wref_rungs_d<i>``, fetched whole once, when the column opens) and,
+        over every walker prefix read, its chunk tables and stream prefixes. Every one of them is also in :attr:`bytes_fetched`."""
+        self.weights
+        return self._rung_bytes + sum(c.bytes_pulled for c in self._columns)
+
+    def replay_weighted(self, waveform, *, tissue, v_budget, weights_tol, walkers=None, scanner=None, orientation=None,
+                        complex_signal=False, strata=None, tol=PLAN_TOL, K=None, modes=None):
+        """:meth:`ReplayPack.replay_weighted` of the paths the plan reads (fetched as :meth:`replay` fetches them) and the
+        weight column's level and segments the target and duration need, pulled by byte range: each segment's table, then
+        its stream's prefix over the first ``walkers`` walkers (all by default). The same result, bit for bit, as the replay
+        pack downloaded whole and read on the same walker prefix. A replay pack without the column is refused by name
+        (``weights_column_absent``). The paths of a walker prefix are read from the whole path tensors fetched (the path
+        tensors have no prefix read here); the column's pull is the prefix's."""
+        from .weights.read import _check_trial_horizon, _weighted_target, _weighted_tissue
+        from .replay import _duration
+
+        plain = _weighted_tissue(self.meta, tissue)
+        waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
+        _check_trial_horizon(self.meta, _duration(waveform))
+        plan = self.plan(waveform, tissue=plain, scanner=scanner, orientation=orientation, tol=tol, K=K, modes=modes)
+        col = self.weights
+        n = self.n_walkers if walkers is None else int(walkers)
+        held = col if n == col.n_walkers else col.prefix(n)
+        _weighted_target(col, tissue, self._skeleton.diffusivity)
+        contact = plain is not None and (getattr(plain, "rho2", None) is not None or getattr(plain, "rho1", None) is not None)
+        field = plan.modes_stored > 0 and self._field_active(plain, scanner)
+        view = self._replay_view(waveform, plan, contact=contact, field=field)
+        if n != view.n_walkers:
+            view = view.walkers(0, n)
+        if held is not col:
+            self._columns.append(held)
+        view._column = held                                   # the view's column: this pack's, pulled by range
+        return view.replay_weighted(waveform, tissue=tissue, v_budget=v_budget, weights_tol=weights_tol, scanner=scanner,
+                                    orientation=orientation, complex_signal=complex_signal, strata=strata, tol=tol,
+                                    K=plan.K, modes=(plan.modes if field else None))
 
     def _field_active(self, tissue, scanner):
         from .replay import field_term
@@ -348,6 +422,50 @@ class RemotePack:
 
 
 _NP = {k: np.dtype(v) for k, v in DTYPES.items()}
+
+
+class _RangeSource:
+    """The weight column's tensors of a :class:`RemotePack`, by HTTP byte range: a chunk table whole, a stream's leading
+    bytes; every byte counted in the pack's :attr:`~RemotePack.bytes_fetched`."""
+
+    def __init__(self, remote):
+        self.remote = remote
+
+    def table(self, name):
+        from .weights.column import CodecRefusal
+
+        desc = self.remote._table[name]
+        start, end = self.remote._bytes_of(name)
+        shape = desc["shape"]
+        if desc["dtype"] != "I64" or len(shape) != 1 or end - start + 1 != shape[0] * 8:
+            raise CodecRefusal("weights_column_inconsistent", f"{name}: expected an int64 vector")
+        blob = self.remote._range(start, end) if end >= start else b""
+        self.remote.bytes_fetched += len(blob)
+        return np.frombuffer(blob, "<i8").copy()
+
+    def stream_size(self, name):
+        start, end = self.remote._bytes_of(name)
+        return end - start + 1
+
+    def rungs(self, name):
+        """A rung table tensor whole, in the dtype and shape the file's header states (counted in the pack's
+        :attr:`~RemotePack.weights_bytes` too). A dtype this reader does not know is refused by name
+        (``weights_rung_table_mismatch``) before any byte is fetched."""
+        from .weights.column import CodecRefusal
+        d = self.remote._table[name]
+        if d["dtype"] not in _NP:
+            raise CodecRefusal("weights_rung_table_mismatch", f"{name}: dtype {d['dtype']!r}, the designs state a float64 table")
+        s, e = self.remote._bytes_of(name)
+        blob = self.remote._range(s, e) if e >= s else b""
+        self.remote.bytes_fetched += e - s + 1
+        self.remote._rung_bytes += e - s + 1
+        return np.frombuffer(blob, _NP[d["dtype"]]).reshape(d["shape"]).copy()
+
+    def prefix(self, name, nbytes):
+        s, _ = self.remote._bytes_of(name)
+        blob = self.remote._range(s, s + int(nbytes) - 1)
+        self.remote.bytes_fetched += int(nbytes)
+        return blob
 
 
 def open_remote(uri, **kw):

@@ -112,10 +112,20 @@ def test_a_value_outside_the_lane_is_refused():
         codec.encode_chunks(np.array([[200]]), 8, 4096)
 
 
+def test_the_deepest_range_uses_a_32_bit_lane():
+    q = np.array([[-(1 << 23), (1 << 23) - 1]], dtype=np.int32)
+    stream, chunks = codec.encode_chunks(q, 24, 1)
+    got = codec.decode_chunks(stream, chunks, 24, 1, 1, (2,))
+    assert got.dtype == np.int32
+    np.testing.assert_array_equal(got, q)
+    with pytest.raises(ValueError, match="at most 24 bits"):
+        codec.decode_chunks(stream, chunks, 25, 1, 1, (2,))
+
+
 @pytest.mark.parametrize("name", PACKS)
 def test_every_range_decodes_to_the_fixed_width_integers(tmp_path, name):
-    fixed = dr.read_rpk(DATA / f"{name}.rpk")
-    coded = dr.read_rpk(_coded_file(tmp_path, name, 512))
+    fixed = dr.read_rpk(DATA / f"{name}.rpk", allow_uncertified=True)
+    coded = dr.read_rpk(_coded_file(tmp_path, name, 512), allow_uncertified=True)
     want = _ranges(fixed.arrays)
     assert want and set(_ranges(coded.arrays)) == set(want)
     assert not [k for k in coded.arrays if codec.is_stored_range(k)]
@@ -128,8 +138,8 @@ def test_every_range_decodes_to_the_fixed_width_integers(tmp_path, name):
 
 @pytest.mark.parametrize("name", PACKS)
 def test_the_replay_is_bit_identical(tmp_path, name):
-    fixed = dr.read_rpk(DATA / f"{name}.rpk")
-    coded = dr.read_rpk(_coded_file(tmp_path, name, 512))
+    fixed = dr.read_rpk(DATA / f"{name}.rpk", allow_uncertified=True)
+    coded = dr.read_rpk(_coded_file(tmp_path, name, 512), allow_uncertified=True)
     kw = dict(tissue=dr.Tissue(chi_iso=-1e-7), scanner=7.0) if name == "field" else {}
     seq = dr.gre(0.006) if name == "field" else _pgse()
     assert np.array_equal(np.asarray(coded.replay(seq, **kw)), np.asarray(fixed.replay(seq, **kw)))
@@ -139,8 +149,8 @@ def test_the_replay_is_bit_identical(tmp_path, name):
 
 
 def test_a_walker_prefix_is_read_from_the_chunks_that_hold_it(tmp_path):
-    fixed = dr.read_rpk(DATA / "cylinder.rpk")
-    coded = dr.read_rpk(_coded_file(tmp_path, "cylinder", 256))
+    fixed = dr.read_rpk(DATA / "cylinder.rpk", allow_uncertified=True)
+    coded = dr.read_rpk(_coded_file(tmp_path, "cylinder", 256), allow_uncertified=True)
     from dmipy_replay.replay.compression import walker_rows
     rows = walker_rows(coded.arrays, 300, 900)
     want = walker_rows(fixed.arrays, 300, 900)
@@ -159,10 +169,10 @@ def test_a_walker_prefix_is_read_from_the_chunks_that_hold_it(tmp_path):
 
 def test_a_remote_coded_pack_with_field_modes_replays_as_the_whole_file(tmp_path):
     path = _coded_file(tmp_path, "field", 64)
-    whole = dr.read_rpk(DATA / "field.rpk")
+    whole = dr.read_rpk(DATA / "field.rpk", allow_uncertified=True)
     tissue, seq = dr.Tissue(chi_iso=-1e-7), dr.gre(0.006)
     with _serve(path.read_bytes()) as (url, handler):
-        remote = RemotePack("hf://owner/coded/field.rpk", url=url, revision="rev0")
+        remote = RemotePack("hf://owner/coded/field.rpk", url=url, revision="rev0", allow_uncertified=True)
         np.testing.assert_array_equal(np.asarray(remote.replay(seq, tissue=tissue, scanner=7.0)),
                                       np.asarray(whole.replay(seq, tissue=tissue, scanner=7.0)))
         assert any(n.startswith("susc_path_dct") for n in remote._coded)
@@ -170,10 +180,10 @@ def test_a_remote_coded_pack_with_field_modes_replays_as_the_whole_file(tmp_path
 
 def test_a_remote_coded_pack_replays_bit_for_bit_and_reads_a_prefix_by_chunks(tmp_path):
     path = _coded_file(tmp_path, "cylinder", 256)
-    fixed = dr.read_rpk(DATA / "cylinder.rpk")
+    fixed = dr.read_rpk(DATA / "cylinder.rpk", allow_uncertified=True)
     seq = _pgse()
     with _serve(path.read_bytes()) as (url, handler):
-        remote = RemotePack("hf://owner/coded/cylinder.rpk", url=url, revision="rev0")
+        remote = RemotePack("hf://owner/coded/cylinder.rpk", url=url, revision="rev0", allow_uncertified=True)
         assert remote.plan(seq).K == fixed.plan(seq).K
         S = remote.replay(seq)
         np.testing.assert_array_equal(np.asarray(S), np.asarray(fixed.replay(seq)))
@@ -193,10 +203,10 @@ def test_a_codec_the_reader_does_not_implement_is_refused_by_name(tmp_path):
     path = tmp_path / "unknown.rpk"
     container.write_safetensors(path, dict(arrays), {"rpk": json.dumps(meta)})
     with pytest.raises(ValueError, match="zstd-bitshuffle"):
-        dr.read_rpk(path)
+        dr.read_rpk(path, allow_uncertified=True)
     with _serve(path.read_bytes()) as (url, _):
         with pytest.raises(ValueError, match="zstd-bitshuffle"):
-            RemotePack("hf://owner/coded/field.rpk", url=url, revision="rev0")
+            RemotePack("hf://owner/coded/field.rpk", url=url, revision="rev0", allow_uncertified=True)
 
 
 def test_a_coded_tensor_the_metadata_does_not_declare_is_refused(tmp_path):
@@ -207,7 +217,7 @@ def test_a_coded_tensor_the_metadata_does_not_declare_is_refused(tmp_path):
     path = tmp_path / "undeclared.rpk"
     container.write_safetensors(path, dict(arrays), {"rpk": json.dumps(meta)})
     with pytest.raises(ValueError, match="not the bitshuffle-zlib range"):
-        dr.read_rpk(path)
+        dr.read_rpk(path, allow_uncertified=True)
 
 
 def test_chunk_walkers_must_be_a_power_of_two_and_belongs_to_a_codec():
@@ -223,8 +233,8 @@ def test_chunk_walkers_must_be_a_power_of_two_and_belongs_to_a_codec():
 
 def test_an_embedded_coded_pack_carries_the_fixed_width_container(tmp_path):
     from dmipy_replay.replay.phantom import embed_pack
-    coded = dr.read_rpk(_coded_file(tmp_path, "field", 256))
-    fixed = dr.read_rpk(DATA / "field.rpk")
+    coded = dr.read_rpk(_coded_file(tmp_path, "field", 256), allow_uncertified=True)
+    fixed = dr.read_rpk(DATA / "field.rpk", allow_uncertified=True)
     tensors, subs = {}, [{}]
     embed_pack(subs, tensors, 0, coded)
     for k, t in fixed.arrays.items():

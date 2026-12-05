@@ -41,12 +41,13 @@ class PoseResponse:
     spread, because a composition is exposed to individual poses and a spread bounds nothing.
     """
 
-    def __init__(self, coeffs, lmax, nmax, misfit, floor, phase_amplitude, n_samples):
+    def __init__(self, coeffs, lmax, nmax, misfit, floor, phase_amplitude, n_samples, *, uncertified=None):
         self.coeffs = np.asarray(coeffs)
         self.lmax, self.nmax = int(lmax), int(nmax)
         self.misfit = np.asarray(misfit, float)
         self.floor, self.n_samples = float(floor), int(n_samples)
         self.phase_amplitude = float(phase_amplitude)
+        self.uncertified = uncertified
         self.route = "quadrature" if n_samples > 0 else "closed"      # which route built it (#197)
         self.n_bodies = None                                          # distinct waveforms contracted (closed form)
         self.field_lmax = 0
@@ -58,17 +59,19 @@ class PoseResponse:
     def save(self, path):
         """Write the expansion as one ``.npz``: what a cache keeps between two replays of the same pack under the
         same acquisition and knobs."""
+        advisory = {} if self.uncertified is None else {"uncertified": self.uncertified}
         np.savez(str(path), coeffs=self.coeffs, lmax=self.lmax, nmax=self.nmax, misfit=self.misfit, floor=self.floor,
                  phase_amplitude=self.phase_amplitude, n_samples=self.n_samples, route=self.route,
-                 n_bodies=-1 if self.n_bodies is None else int(self.n_bodies), field_lmax=int(self.field_lmax))
+                 n_bodies=-1 if self.n_bodies is None else int(self.n_bodies), field_lmax=int(self.field_lmax), **advisory)
 
     @classmethod
     def load(cls, path):
-        z = np.load(str(path), allow_pickle=False)
-        out = cls(z["coeffs"], int(z["lmax"]), int(z["nmax"]), z["misfit"], float(z["floor"]), float(z["phase_amplitude"]),
-                  int(z["n_samples"]))
-        out.route = str(z["route"]); nb = int(z["n_bodies"]); out.n_bodies = None if nb < 0 else nb
-        out.field_lmax = int(z["field_lmax"]) if "field_lmax" in z.files else 0   # a cache written before the field tier
+        with np.load(str(path), allow_pickle=False) as z:
+            out = cls(z["coeffs"], int(z["lmax"]), int(z["nmax"]), z["misfit"], float(z["floor"]),
+                      float(z["phase_amplitude"]), int(z["n_samples"]),
+                      uncertified=str(z["uncertified"]) if "uncertified" in z.files else None)
+            out.route = str(z["route"]); nb = int(z["n_bodies"]); out.n_bodies = None if nb < 0 else nb
+            out.field_lmax = int(z["field_lmax"]) if "field_lmax" in z.files else 0   # a cache written before the field tier
         return out
 
     @property
@@ -152,6 +155,7 @@ def pose_responses(pack, waveforms, *, tissue=None, scanner=None, pose=None, com
         raise ValueError("method is 'auto', 'closed' (the per-walker Rayleigh expansion) or 'quadrature'")
     with Phases("pose_response", params=dict(id=pack.id, n_acq=len(waveforms), n_meas=int(waveforms[0].n_meas), method=method,
                                     keep=(None if keep is None else [None if k is None else int(k) for k in keep]))):
+        uncertified = pack.meta.get("uncertified")
         Ps, paths, out = [], [], [None] * len(waveforms)
         for c, wf in enumerate(waveforms):
             P = pack._prepare(wf, tissue=tissue, scanner=scanner, orientation=None, compartment=compartment,
@@ -163,6 +167,7 @@ def pose_responses(pack, waveforms, *, tissue=None, scanner=None, pose=None, com
                 path = _pose_cache_path(pack, cache, P, wf, method, keep)
                 if path.exists():
                     out[c] = PoseResponse.load(path)
+                    out[c].uncertified = uncertified
             Ps.append(P); paths.append(path)
         todo = [c for c in range(len(waveforms)) if out[c] is None]
         if todo and method != "quadrature":
@@ -176,6 +181,7 @@ def pose_responses(pack, waveforms, *, tissue=None, scanner=None, pose=None, com
         for c in todo:
             if out[c] is None:
                 out[c] = _pose_coeffs(pack, Ps[c], waveforms[c], keep=keep)
+            out[c].uncertified = uncertified
             P = Ps[c]
             if np.any(P["voxel"] != 1.0):
                 # an unbalanced encoding: the voxel's factor scales each measurement's expansion, and its misfit with

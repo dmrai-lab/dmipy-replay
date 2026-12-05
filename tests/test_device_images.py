@@ -21,7 +21,7 @@ def _cols():
 
 
 def test_a_study_on_a_pack_is_the_replay_of_every_pair():
-    pk = dr.read_rpk(DATA / "cylinder.rpk")
+    pk = dr.read_rpk(DATA / "cylinder.rpk", allow_uncertified=True)
     T = pk.T_window
     a = dr.pgse([[0, 0, 1], [1, 0, 0]], 0.2 * T, 0.5 * T, bvalues=[1e9, 1e9], TE=0.95 * T, slew_rate=np.inf)
     b = dr.pgse([[0, 1, 0]], 0.2 * T, 0.5 * T, bvalues=[5e8], TE=0.95 * T, slew_rate=np.inf)

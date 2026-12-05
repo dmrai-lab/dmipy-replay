@@ -12,7 +12,7 @@ import numpy as np
 
 
 PER_POOL = ("T2", "T1")
-KNOBS = ("T2", "T1", "rho2", "rho1", "D", "kappa", "chi_iso", "chi_aniso")
+KNOBS = ("T2", "T1", "rho2", "rho1", "D", "kappa", "kappa_target", "chi_iso", "chi_aniso")
 
 
 def _check_time(what, v):
@@ -69,6 +69,11 @@ class Tissue:
       A walk realised one ratio ``kappa / D``, and the same path is the walk at ``(a D, a kappa)`` for any
       ``a > 0``: stating ``kappa`` picks ``a``, stating ``D`` too must agree, and a pair off the walk's line is
       refused. One walk serves every setting on its line, a slower one within ``a`` times its band.
+    * ``kappa_target`` (m/s): the walls' permeability a PERMEABLE REFERENCE pack is read at by likelihood weights
+      (:meth:`~dmipy_replay.replay.replay.ReplayPack.replay_weighted`), with the pack's weight column: a number, one
+      per object ``(n_objects,)``, or a (band x object) table ``(n_bands, n_objects)``, each >= 0 and finite. It is not
+      ``kappa``: that one rescales the walk along its ``kappa / D`` line (a view), this one reweights the stored paths
+      to another permeability at the same ``D``; a plain ``replay`` given a ``kappa_target`` refuses it.
     * ``chi_iso`` / ``chi_aniso``: the field source's susceptibility (C3), evaluated at the scanner's field.
     """
     T2: Optional[object] = None
@@ -77,12 +82,20 @@ class Tissue:
     rho1: Optional[float] = None
     D: Optional[float] = None
     kappa: Optional[float] = None
+    kappa_target: Optional[object] = None
     chi_iso: Optional[float] = None
     chi_aniso: float = 0.0
 
     def __post_init__(self):
         for k in PER_POOL:
             object.__setattr__(self, k, _check_per_pool(k, getattr(self, k)))
+        if self.kappa_target is not None:
+            kt = np.asarray(self.kappa_target, np.float64)
+            if kt.ndim > 2 or kt.size == 0 or not np.all(np.isfinite(kt)) or np.any(kt < 0):
+                raise ValueError(f"kappa_target is a finite permeability >= 0 (m/s): a number, one per object or a "
+                                 f"(band x object) table; got {self.kappa_target!r}")
+            object.__setattr__(self, "kappa_target", float(kt) if kt.ndim == 0 else
+                               tuple(tuple(r) for r in kt.tolist()) if kt.ndim == 2 else tuple(kt.tolist()))   # hashable, like the rest
 
     @classmethod
     def from_spec(cls, spec, **overrides):
@@ -136,6 +149,8 @@ class Tissue:
             elif k in PER_POOL and spec is not None:
                 raise ValueError(f"{k} on a pack is {{pool name: seconds}} over the pack's pools "
                                  f"{[p.name for p in spec.pools]}; got the one number {v!r}")
+            elif k == "kappa_target":
+                v = np.asarray(v, np.float64).tolist()
             else:
                 v = float(v)
             out[k] = v

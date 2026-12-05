@@ -25,7 +25,7 @@ _PACKS = {}
 
 def _pack(key):
     if key not in _PACKS:
-        _PACKS[key] = dr.read_rpk(DATA / f"{key}.rpk")
+        _PACKS[key] = dr.read_rpk(DATA / f"{key}.rpk", allow_uncertified=True)
     return _PACKS[key]
 
 

@@ -16,7 +16,9 @@ from dmipy_replay.phantom.grid import Grid
 from .phantom import Phantom
 from .substrates import FreeWater, Inert, PackSubstrate
 
-__all__ = ["Pose", "PartitionPhantom"]
+from ..replay.planning import PLAN_TOL
+
+__all__ = ["Pose", "PartitionPhantom", "start_voxels"]
 
 
 @dataclass(frozen=True)
@@ -332,6 +334,54 @@ class PartitionPhantom(Phantom):
         out[tuple(vi.T)] = S if complex_signal else np.abs(S)
         return out
 
+    def replay_weighted(self, seq, *, kappa_target, v_budget, weights_tol, scanner=None, complex_signal=False,
+                        strata=None, tol=PLAN_TOL, K=None, modes=None):
+        """The weighted read of this partition's walk at the permeability ``kappa_target`` (m/s), voxel by voxel: a
+        :class:`~dmipy_replay.replay.weights.read.WeightedVoxels` whose voxel ``v`` is the flat index (C order) into the
+        grid's shape. Each voxel is the weighted read of the walkers STARTED in it, self-normalised over them
+        (:func:`~dmipy_replay.replay.weights.read.replay_weighted_voxels`: its value, standard error, effective-sample
+        floor, variance factor and refusal are the voxel's own; the estimand and the per-voxel bias assumptions are
+        :func:`~dmipy_replay.replay.weights.read.voxel_plans`'s). The starts are wrapped into the substrate's periodic
+        cell before they are binned (:func:`start_voxels`, the pose's rotation applied after the wrap on a grid in the
+        bore), so a walker seeded in a lumen across the cell's face lands where its periodic image lies; a walker still
+        in no voxel, a voxel with no walker or with one, and a voxel's refused plan refuse the WHOLE read by name, naming
+        every walker or voxel concerned: no partial map is served.
+
+        The partition read is that of its one pack's walkers at the substrate's own tissue with ``kappa_target``, the
+        pose's orientation, ``v_budget``, ``weights_tol``, ``strata``, ``tol``, ``K`` and ``modes`` as
+        :meth:`~dmipy_replay.replay.replay.ReplayPack.replay_weighted` takes them. At the reference it equals
+        :meth:`replay`'s voxels for ``m0 = 1`` ONLY where no start is wrapped (every start already inside the substrate's
+        cell): :meth:`replay` bins the stored starts without wrapping and leaves out a start beyond the grid, so a tile
+        that receives a wrapped walker differs (NaN in :meth:`replay` where it holds no stored start at all), while a tile
+        that receives none agrees. Refused (ValueError): a partition of several packs, with declared or outside substrates,
+        or a ``ScannerLimits`` scanner (the per-voxel terms :meth:`replay` adds beside the walkers' signal), and a pack
+        that embeds no substrate (its cell is unknown)."""
+        from dmipy_replay.acquisition.scanners import ScannerLimits
+        from dmipy_replay.spec.tissue import Tissue
+        from ..replay.weights.read import replay_weighted_voxels
+        if len(self.packs) != 1 or self.declared or self.outside is not None:
+            raise ValueError("a weighted partition read is the read of ONE pack's walkers: this partition cites "
+                             f"{len(self.packs)} packs, {len(self.declared)} declared and "
+                             f"{0 if self.outside is None else 1} outside substrates")
+        if isinstance(scanner, ScannerLimits):
+            raise ValueError("a weighted partition read takes the static field (tesla) or None, not a ScannerLimits: "
+                             "the per-voxel Maxwell term is not part of the walkers' weighted read")
+        g = self._need_grid(seq)
+        if getattr(seq, "prescription", None) is not None and seq.prescription.axes != g.axes:
+            raise ValueError(f"the acquisition is prescribed on axes {seq.prescription.axes!r} and the grid on {g.axes!r}")
+        s = self.packs[0]
+        pk = s.pack
+        sub = pk.meta.get("substrate")
+        if sub is None:
+            raise ValueError(f"{s!r}: the pack embeds no substrate, so its cell (the domain the starts wrap in) is unknown")
+        rot = None if (self.grid_attach == "substrate" or self.pose.is_identity) else self.pose.rotation
+        vox = start_voxels(pk.r0, sub["domain"], g, rotation=rot)
+        tissue = (Tissue() if s.tissue is None else s.tissue).replace(kappa_target=kappa_target)
+        return replay_weighted_voxels(pk, seq, vox, n_voxels=int(np.prod(g.shape)), tissue=tissue, v_budget=v_budget,
+                                      weights_tol=weights_tol, scanner=scanner,
+                                      orientation=None if self.pose.is_identity else self.pose.rotation,
+                                      complex_signal=complex_signal, strata=strata, tol=tol, K=K, modes=modes)
+
     def _map_on(self, value, name, grid, vi):
         if value is None:
             return None
@@ -393,18 +443,17 @@ class PartitionPhantom(Phantom):
         return meta
 
     @classmethod
-    def _read(cls, path, meta, arrays, packs=None):
+    def _read(cls, phantom, packs=None):
         """A partition from a file's metadata and tensors (:meth:`Phantom.read` dispatches here)."""
-        from ..replay.replay import ReplayPack
         from .substrates import substrate_from_meta
+        meta, arrays = phantom.meta, phantom.arrays
         given = dict(packs or {})
         pack_subs, declared, outside = [], {}, None
         grid = None if meta.get("grid") is None else Grid.from_meta(meta)
         for i, m in enumerate(meta["substrates"]):
             pk = given.pop(m.get("id"), None)
             if pk is None and m.get("kind") == "pack" and m.get("embedded"):
-                pre = f"substrate{i}/"
-                pk = ReplayPack({k[len(pre):]: v for k, v in arrays.items() if k.startswith(pre)}, m["pack_meta"])
+                pk = phantom.pack(i)
             s = substrate_from_meta(m, pack=pk)
             if isinstance(s, PackSubstrate):
                 pack_subs.append(s)
@@ -430,4 +479,25 @@ def _resample_nearest(vol, old, new):
     src, inside = old.bin(pos)
     out = np.zeros(new.shape)
     out[tuple(ijk[inside].T)] = vol[tuple(src[inside].T)]
+    return out
+
+
+def start_voxels(r0, domain, grid, *, rotation=None):
+    """The voxel each walker STARTED in, ``(n_walkers,)`` int64 flat indices into ``grid.shape`` (C order), ``-1`` for a
+    start in no voxel. ``r0`` ``(n_walkers, 3)`` the starts (m, the substrate's frame); ``domain`` the substrate's
+    ``domain`` (``box_min``, ``box_max``, ``boundary`` per axis). On every axis whose boundary is ``"periodic"`` the start
+    is first wrapped into the cell, ``box_min + (r - box_min) mod (box_max - box_min)``, so a walker seeded in a lumen that
+    crosses the cell's face is binned where its periodic image lies; then, with ``rotation`` (the pose's ``(3, 3)``, for a
+    grid in the bore's frame), ``r R^T``; then :meth:`~dmipy_replay.phantom.grid.Grid.bin`. A start still outside the grid
+    is ``-1``: a weighted voxel read refuses it by name (``weights_walker_off_grid``), never dropping it."""
+    r = np.array(r0, np.float64, copy=True).reshape(-1, 3)
+    lo, hi = np.asarray(domain["box_min"], np.float64), np.asarray(domain["box_max"], np.float64)
+    for a, kind in enumerate(domain["boundary"]):
+        if kind == "periodic":
+            r[:, a] = lo[a] + np.mod(r[:, a] - lo[a], hi[a] - lo[a])
+    if rotation is not None:
+        r = r @ np.asarray(rotation, np.float64).reshape(3, 3).T
+    ijk, inside = grid.bin(r)
+    out = np.full(r.shape[0], -1, np.int64)
+    out[inside] = np.ravel_multi_index(tuple(ijk[inside].T), tuple(grid.shape))
     return out

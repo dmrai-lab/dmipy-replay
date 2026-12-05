@@ -1,0 +1,243 @@
+{
+ "params": {
+  "n_walkers": 256,
+  "chunk_walkers": 128,
+  "n_objects": 3,
+  "sealed": [
+   2
+  ],
+  "n_modes": 4,
+  "band_edges": [
+   0,
+   40,
+   90
+  ],
+  "levels": [
+   "walker",
+   "object"
+  ],
+  "u_max": 3.0,
+  "nodes": [
+   0.005,
+   0.01,
+   0.015,
+   0.02,
+   0.025
+  ],
+  "fractions": [
+   0.1,
+   0.15,
+   0.2,
+   0.25,
+   0.3
+  ],
+  "seeds": [
+   11,
+   12
+  ],
+  "trials_per_segment": 30.0,
+  "rows_seed": 2026,
+  "rounding_seed": 429,
+  "step_s": "0.00015936254980079682",
+  "T_max": "0.04"
+ },
+ "meta": {
+  "walk_params": {
+   "n_walkers": 256,
+   "T_max": 0.04
+  },
+  "replay_envelope": {
+   "permeability_weights": true
+  },
+  "compression": {
+   "channels": {
+    "permeability_weights": {
+     "method": "weight_column",
+     "codec": "bitshuffle-zlib",
+     "header": {
+      "n_walkers": 256,
+      "n_objects": 3,
+      "band_edges": [
+       0,
+       40,
+       90
+      ],
+      "bands_per_segment": 1,
+      "n_segments": 2,
+      "n_modes": 4,
+      "u_max": 3.0,
+      "length_m": 1e-06,
+      "step_s": 0.00015936254980079682,
+      "chunk_walkers": 128,
+      "coin_bits": 32,
+      "p_rel_error": 1.7881394853702744e-07,
+      "bounce_budget": 6,
+      "stochastic_rounding": {
+       "seed": 429
+      },
+      "levels": {
+       "walker": {
+        "steps": [
+         0.0081,
+         0.0081,
+         0.0081,
+         0.0081
+        ],
+        "rho": [
+         0.33805,
+         -0.325279,
+         -0.195976
+        ]
+       },
+       "object": {
+        "steps": [
+         0.005,
+         0.005,
+         0.005,
+         0.005
+        ],
+        "rho": [
+         0.33805,
+         -0.325279,
+         -0.195976
+        ]
+       }
+      },
+      "sealed_objects": [
+       2
+      ],
+      "reference": {
+       "designs": [
+        {
+         "walkers": [
+          0,
+          128
+         ],
+         "kind": "walker",
+         "fractions": [
+          0.1,
+          0.15,
+          0.2,
+          0.25,
+          0.3
+         ],
+         "seed": 11,
+         "rungs_shape": [
+          5,
+          3
+         ],
+         "rungs_sha256": "8cb34514e65b2ee6ea389fff994466481f5d36e0f11816524855a3c8dbc662a7"
+        },
+        {
+         "walkers": [
+          128,
+          256
+         ],
+         "kind": "walker",
+         "fractions": [
+          0.1,
+          0.15,
+          0.2,
+          0.25,
+          0.3
+         ],
+         "seed": 12,
+         "rungs_shape": [
+          5,
+          3
+         ],
+         "rungs_sha256": "8cb34514e65b2ee6ea389fff994466481f5d36e0f11816524855a3c8dbc662a7"
+        }
+       ]
+      }
+     },
+     "fields": {
+      "walker": [
+       "ng",
+       "q1",
+       "q2",
+       "q3",
+       "q4"
+      ],
+      "object": [
+       "count",
+       "obj",
+       "ng",
+       "q1",
+       "q2",
+       "q3",
+       "q4"
+      ]
+     },
+     "bits": {
+      "walker": [
+       [
+        8,
+        16,
+        16,
+        16,
+        16
+       ],
+       [
+        8,
+        16,
+        16,
+        16,
+        16
+       ]
+      ],
+      "object": [
+       [
+        8,
+        8,
+        8,
+        16,
+        16,
+        16,
+        16
+       ],
+       [
+        8,
+        8,
+        8,
+        16,
+        16,
+        16,
+        16
+       ]
+      ]
+     },
+     "bytes": {
+      "walker": [
+       2606,
+       2588
+      ],
+      "object": [
+       2893,
+       2884
+      ]
+     }
+    }
+   }
+  }
+ },
+ "format_checks": {
+  "weights_flag_refusals": [],
+  "weights_header_refusals": [],
+  "weights_refusals": [],
+  "unchecked": [],
+  "tensors_known": [
+   "wcol_object_s000",
+   "wcol_object_s000_chunks",
+   "wcol_object_s001",
+   "wcol_object_s001_chunks",
+   "wcol_walker_s000",
+   "wcol_walker_s000_chunks",
+   "wcol_walker_s000_trials",
+   "wcol_walker_s001",
+   "wcol_walker_s001_chunks",
+   "wcol_walker_s001_trials",
+   "wref_rungs_d0"
+  ]
+ }
+}

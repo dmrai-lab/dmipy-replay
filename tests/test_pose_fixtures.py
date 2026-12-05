@@ -18,7 +18,7 @@ R = rotation_of([0.3, 0.4, 0.866], roll=0.7)
 
 @pytest.fixture(scope="module")
 def case():
-    pk = dr.read_rpk(DATA / "cylinder.rpk")
+    pk = dr.read_rpk(DATA / "cylinder.rpk", allow_uncertified=True)
     T = pk.T_window
     seq = dr.pgse([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]], 0.2 * T, 0.5 * T, bvalues=[1e9, 1e9], TE=0.95 * T, slew_rate=np.inf)
     return pk, seq, pk.pose_response(seq)

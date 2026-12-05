@@ -1,4 +1,4 @@
-"""The engine of the replay move's parity record (dmrai-lab/dmipy-sim#834): run a group of :mod:`calls` under a spelling
+"""The engine of the parity reference: run a group of :mod:`calls` under a spelling
 of :mod:`apis`, flatten what it returns, write it as a record, and compare a record with another.
 
 A record is a directory: ``manifest.json`` (the environment it was taken in and the packages' commits) and per group

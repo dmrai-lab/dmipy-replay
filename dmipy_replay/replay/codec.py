@@ -27,15 +27,25 @@ DEFAULT_LEVEL = 6
 #: the tensors of a coded range: ``<prefix><base>_b<i>z<bits>`` (the chunk streams) and ``..._chunks`` (their byte offsets)
 _STREAM = re.compile(r"^(?P<prefix>(?:s\d+/)?)(?P<base>pos_[xyz]|blt|susc_path_dct)_b(?P<i>\d+)z(?P<bits>\d+)$")
 
+#: the deepest range the codec reads: 17 to 24 bits are held in the 32-bit lane
+MAX_BITS = 24
+
 
 def lane_bits(bits):
-    """The lane of a range of ``bits`` bits: 8 up to 8 bits, else 16."""
-    return 8 if int(bits) <= 8 else 16
+    """The lane of a range of ``bits`` bits: 8 up to 8 bits, 16 up to 16 bits, 32 for 17 to 24 bits."""
+    b = int(bits)
+    if b > MAX_BITS:
+        raise ValueError(f"the {CODEC} codec holds ranges of at most {MAX_BITS} bits; got {b}")
+    return 8 if b <= 8 else (16 if b <= 16 else 32)
 
 
 def lane_dtype(bits):
-    """The signed integer type that holds the range's values: int8 up to 8 bits, else int16."""
-    return np.dtype(np.int8 if lane_bits(bits) == 8 else np.int16)
+    """The signed integer type that holds the range's values: int8, int16 or int32 by the lane."""
+    return np.dtype({8: np.int8, 16: np.int16, 32: np.int32}[lane_bits(bits)])
+
+
+def _lane_unsigned(w):
+    return {8: np.uint8, 16: np.uint16, 32: np.uint32}[int(w)]
 
 
 def refuse_unknown(meta):
@@ -83,13 +93,13 @@ def without_codec(meta):
 
 def zigzag(q, bits):
     """The unsigned integers of the signed ``q`` in the lane of ``bits``: ``0, -1, 1, -2, ...`` -> ``0, 1, 2, 3, ...``."""
-    x = np.asarray(q).astype(np.int32)
-    return ((x << 1) ^ (x >> 31)).astype(np.uint8 if lane_bits(bits) == 8 else np.uint16)
+    x = np.asarray(q).astype(np.int64)
+    return ((x << 1) ^ (x >> 63)).astype(_lane_unsigned(lane_bits(bits)))
 
 
 def unzigzag(u, bits):
     """The inverse of :func:`zigzag`, as the signed type of the lane."""
-    x = np.asarray(u).astype(np.int32)
+    x = np.asarray(u).astype(np.int64)
     return ((x >> 1) ^ -(x & 1)).astype(lane_dtype(bits))
 
 
@@ -104,7 +114,7 @@ def _transpose(u):
 def _untranspose(buf, w):
     """The lane array of the planes ``buf`` of lane width ``w``: the inverse of :func:`_transpose`."""
     planes = np.unpackbits(np.frombuffer(buf, np.uint8).reshape(-1, w, PLANE_BYTES), axis=2, bitorder="little")
-    dt = np.uint8 if w == 8 else np.uint16
+    dt = _lane_unsigned(w)
     u = planes[:, 0].astype(dt)
     for p in range(1, w):
         u |= planes[:, p].astype(dt) << dt(p)
@@ -137,7 +147,7 @@ def encode_chunks(q, bits, chunk_walkers, *, level=DEFAULT_LEVEL):
 
 
 def decode_chunks(stream, chunks, bits, chunk_walkers, n_walkers, tail, start=0, stop=None):
-    """The integers of walkers ``start:stop`` of a coded range of ``n_walkers`` walkers, ``(stop - start,) + tail``, int8 or int16 by the lane: the
+    """The integers of walkers ``start:stop`` of a coded range of ``n_walkers`` walkers, ``(stop - start,) + tail``, int8, int16 or int32 by the lane: the
     chunks that cover those walkers are inflated, the others not read. ``stream`` may hold only the leading bytes of
     the stored stream, as many as the chunks asked for need."""
     stop = n_walkers if stop is None else min(int(stop), n_walkers)

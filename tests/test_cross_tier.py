@@ -106,12 +106,12 @@ def _slab_seq(kind, TE):
 
 @pytest.fixture(scope="module")
 def plane():
-    return dr.read_rpk(DATA / "plane_linear_field.rpk")
+    return dr.read_rpk(DATA / "plane_linear_field.rpk", allow_uncertified=True)
 
 
 @pytest.fixture(scope="module")
 def slab():
-    return dr.read_rpk(DATA / "slab_exchange.rpk")
+    return dr.read_rpk(DATA / "slab_exchange.rpk", allow_uncertified=True)
 
 
 def _check(S, se, R, e_ref, what):
