@@ -31,12 +31,13 @@ import numpy as np
 from . import hub
 from ..phantom.grid import Grid
 
-__all__ = ["ColumnarPack", "open_columnar", "ColumnSource", "ColumnFileMissing"]
+__all__ = ["ColumnarPack", "open_columnar", "ColumnSource", "ColumnFileMissing", "COLUMNAR_FORMATS"]
 _UNCERTIFIED = "uncertified pack"
 
 POOL_KEY = "comp_static"
 EVENT_COUNT_SUFFIX = "_events_count"        #: the per-row column of an events stream ``<c>``: each row's records
 RETRIES = 6
+DEFAULT_IMAGE_MEMORY_BUDGET = 2_000_000_000  #: bytes (2 GB)
 SLAB_ROWS = 1 << 15         #: rows whose exponential is formed at once in the numpy voxel sums
 _ROWS, _SEGS = 1 << 16, 256                                     # rows and voxel runs padded to multiples: few compiled shapes
 
@@ -63,6 +64,31 @@ def _floor_of(meta, uri):
     if entry is None:
         raise ValueError(f"{uri}: the certificate states no fidelity.{FLOOR_KEY} and does not list it under fidelity.absent")
     return None, entry
+
+
+def _certificate_limit_of(src, uri, manifest_sha256):
+    """The per-voxel limit a certified layout's certificate PROMISES for its weighted reads, read at open as its floor
+    is (:func:`_floor_of`): a :class:`~dmipy_replay.replay.weights.reader.CertificateLimit` of ``certificate.json``
+    ``figures.sd_limit`` where the certificate is this object's (its ``object_manifest_sha256`` the manifest's) and
+    states a positive, finite one; else one whose ``value`` is None and whose ``where`` says why. A layout that
+    declares a weight column must carry its ``certificate.json``: an absent one is ``columnar_file_missing``
+    (:class:`ColumnFileMissing`), as its existence check was; nothing else is refused here: a weighted read of the
+    object is (``weights_certificate_limit_absent``), any other read is not concerned."""
+    from .weights.reader import CERTIFICATE_LIMIT_KEY, CertificateLimit
+    where = f"{uri}: certificate.json {CERTIFICATE_LIMIT_KEY}"
+    try:
+        certificate = json.loads(src.text("certificate.json"))         # one GET of the file in place of its HEAD
+    except json.JSONDecodeError:
+        return CertificateLimit(None, f"{uri}: certificate.json is not JSON")
+    if not isinstance(certificate, dict) or certificate.get("object_manifest_sha256") != manifest_sha256:
+        return CertificateLimit(None, f"{where}: the certificate is not this object's (object_manifest_sha256)")
+    figures = certificate.get("figures")
+    value = figures.get("sd_limit") if isinstance(figures, dict) else None
+    if value is None:
+        return CertificateLimit(None, f"{where}: not stated")
+    if not _valid_certificate_number(value, positive=True):
+        return CertificateLimit(None, f"{where}: invalid ({value!r})")
+    return CertificateLimit(float(value), where)
 
 
 def _valid_certificate_number(value, *, positive=False):
@@ -107,9 +133,34 @@ def refuse_fidelity_absent(meta, where):
 
 
 
+#: the shard-set layout's format id (``manifest.json`` ``format``), written by dmipy-sim's ``consolidate_shard_set``
+SHARD_SET_FORMAT = "shard_set/1"
+#: the columnar formats this reader implements: a ``manifest.json`` whose ``format`` is any other value is refused by name
+#: (``columnar_format_unsupported``). The voxel-major layout dmipy-sim's ``consolidate`` writes states no ``format``; a
+#: manifest without the key is that layout and is read as before.
+COLUMNAR_FORMATS = frozenset({SHARD_SET_FORMAT})
+
+
+def refuse_unsupported_format(manifest, where):
+    """Refuse, by name (``columnar_format_unsupported``), the columnar layout ``where`` whose ``manifest.json``
+    (``manifest``, a dict) states a ``format`` not in :data:`COLUMNAR_FORMATS` -- an unknown id, of any type, ``null``
+    included -- naming the value and the formats this reader implements. It runs before anything else of the manifest
+    is read: a layout of an unknown format is never read as one this reader knows. No ``format`` passes."""
+    if not isinstance(manifest, dict) or "format" not in manifest:
+        return
+    value = manifest["format"]
+    if isinstance(value, str) and value in COLUMNAR_FORMATS:
+        return
+    from .. import __version__                         # lazy, as in features: the package may still be initialising
+    raise ValueError(f"columnar_format_unsupported: {where}: manifest.json states format {value!r}, which "
+                     f"dmipy-replay {__version__} does not implement (it implements: "
+                     f"{', '.join(sorted(COLUMNAR_FORMATS))}, and the voxel-major layout, which states no format); "
+                     "a layout of an unknown format is not read; read it with a reader that implements its format")
+
+
 def _admit_object_fidelity(meta, where, layout):
     refuse_fidelity_absent(meta, where)
-    if layout == "shard_set/1":
+    if layout == SHARD_SET_FORMAT:
         for field in ("err_max", "floor_max"):
             if not _valid_certificate_number(meta["fidelity"].get(field)):
                 raise ValueError(f"columnar_fidelity_absent: {where}: invalid or missing fidelity.{field}")
@@ -235,14 +286,24 @@ def _numpy_voxel_sums(phi, ew, starts):
     """``(n_seg, n_meas)`` complex: ``sum_rows ew exp(i phi)`` over each run of rows that begins at ``starts``, the
     exponential formed a slab of rows at a time so a row group never holds ``rows x n_meas`` complex numbers."""
     n, n_m = phi.shape
-    seg_of = np.searchsorted(starts, np.arange(n), side="right") - 1
     out = np.zeros((len(starts), n_m), complex)
-    for a in range(0, n, SLAB_ROWS):
-        b = min(n, a + SLAB_ROWS)
-        E = np.exp(1j * phi[a:b]) * ew[a:b, None]
-        s = seg_of[a:b]
-        cut = np.flatnonzero(np.r_[True, s[1:] != s[:-1]])
-        out[s[cut]] += np.add.reduceat(E, cut, axis=0)
+    ends = np.r_[starts, n]
+    first = 0
+    while first < len(starts):
+        a = starts[first]
+        stop = np.searchsorted(ends, a + SLAB_ROWS, side="right") - 1
+        if stop > first:
+            # Pack whole runs into the slab so a run's sum never depends on its offset in the view.
+            b = ends[stop]
+            E = np.exp(1j * phi[a:b]) * ew[a:b, None]
+            out[first:stop] = np.add.reduceat(E, starts[first:stop] - a, axis=0)
+        else:
+            stop = first + 1
+            for lo in range(a, ends[stop], SLAB_ROWS):
+                hi = min(lo + SLAB_ROWS, ends[stop])
+                E = np.exp(1j * phi[lo:hi]) * ew[lo:hi, None]
+                out[first] += np.add.reduceat(E, [0], axis=0)[0]
+        first = stop
     return out
 
 
@@ -292,11 +353,14 @@ class ColumnarPack:
         ``columnar_fidelity_absent``) unless ``allow_uncertified`` is stated: the layout is then read, :attr:`certified`
         is False, and every plan and view it gives is labelled ``uncertified = "uncertified pack"``; its floor follows
         :attr:`floor_absent` (planning needs ``floor=``)."""
+        from .features import refuse_unsupported_features
         from .replay import _refuse_predating
         self.uri = uri; self.src = ColumnSource(uri, revision=revision, workers=workers) if src is None else src
         manifest = self.src.text("manifest.json")
         m = json.loads(manifest)
+        refuse_unsupported_format(m, uri)                       # before the meta, and outside allow_uncertified's try
         self.meta = m["meta"]
+        refuse_unsupported_features(self.meta, uri)
         self._manifest_sha256 = hashlib.sha256(manifest.encode("utf-8")).hexdigest()
         try:                                                    # certified: the header passes the refusal itself
             _admit_object_fidelity(self.meta, uri, m.get("format"))
@@ -317,11 +381,18 @@ class ColumnarPack:
         from . import codec
         from .replay import refuse_class_route
         refuse_class_route(self.meta, "columnar")
-        if m.get("format") == "shard_set/1" and not _weights_checked:
+        weighted = m.get("format") == SHARD_SET_FORMAT and _weights_checked
+        if m.get("format") == SHARD_SET_FORMAT and not _weights_checked:
             from .weights.columnar import check_weight_declaration
 
             if check_weight_declaration(self.src, self.meta):
-                self.src.require_file("certificate.json")
+                if not self.certified:                                  # a certified layout reads it just below
+                    self.src.require_file("certificate.json")
+                weighted = True
+        # the per-voxel limit the certificate promises a weighted read, read at open as the floor is: only a certified
+        # layout that carries a weight column has one to state (any other's weighted reads are refused for the column)
+        self.certificate_limit = (_certificate_limit_of(self.src, uri, self._manifest_sha256)
+                                  if self.certified and weighted else None)
         _refuse_predating(self.meta, uri, tensors=list(self.columns))
         codec.refuse_unknown(self.meta)
         if any("codec" in r for _, ranges in codec.container_ranges(self.meta) for r in ranges):
@@ -379,6 +450,22 @@ class ColumnarPack:
                          "floor is larger than a shard's, so planning the bands and modes on fidelity.floor_max would "
                          "choose too few and the stated error would not hold; state the per-voxel floor (floor=...) or "
                          "read a view with no planning (every stored band)")
+
+    def floor_max_for(self, floor_max=None):
+        """``(floor_max, source)``: the limit each plan's floor of a weighted read of this layout is held to
+        (:func:`~dmipy_replay.replay.weights.reader.certified_floor_max`), for a read composed of the layout's weight
+        column and :func:`~dmipy_replay.replay.weights.read.voxel_plans` (pass both as its ``floor_max`` and
+        ``floor_max_source``). A certified layout: the per-voxel limit its certificate promises, ``certificate.json``
+        ``figures.sd_limit`` (:attr:`certificate_limit`, read at open), which ``floor_max`` may tighten and never
+        loosen; one whose certificate states none is refused by name (``weights_certificate_limit_absent``). An
+        uncertified layout: ``floor_max``, else no limit. A view's weighted read resolves the same limit itself.
+
+        The same composed read passes :attr:`certificate_limit` as ``voxel_plans``' ``certificate_limit``, which holds
+        each voxel's ``v_raw`` to its certificate's line ``n_v x sd_limit^2`` (rule (a)) in place of ``v_budget``. A
+        certified layout's read composed without it keeps the ``V_SAFETY x v_raw <= v_budget`` gate, which is stricter."""
+        from .weights.reader import certified_floor_max
+        meta = self.meta if self.certified else dict(self.meta, uncertified=_UNCERTIFIED)
+        return certified_floor_max(meta, floor_max, self.certificate_limit)
 
     def truncation_budget_for(self, floor=None):
         """What a waveform may cost this layout in band truncation (:func:`~dmipy_replay.replay.replay.truncation_budget`):
@@ -763,7 +850,9 @@ class ColumnarPack:
         if not self.certified:                                             # the view's header says so, as a plan does
             meta["uncertified"] = _UNCERTIFIED
         from .replay import ReplayPack
-        return ReplayPack(arrays, meta)
+        view = ReplayPack(arrays, meta)
+        view.certificate_limit = self.certificate_limit                    # the certificate's promise, read at open
+        return view
 
     def row_groups(self, chunk_rows=2_000_000, *, voxels=None):
         """The index rows in groups of about ``chunk_rows`` rows, cut on (voxel, pool) boundaries: the groups
@@ -793,19 +882,19 @@ class ColumnarPack:
         """The pack in row groups of about ``chunk_rows`` on (voxel, pool) boundaries (:meth:`row_groups`; only the
         ``voxels`` asked for when given), each a view (``**kw`` as :meth:`view`), the next group's bytes fetched
         while the current one is contracted; a failed fetch reaches the consumer."""
-        for view, _ in self._iter_indexed_views(chunk_rows, voxels=voxels, **kw):
+        for view, _ in self._iter_indexed_views(self.row_groups(chunk_rows, voxels=voxels), **kw):
             yield view
 
-    def _iter_indexed_views(self, chunk_rows, *, voxels=None, **kw):
+    def _iter_indexed_views(self, groups, *, image_units=False, **kw):
         """Prefetch each view together with the index entries that supplied its rows."""
         import queue
-        groups = self.row_groups(chunk_rows, voxels=voxels)
         q = queue.Queue(maxsize=1)
 
         def fetch():
             try:
                 for g in groups:
-                    q.put((self.view(ranges=self.group_ranges(g), **kw), g))
+                    entries = (row for unit in g for row in unit) if image_units else g
+                    q.put((self.view(ranges=self.group_ranges(entries), **kw), g))
                 q.put(None)
             except BaseException as e:
                 q.put(e)
@@ -818,36 +907,152 @@ class ColumnarPack:
                 raise v
             yield v
 
-    def _voxel_runs(self, index_rows):
-        """The start offset in the view and flat voxel ID of each consecutive run of rows."""
-        starts, voxels, offset = [], [], 0
-        for row in index_rows:
-            size = row["end"] - row["start"]
-            if size:
-                if not voxels or row["ijk"] != voxels[-1]:
-                    starts.append(offset)
-                    voxels.append(row["ijk"])
-                offset += size
-        ijk = np.asarray(voxels, dtype=np.intp).reshape(-1, 3)
-        return np.asarray(starts, dtype=np.intp), np.ravel_multi_index(ijk.T, self.grid.shape)
+    def _image_units(self, voxels):
+        """Whole voxel/pool runs in pool-index order. A voxel indexed without pools is read in one unit."""
+        by_voxel = {}
+        for row in self._index_rows(voxels):
+            if row["start"] < row["end"]:
+                by_voxel.setdefault(tuple(row["ijk"]), []).append(row)
+        for entries in by_voxel.values():
+            if any("pool" not in row for row in entries):
+                yield entries
+            else:
+                by_pool = {}
+                for row in entries:
+                    by_pool.setdefault(int(row["pool"]), []).append(row)
+                for pool in sorted(by_pool):
+                    yield by_pool[pool]
+
+    def _image_groups(self, voxels, *, chunk_rows, memory_budget_bytes, plan, n_meas, max_meas, backend):
+        if chunk_rows is not None:
+            limit = chunk_rows
+            unit_size = lambda unit, rows: rows
+        else:
+            limit, unit_size = self._image_memory_cost(memory_budget_bytes, plan, n_meas, max_meas, backend)
+        group, size = [], 0
+        for unit in self._image_units(voxels):
+            rows = sum(row["end"] - row["start"] for row in unit)
+            cost = unit_size(unit, rows)
+            if chunk_rows is None and group and size + cost > limit:
+                yield group
+                group, size = [], 0
+            group.append(unit)
+            size += cost
+            if size >= limit:
+                yield group
+                group, size = [], 0
+        if group:
+            yield group
+
+    def _image_memory_cost(self, budget, plan, n_meas, max_meas, backend):
+        """The available bytes and estimated working bytes of each indivisible read unit."""
+        import operator
+        try:
+            budget = operator.index(budget)
+        except TypeError:
+            raise ValueError("memory_budget_bytes must be a positive integer") from None
+        if budget < 1:
+            raise ValueError("memory_budget_bytes must be a positive integer")
+
+        K, modes, contact = plan["K"], plan["modes"], plan["contact"]
+        columns = self._names(K, modes, contact, relaxation=True)
+        stored = sum(self._rowbytes(name) for name in columns)
+        # Allow six equivalents of the stored bytes for live prefetched views, the
+        # producer's raw range buffers, and concatenation and assembly copies.
+        per_row = 6 * stored
+        streams = []
+        for name, records in self._event_streams().items():
+            edges, offsets = self._event_edges(name)
+            streams.append((name + EVENT_COUNT_SUFFIX, dict(zip(edges.tolist(), offsets.tolist())),
+                            sum(self._rowbytes(record) for record in records)))
+        per_row += 6 * 24 * len(streams)  # counts, their cumulative sums, and offsets
+
+        channels = self.meta["compression"]["channels"]
+        contact_bands = (channels.get("boundary_local_time") or {}).get("K", K) if contact else 0
+        field_channels = max(12, len((channels.get("susc_field_basis") or {}).get("channels") or ())) if modes else 0
+        pools = len((self.meta.get("substrate") or {}).get("pools") or ()) + 1
+        # Charge each row for float64 decode and scale temporaries, weights, phases,
+        # relaxation and field terms, pool/half indices and complex reduction terms.
+        replay = 8 * (2 * (3 * (K + 2) + modes * field_channels + contact_bands)
+                      + 24 + 6 * max_meas + 6 * pools)
+        per_row += replay
+        if backend == "jax":
+            # Padded device inputs and intermediate arrays may coexist with their host copies.
+            device = 8 * (12 + 6 * max_meas + 4 * pools)
+            per_row += device
+            budget -= _ROWS * device
+        n_vox = math.prod(self.grid.shape)
+        budget -= n_vox * (64 * plan["settings"] * n_meas + 32)
+
+        def unit_size(unit, rows):
+            cost = rows * per_row
+            if streams:
+                ranges = self.group_ranges(unit)
+                for count, offsets, record_bytes in streams:
+                    for start, end in ranges:
+                        if start in offsets and end in offsets:
+                            n = offsets[end] - offsets[start]
+                        else:
+                            counts = self.columns_over([count], [(start, end)])[count]
+                            n = int(np.sum(counts, dtype=np.int64))
+                        # Raw and assembled records plus float64 event/gate work arrays.
+                        cost += n * (6 * record_bytes + 128)
+            return cost
+
+        return max(1, budget), unit_size
+
+    def _iter_image_views(self, voxels, *, chunk_rows, memory_budget_bytes, plan, n_meas, max_meas, backend):
+        groups = self._image_groups(voxels, chunk_rows=chunk_rows, memory_budget_bytes=memory_budget_bytes,
+                                    plan=plan, n_meas=n_meas, max_meas=max_meas, backend=backend)
+        for pk, group in self._iter_indexed_views(groups, image_units=True, K=plan["K"], modes=plan["modes"],
+                                                  contact=plan["contact"]):
+            start = 0
+            for unit in group:
+                end = start + sum(row["end"] - row["start"] for row in unit)
+                # BLAS may choose a different contraction kernel at a different batch size.
+                # Contract a fixed set of walkers regardless of how many units were fetched.
+                view = pk if end - start == pk.n_walkers else pk.walkers(start, end)
+                yield view, unit, end == pk.n_walkers
+                start = end
+
+    @staticmethod
+    def _image_runs(pk, unit):
+        """Pool starts in the reduction order, with stable walker order within each pool."""
+        if all("pool" in row for row in unit):
+            return np.array([0], dtype=np.intp), None
+        pools = pk.arrays.get(POOL_KEY)
+        if pools is None and "comp_events_offsets" in pk.arrays:
+            # The first entry of each C1 events list holds its label at the walk's start.
+            heads = pk.arrays["comp_events_offsets"][:-1]
+            pools = pk.arrays["comp_events_label"][heads]
+        if pools is None:
+            return np.array([0], dtype=np.intp), None
+        order = np.argsort(pools, kind="stable")
+        pools = pools[order]
+        return np.flatnonzero(np.r_[True, pools[1:] != pools[:-1]]), order
 
     # ---- the image loop
-    def image(self, seq, *, tissue=None, scanner=None, settings=None, tol=0.25, voxels=None, chunk_rows=2_000_000,
-              backend="numpy", progress=None, floor=None):
+    def image(self, seq, *, tissue=None, scanner=None, settings=None, tol=0.25, voxels=None, chunk_rows=None,
+              memory_budget_bytes=DEFAULT_IMAGE_MEMORY_BUDGET, backend="numpy", progress=None, floor=None):
         """``(S, floor, plan)``: the signal of every voxel of the grid under ``seq`` (one sequence or a list, their
         measurements side by side; NaN where the pack has none, and outside ``voxels`` when given), the
         certificate's floor beside it (the worst pool's; NaN in every voxel of a layout that stores no per-voxel
         certificate), and the plan with what was read. One pass over the rows:
         each walker's phase and weight (:meth:`ReplayPack.walker_phases`) on the host, the exponential and the sum
-        over each voxel's rows by ``backend`` (:attr:`IMAGE_BACKENDS`). With ``settings`` (a list of ``(tissue,
-        scanner)``) every setting's volume comes from the same pass -- the settings differ only in what is applied
+        over each (voxel, pool) run by ``backend`` (:attr:`IMAGE_BACKENDS`), then the pool partials added in pool-index
+        order. With ``settings`` (a list of ``(tissue, scanner)``) every setting's volume comes from the same pass
+        and the settings differ only in what is applied
         to the rows -- and ``S`` gains a leading axis. ``progress(rows, bytes, seconds)`` is called after every
         row group. ``seq`` a :class:`~dmipy_replay.replay.study.Study` is :meth:`image_study`'s. ``backend`` is
         ``"numpy"`` unless ``"jax"`` (the ``jax`` extra) is stated. The rows are
-        planned (:meth:`plan`): a layout that states no per-voxel floor needs ``floor=`` stated."""
+        planned (:meth:`plan`): a layout that states no per-voxel floor needs ``floor=`` stated.
+        Fetch groups are sized to an estimated working-memory budget of 2 GB (2,000,000,000 bytes).
+        Raise ``memory_budget_bytes`` to read larger groups or set ``chunk_rows`` to override the budget.
+        A single voxel/pool run (a whole voxel when indexed without pools) is read even if it exceeds the budget."""
         from .study import Study
         if isinstance(seq, Study):
-            return self.image_study(seq, tol=tol, chunk_rows=chunk_rows, backend=backend, progress=progress, floor=floor)
+            return self.image_study(seq, tol=tol, chunk_rows=chunk_rows, memory_budget_bytes=memory_budget_bytes,
+                                    backend=backend, progress=progress, floor=floor)
         sums_of = self.IMAGE_BACKENDS[backend]()
         seqs = list(seq) if isinstance(seq, (list, tuple)) else [seq]
         multi = settings is not None; settings = list(settings) if multi else [(tissue, scanner)]
@@ -857,19 +1062,29 @@ class ColumnarPack:
         self.src.bytes_read = self.src.requests = 0
         n_meas = sum(int(np.asarray(s.G_eff).shape[0]) for s in seqs); n_vox = int(np.prod(self.grid.shape))
         num = np.zeros((len(settings), n_vox, n_meas), complex); den = np.zeros(n_vox); rows = 0
-        for pk, index_rows in self._iter_indexed_views(chunk_rows, voxels=voxels, K=plan["K"], modes=plan["modes"], contact=plan["contact"]):
-            n = pk.n_walkers
-            starts, voxel_ids = self._voxel_runs(index_rows)
-            w = None
+        max_meas = max(np.asarray(s.G_eff).shape[0] for s in seqs)
+        for pk, unit, group_done in self._iter_image_views(voxels, chunk_rows=chunk_rows,
+                                                          memory_budget_bytes=memory_budget_bytes,
+                                                          plan=plan, n_meas=n_meas, max_meas=max_meas, backend=backend):
+            starts, order = self._image_runs(pk, unit)
+            voxel = np.ravel_multi_index(unit[0]["ijk"], self.grid.shape)
             for si, (t_, B_) in enumerate(settings):
-                sums = []
-                for s in seqs:                                                # each sequence's own relaxation and contact weights
+                col = 0
+                for s in seqs:
                     w, ew, p = pk.walker_phases(s, tissue=t_, scanner=B_, tol=None, _band_checked=True)
-                    sums.append(np.asarray(sums_of(np.asarray(p, np.float64), np.asarray(ew, np.float64), starts)))
-                np.add.at(num[si], voxel_ids, np.concatenate(sums, axis=1))
-            np.add.at(den, voxel_ids, np.add.reduceat(np.asarray(w), starts))   # a voxel may sit in two row groups
-            rows += n
-            if progress:
+                    if order is not None:
+                        ew, p = ew[order], p[order]
+                    sums = sums_of(np.asarray(p, np.float64), np.asarray(ew, np.float64), starts)
+                    end = col + p.shape[1]
+                    for partial in sums:
+                        num[si, voxel, col:end] += partial
+                    col = end
+            if order is not None:
+                w = w[order]
+            for partial in np.add.reduceat(w, starts):
+                den[voxel] += partial
+            rows += pk.n_walkers
+            if group_done and progress:
                 progress(rows, self.src.bytes_read, time.time() - t0)
         S = np.full((len(settings), n_vox, n_meas), np.nan); m = den > 0; S[:, m] = np.abs(num[:, m] / den[m][None, :, None])
         floor = np.full(n_vox, np.nan)
@@ -882,14 +1097,16 @@ class ColumnarPack:
         S = S.reshape((len(settings),) + tuple(self.grid.shape) + (n_meas,))
         return (S if multi else S[0]), floor.reshape(self.grid.shape), plan
 
-    def image_study(self, study, *, tol=0.25, chunk_rows=2_000_000, backend="numpy", progress=None, floor=None):
+    def image_study(self, study, *, tol=0.25, chunk_rows=None, memory_budget_bytes=DEFAULT_IMAGE_MEMORY_BUDGET,
+                    backend="numpy", progress=None, floor=None):
         """``(S, floor, plan)`` for a :class:`~dmipy_replay.replay.study.Study` (dmipy-sim#297): ``S`` is
-        ``(pairs, *grid, n_meas)``, ``floor`` ``(pairs, *grid)`` the split-half floor of each volume (the rows of a
+        ``(pairs, *grid, n_meas)``, ``floor`` ``(pairs, *grid)`` the split-half floor of each volume (alternating rows of a
         voxel in two halves, ``max_m |S_a - S_b| / 2`` on the S0-normalised signal), ``plan`` what was read. One pass
-        over the rows: per row group the primitives of every acquisition once (the bands and the path channel
-        contracted, the exposures and the contact read), on the device; every (tissue, scanner) pair then an
-        elementwise term and two segment sums. ``backend`` is where the sums run: ``"numpy"`` (the default) or ``"jax"``
-        (the ``jax`` extra, in double precision on its default device), where it is stated. ``floor`` is :meth:`plan`'s."""
+        over the rows: per run the primitives of every acquisition once (the bands and the path channel
+        contracted, the exposures and the contact read), and for each (tissue, scanner) pair an elementwise
+        term and two sums per pool, added in pool-index order. The sums run on ``"numpy"`` (the default) or ``"jax"``
+        (the ``jax`` extra, in double precision on its default device), where it is stated. ``floor`` is :meth:`plan`'s.
+        Fetch groups use the same estimated 2 GB budget and ``chunk_rows`` override as :meth:`image`."""
         import functools
         if backend not in ("numpy", "jax"):
             raise ValueError(f"backend is 'numpy' or 'jax', got {backend!r}")
@@ -910,7 +1127,6 @@ class ColumnarPack:
             self.src.bytes_read = self.src.requests = 0; t0 = time.time()
             n_meas = study.protocol.n_meas; n_vox = int(np.prod(self.grid.shape))
             num = np.zeros((len(pairs), 2, n_vox, n_meas), complex); den = np.zeros((2, n_vox)); rows = 0
-            ROWS, SEGS = 1 << 16, 256
 
             def pair_terms(xp, phi, fi, fa, et2, et1, ct, ct1, w, terms):
                 """``Primitives.signals`` per row: `(ew[:, None] * E)`, with every term taken from
@@ -924,27 +1140,44 @@ class ColumnarPack:
             if backend == "jax":
                 @functools.partial(jax.jit, static_argnums=(10,))
                 def pair_sums(phi, fi, fa, et2, et1, ct, ct1, w, seg2, terms, n_seg2):
-                    """The rows' terms summed over each voxel's rows on the device."""
+                    """The rows' terms summed per pool and half on the device."""
                     return jax.ops.segment_sum(pair_terms(jnp, phi, fi, fa, et2, et1, ct, ct1, w, terms), seg2,
                                                num_segments=n_seg2)
             else:
                 def pair_sums(phi, fi, fa, et2, et1, ct, ct1, w, seg2, terms, n_seg2):
-                    """The rows' terms summed over each voxel's rows on the host."""
+                    """The rows' terms summed per pool and half on the host."""
                     E = pair_terms(np, phi, fi, fa, et2, et1, ct, ct1, w, terms)
                     out = np.zeros((n_seg2, E.shape[1]), E.dtype)
                     np.add.at(out, seg2, E)
                     return out
-            for pk, index_rows in self._iter_indexed_views(chunk_rows, K=plan["K"], modes=plan["modes"], contact=plan["contact"]):
+            seen = np.zeros(n_vox, dtype=np.intp)
+            max_meas = max(sl.stop - sl.start for sl in study.protocol.slices)
+            for pk, unit, group_done in self._iter_image_views(None, chunk_rows=chunk_rows,
+                                                              memory_budget_bytes=memory_budget_bytes,
+                                                              plan=plan, n_meas=n_meas, max_meas=max_meas, backend=backend):
                 n = pk.n_walkers
-                starts, voxel_ids = self._voxel_runs(index_rows); n_seg = len(starts)
-                seg = np.repeat(np.arange(n_seg), np.diff(np.r_[starts, n])); half = (np.arange(n) - starts[seg]) % 2
-                n_pad = -(-n // ROWS) * ROWS; s_pad = -(-(n_seg + 1) // SEGS) * SEGS
+                voxel = np.ravel_multi_index(unit[0]["ijk"], self.grid.shape)
+                starts, order = self._image_runs(pk, unit)
+                n_seg = len(starts)
+                half = (seen[voxel] + np.arange(n)) % 2
+                seen[voxel] += n
+                if order is not None:
+                    half = half[order]
+                seg = np.repeat(np.arange(n_seg), np.diff(np.r_[starts, n]))
+                n_pad, s_pad = n, n_seg
+                if backend == "jax":
+                    n_pad = -(-n // _ROWS) * _ROWS
+                    s_pad = -(-(n_seg + 1) // _SEGS) * _SEGS
                 seg2 = np.full(n_pad, 2 * n_seg, np.int32); seg2[:n] = 2 * seg + half
                 w_all = None
                 for a, sl in zip(study.protocol, study.protocol.slices):
                     prim = pk.walker_primitives(a, tol=None, _band_checked=True); w_all = prim.w
                     prim.refuse_bound_pool([t_ for t_, _ in pairs], "image_study")
-                    pad = lambda x, shape: (np.zeros((n_pad,) + shape) if x is None else np.concatenate([np.asarray(x, np.float64), np.zeros((n_pad - n,) + shape)]))
+                    def pad(x, shape):
+                        padded = np.zeros((n_pad,) + shape)
+                        if x is not None:
+                            padded[:n] = x if order is None else x[order]
+                        return padded
                     n_pools = prim.n_pools or 1
                     phi = pad(prim.phi, (prim.phi.shape[1],)); fi = pad(prim.field_iso, ()); fa = pad(prim.field_aniso, ())
                     et2 = pad(prim.exposure_t2, (n_pools,)); et1 = pad(prim.exposure_t1, (n_pools,))
@@ -956,11 +1189,14 @@ class ColumnarPack:
                                  f64(rt["rho1_over_D"]), put(rt["invT2"]), put(rt["invT1"]),
                                  f64(rt["amplitude"]), put(np.asarray(rt["voxel"], np.float64)))
                         sums = np.asarray(pair_sums(*dev, terms, 2 * s_pad))[:2 * n_seg].reshape(n_seg, 2, -1)
-                        np.add.at(num[k, 0, :, sl], voxel_ids, sums[:, 0]); np.add.at(num[k, 1, :, sl], voxel_ids, sums[:, 1])
-                wh = np.zeros((2, n)); wh[half, np.arange(n)] = w_all
-                np.add.at(den[0], voxel_ids, np.add.reduceat(wh[0], starts)); np.add.at(den[1], voxel_ids, np.add.reduceat(wh[1], starts))
+                        for partial in sums:
+                            num[k, :, voxel, sl] += partial
+                wh = np.zeros((2, n))
+                wh[half, np.arange(n)] = w_all if order is None else w_all[order]
+                for partial in np.add.reduceat(wh, starts, axis=1).T:
+                    den[:, voxel] += partial
                 rows += n
-                if progress:
+                if group_done and progress:
                     progress(rows, self.src.bytes_read, time.time() - t0)
             S = np.full((len(pairs), n_vox, n_meas), np.nan); floor = np.full((len(pairs), n_vox), np.nan)
             both = (den > 0).all(0); any_ = den.sum(0) > 0

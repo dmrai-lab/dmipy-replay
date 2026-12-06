@@ -22,6 +22,9 @@ signal = pack.replay(seq)                                                    # t
 signal = pack.replay(seq, tissue=pack.nominal, scanner=pack.nominal_field_T) # the substrate's nominal tissue
 ```
 
+A pack you built yourself with dmipy-sim states no certificate, so opt in with `dr.read_rpk("my_pack.rpk", allow_uncertified=True)`.
+A published, certified pack needs no opt-in.
+
 `dr.hub.packs("owner/repo")` lists a dataset's packs with their sizes, bands, floors and
 licences.
 
@@ -29,8 +32,13 @@ licences.
 
 A pack with a membrane-trial weight column can replay an acquisition at a target permeability in m/s.
 Use `pack.replay_weighted(seq, tissue=dr.Tissue(kappa_target=target), v_budget=8.0, weights_tol=0.25)`
-to read the weighted signal and its plans. The target can be a scalar, a value per membrane object,
-or a table indexed by band and object. `pack.replay_weighted_voxels` groups walkers by their starting
+to read the weighted signal and its plans. A read of a certified columnar object is served only where (a) its
+predicted variance factor `v_raw` is at most its certificate's line `n_v × sd_limit²`, (b) its k-hat is below its
+threshold and (c) its floor is at most the certificate's `sd_limit` (`certificate.json` `figures.sd_limit`);
+`floor_max=` may tighten (c). A read composed with `voxel_plans` passes the layout's `certificate_limit`. On a
+certified `.rpk` pack (whose header states no limit) or an uncertified pack, `2 × v_raw` is held to `v_budget`
+(at most 10), and `floor_max=` is the only limit on the floor. The target can be a scalar,
+a value per membrane object, or a table indexed by band and object. `pack.replay_weighted_voxels` groups walkers by their starting
 voxels. For columnar layouts, `dmipy_replay.replay.weights.columnar.open_weights` opens the weight
 column for range reads, including FINISH weights in source walker order. The stored trial record
 and its interpretation are described in the Replay Pack Specification.

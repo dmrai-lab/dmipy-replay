@@ -124,3 +124,112 @@ def test_a_server_that_ignores_the_range_is_refused(monkeypatch):
             lay.view(K=4)
     finally:
         srv.shutdown()
+
+
+@pytest.mark.parametrize("name", LAYOUTS)
+@pytest.mark.parametrize("backend", ["numpy", "jax"])
+@pytest.mark.parametrize("study", [False, True], ids=["sequence", "study"])
+def test_image_chunk_rows_preserve_signal_and_floor_bytes(name, backend, study):
+    if backend == "jax":
+        pytest.importorskip("jax")
+    lay = open_columnar(str(DATA / name))
+    tissue = tissue_of(dr, lay.meta)
+    if study:
+        seq = dr.Study(dr.StudyProtocol([dr.Acquisition(seq) for seq in SEQS.values()]),
+                       tissues=(None, tissue), scanners=(None,))
+        kw = {}
+    else:
+        seq = list(SEQS.values())
+        kw = {"settings": [(None, None), (tissue, 3.0)]}
+    signal, floor, _ = lay.image(seq, chunk_rows=2_000_000, backend=backend, **kw)
+    for chunk_rows in (1, 7, 500_000):
+        progress = []
+        actual, actual_floor, _ = lay.image(seq, chunk_rows=chunk_rows, backend=backend,
+                                            progress=lambda rows, *_: progress.append(rows), **kw)
+        assert len(progress) == (len(lay.index["rows"]) if chunk_rows <= 7 else 1)
+        assert actual.tobytes() == signal.tobytes(), chunk_rows
+        assert actual_floor.tobytes() == floor.tobytes(), chunk_rows
+
+
+def test_image_memory_budget_limits_traced_peak(tmp_path, monkeypatch):
+    from hashlib import sha256
+    import tracemalloc
+
+    from dmipy_replay.replay.replay import ReplayPack
+
+    source = DATA / "columnar_float"
+    manifest = json.loads((source / "manifest.json").read_text())
+    index = json.loads((source / "index.json").read_text())
+    repeats = 12
+    index["n_rows"] *= repeats
+    for row in index["rows"]:
+        row["start"] *= repeats
+        row["end"] *= repeats
+    (tmp_path / "index.json").write_text(json.dumps(index))
+
+    for name, col in manifest["columns"].items():
+        part, = col["parts"]
+        raw = (source / part["file"]).read_bytes()
+        if col["per_row"]:
+            rows = col["shape"][0]
+            values = np.frombuffer(raw, dtype=np.dtype(col["dtype"]), offset=part["data_offset"])
+            raw = np.repeat(values.reshape(col["shape"]), repeats, axis=0).tobytes()
+            col["shape"][0] *= repeats
+            part.update(rows=[0, rows * repeats], data_offset=0, nbytes=len(raw))
+        part["file"] = name + ".bin"
+        (tmp_path / part["file"]).write_bytes(raw)
+    # This extra row-leading tensor isolates the cost of fetching wide rows.
+    width = 8192
+    nbytes = index["n_rows"] * width
+    with (tmp_path / "wide.bin").open("wb") as file:
+        file.truncate(nbytes)
+    manifest["columns"]["wide"] = dict(dtype="uint8", shape=[index["n_rows"], width], per_row=True,
+                                       file="wide.bin", data_offset=0, nbytes=nbytes)
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+
+    pack = open_columnar(str(tmp_path))
+    seq = SEQS["pgse_short"]
+    weight_digests = []
+    walker_phases = ReplayPack.walker_phases
+
+    def track_weights(self, *args, **kwargs):
+        w, ew, phi = walker_phases(self, *args, **kwargs)
+        weight_digests.append((sha256(w.tobytes()).digest(), sha256(ew.tobytes()).digest()))
+        return w, ew, phi
+
+    monkeypatch.setattr(ReplayPack, "walker_phases", track_weights)
+
+    def image(**kwargs):
+        groups = []
+        weight_digests.clear()
+        tracemalloc.start()
+        try:
+            signal, floor, plan = pack.image(seq, progress=lambda rows, *_: groups.append(rows), **kwargs)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        # The observed I/O and timing describe this run's fetches.
+        planned = {k: v for k, v in plan.items() if k not in ("bytes_read", "requests", "seconds")}
+        return peak, groups, (signal.tobytes(), floor.tobytes(), tuple(weight_digests), planned)
+
+    budget = 64_000_000
+    small, many_groups, expected = image(memory_budget_bytes=budget)
+    large, one_group, actual = image(memory_budget_bytes=640_000_000)
+    assert small < budget, (small, budget)
+    assert large > small, (small, large)
+    assert len(many_groups) > len(one_group) == 1
+    assert actual == expected
+    _, override_groups, override = image(memory_budget_bytes=budget, chunk_rows=2_000_000)
+    assert override_groups == one_group
+    assert override == expected
+
+
+def test_study_image_uses_the_budget():
+    pack = open_columnar(str(DATA / "columnar_float"))
+    study = dr.Study(dr.StudyProtocol([dr.Acquisition(SEQS["pgse_short"])]))
+    groups = []
+    signal, floor, _ = pack.image(study, memory_budget_bytes=1, progress=lambda rows, *_: groups.append(rows))
+    assert len(groups) == len(pack.index["rows"])
+    want_signal, want_floor, _ = pack.image_study(study, chunk_rows=2_000_000)
+    assert signal.tobytes() == want_signal.tobytes()
+    assert floor.tobytes() == want_floor.tobytes()

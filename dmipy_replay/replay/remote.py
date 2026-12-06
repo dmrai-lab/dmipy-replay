@@ -85,7 +85,9 @@ class RemotePack:
         self._base = 8 + n
         self.bytes_fetched = 8 + n + 8
         self.meta = json.loads((header.pop("__metadata__", None) or {}).get("rpk") or "{}")
+        from .features import refuse_unsupported_features
         from .replay import _admit_fidelity, _refuse_predating, refuse_class_route
+        refuse_unsupported_features(self.meta, uri)
         self.meta = _admit_fidelity(self.meta, uri, allow_uncertified=allow_uncertified)
         refuse_class_route(self.meta, "remote")
         check_column_declaration(self.meta, header)
@@ -385,13 +387,15 @@ class RemotePack:
         return self._rung_bytes + sum(c.bytes_pulled for c in self._columns)
 
     def replay_weighted(self, waveform, *, tissue, v_budget, weights_tol, walkers=None, scanner=None, orientation=None,
-                        complex_signal=False, strata=None, tol=PLAN_TOL, K=None, modes=None):
+                        complex_signal=False, strata=None, tol=PLAN_TOL, K=None, modes=None, floor_max=None,
+                        allow_uncertified=False):
         """:meth:`ReplayPack.replay_weighted` of the paths the plan reads (fetched as :meth:`replay` fetches them) and the
         weight column's level and segments the target and duration need, pulled by byte range: each segment's table, then
         its stream's prefix over the first ``walkers`` walkers (all by default). The same result, bit for bit, as the replay
         pack downloaded whole and read on the same walker prefix. A replay pack without the column is refused by name
         (``weights_column_absent``). The paths of a walker prefix are read from the whole path tensors fetched (the path
-        tensors have no prefix read here); the column's pull is the prefix's."""
+        tensors have no prefix read here); the column's pull is the prefix's.
+        ``allow_uncertified`` applies to the target range as in :meth:`ReplayPack.replay_weighted`."""
         from .weights.read import _check_trial_horizon, _weighted_target, _weighted_tissue
         from .replay import _duration
 
@@ -413,7 +417,8 @@ class RemotePack:
         view._column = held                                   # the view's column: this pack's, pulled by range
         return view.replay_weighted(waveform, tissue=tissue, v_budget=v_budget, weights_tol=weights_tol, scanner=scanner,
                                     orientation=orientation, complex_signal=complex_signal, strata=strata, tol=tol,
-                                    K=plan.K, modes=(plan.modes if field else None))
+                                    K=plan.K, modes=(plan.modes if field else None), floor_max=floor_max,
+                                    allow_uncertified=allow_uncertified)
 
     def _field_active(self, tissue, scanner):
         from .replay import field_term

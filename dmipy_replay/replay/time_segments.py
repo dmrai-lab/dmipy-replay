@@ -88,9 +88,15 @@ def read_manifest(path):
 
 
 def _check_format(manifest, where):
+    """Refuse a manifest of another format by name (``time_segments_format_unsupported``; a manifest without ``format``
+    included: every time-segment layout states it), or one whose ``requires`` lists a feature this reader does not implement
+    (:func:`~dmipy_replay.replay.features.refuse_unsupported_features`: the manifest is the layout's header)."""
+    from .features import refuse_unsupported_features
     if manifest.get("format") != FORMAT:
-        raise ValueError(f"{where} is not a {FORMAT} layout ({manifest.get('format')!r}); a layout of another format is "
-                         "written again from its walk's segment rows (segment_rows, write_time_segment_layout)")
+        raise ValueError(f"time_segments_format_unsupported: {where} is not a {FORMAT} layout "
+                         f"({manifest.get('format')!r}); a layout of another format is written again from its walk's "
+                         "segment rows (segment_rows, write_time_segment_layout)")
+    refuse_unsupported_features(manifest, where)
 
 
 def _decode(words, scale, layout):

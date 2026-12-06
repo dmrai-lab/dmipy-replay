@@ -483,3 +483,35 @@ def test_a_voxel_refused_for_its_tail_states_its_diagnostic(pack, seq, monkeypat
     assert {(t.refusal, t.S, t.M, t.khat_raw, t.khat, t.threshold) for t in e.value.tails} == {
         ("weights_tail_sample_too_small", 9, None, None, None, None)}
     assert "S = 9 weights, fewer than KHAT_MIN_SAMPLE = 10" in str(e.value)
+
+
+def test_a_certified_packs_voxel_read_holds_each_voxel_to_its_certificates_sd_limit(pack, seq):
+    """The voxel read of an uncertified pack states every voxel's floor and has no limit. The same pack as a view of a
+    certified columnar object holds each voxel's ``v_raw`` to its certificate's line ``n_v x sd_limit^2`` at the voxel's
+    own walker count: an ``sd_limit`` between the voxels' line values refuses the read by name
+    (``weights_variance_exceeds_budget``), naming the voxels above it; just above the largest, it is served, the uncertified
+    read's signal bit for bit, every plan stating the certificate's line and limit. Certified as an ``.rpk`` (no stated
+    limit): served, no limit and no line."""
+    from test_weights_replay import certified, certified_rpk
+    vox = tiles(pack, 2)
+    free = voxels(pack, seq, vox, 4, kappa=KAPPA_REF)
+    fl = np.array([[max(q.floor for q in pair) for pair in per] for per in free.plans]).max(1)    # per voxel
+    sd_a = np.array([max(np.sqrt(q.v_raw / q.n_paths) for pair in per for q in pair) for per in free.plans])
+    assert all(q.floor_max is None and q.v_line is None for per in free.plans for pair in per for q in pair)
+    mid = float(np.median(sd_a))
+    assert sd_a.min() < mid < sd_a.max() and fl.max() < sd_a.max()
+    with pytest.raises(wr.WeightsRefusal, match="^weights_variance_exceeds_budget: ") as e:
+        voxels(certified(mid), seq, vox, 4, kappa=KAPPA_REF)
+    assert f"voxels {np.flatnonzero(sd_a > mid).tolist()}" in str(e.value)
+    top = float(np.nextafter(sd_a.max(), np.inf))
+    held = voxels(certified(top), seq, vox, 4, kappa=KAPPA_REF)
+    assert np.array_equal(held.signal, free.signal)
+    for per in held.plans:
+        for pair in per:
+            for q in pair:
+                assert q.floor_max == top and q.v_line == q.n_paths * top ** 2 and q.v_raw <= q.v_line
+    rpk = voxels(certified_rpk(), seq, vox, 4, kappa=KAPPA_REF)
+    assert np.array_equal(rpk.signal, free.signal)
+    assert all((q.floor_max, q.floor_max_source, q.v_line) == (None, wr.RPK_NO_LIMIT, None)
+               for per in rpk.plans for pair in per for q in pair)
+

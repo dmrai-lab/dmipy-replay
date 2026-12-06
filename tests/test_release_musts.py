@@ -256,20 +256,37 @@ def test_weight_file_descriptor_refuses_wrong_trial_dtype(layout):
         wcol.open_weights(layout)
 
 
-def test_weighted_replay_outside_rung_hull_is_uncertified():
+@pytest.mark.parametrize("per_voxel", [False, True])
+@pytest.mark.parametrize("columnar", [False, True])
+def test_weighted_replay_outside_declared_range_requires_opt_in(per_voxel, columnar):
     import dmipy_replay as dr
-    from test_weights_replay import KAPPA_REF, fresh, read
+    from dmipy_replay.spec.tissue import Tissue
+    from test_weights_replay import KAPPA_REF, certified, certified_rpk
 
-    pack = fresh()
-    pack.meta.pop("uncertified", None)
+    pack = certified(1.0) if columnar else certified_rpk()
     waveform = dr.pgse([[1, 0, 0]], 0.006, 0.02, bvalues=1e9)
-    target = 0.99 * KAPPA_REF  # One rung in this fixture, so the hull is a singleton.
-    baseline = read(pack, waveform, KAPPA_REF)
-    assert all("weights_target_outside_declared_range" not in p.flags for p in baseline.plans[0])
-    outside = read(pack, waveform, target)
-    for plan in outside.plans[0]:
+
+    def plans(target, **kwargs):
+        opts = dict(tissue=Tissue(kappa_target=target), v_budget=8.0, weights_tol=0.25, **kwargs)
+        if per_voxel:
+            voxel = np.zeros(pack.n_walkers, dtype=int)
+            return pack.replay_weighted_voxels(waveform, voxel, n_voxels=1, **opts).plans[0][0]
+        return pack.replay_weighted(waveform, **opts).plans[0]
+
+    name = "weights_target_outside_declared_range"
+    # One rung makes the reference permeability both endpoints of the declared range.
+    for plan in plans(KAPPA_REF, allow_uncertified=True):
+        assert plan.certified and plan.as_dict()["certified"] is True
+        assert name not in plan.flags
+    extension = 0.99 * KAPPA_REF
+    with pytest.raises(reader.WeightsRefusal, match=rf"^{name}: .*allow_uncertified=True"):
+        plans(extension)
+    for plan in plans(extension, allow_uncertified=True):
         assert plan.uncertified == "outside declared permeability range"
-        assert "weights_target_outside_declared_range" in plan.flags
+        assert plan.served and plan.as_dict()["certified"] is False
+        assert name in plan.flags
+        assert plan.v_line is None and plan.floor_max is None
+    assert all(plan.certified for plan in plans(KAPPA_REF))
 
 
 @pytest.mark.parametrize(("field", "value"), [

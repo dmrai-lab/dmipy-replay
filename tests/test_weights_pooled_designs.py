@@ -298,6 +298,201 @@ def test_voxel_tail_refusal_is_per_voxel():
     assert ["weights_tail_not_fitted" in p.flags for p in plans] == [True, True, False, True]
 
 
+#: the seed of 400 light-tailed weights ``1 + Lomax(1 / 0.3)`` (k-hat 0.357, below KHAT_FLAG and the threshold 0.616 at
+#: S = 400): a read of them is inside its budget (V 2.0 against BUDGET_MAX 10) and fine in its tail
+FLOOR_SEED = 2
+#: a limit on the floor for the read-level tests below (a certified pack's comes from its certificate)
+LIMIT = 1e-2
+
+
+def floor_plan(scale, **kw):
+    """The read of the FLOOR_SEED weights with ``F = scale x linspace(0, 1, 400)``: its floor (its own standard error) is
+    proportional to ``scale``, its weights, V and k-hat are not."""
+    W = 1.0 + np.random.default_rng(FLOOR_SEED).pareto(1.0 / 0.3, 400)
+    return wr.read_plan("x", "population", scale * np.linspace(0.0, 1.0, len(W)), np.log(W), np.zeros(len(W)), 1.0,
+                        v_budget=wr.BUDGET_MAX, tol=0.1, n_modes=4, quant_exponent=None, **kw)
+
+
+def test_a_read_whose_floor_exceeds_its_floor_max_is_refused_by_name_inside_its_budget():
+    """The reader card: a weighted read is served only where its own floor is within its limit and k-hat < 0.7. A read of
+    400 light-tailed weights, V inside its budget and k-hat below its threshold, whose floor is 0.0208, held to
+    floor_max = 1e-2: its statistical term is refused ``weights_floor_exceeds_maximum``, the term's source naming the
+    floor, the limit and where the limit came from, and nothing else is the reason. The plan states the limit."""
+    assert "weights_floor_exceeds_maximum" in wr.REFUSALS and not hasattr(wr, "FLOOR_MAX")    # no module-wide limit
+    p = floor_plan(1.0, floor_max=LIMIT, floor_max_source="the test's limit")
+    assert p.v_predicted <= p.v_budget <= wr.BUDGET_MAX                         # inside the budget
+    assert p.counts["khat"] < wr.KHAT_FLAG < p.counts["khat_threshold"]          # the tail is fine
+    assert p.floor > LIMIT and (p.floor_max, p.floor_max_source) == (LIMIT, "the test's limit")
+    assert p.refusals == ("weights_floor_exceeds_maximum",) and not p.served and p.tail is None
+    assert p.statistical.value is None and f"floor {p.floor:.4g}" in p.statistical.source
+    assert "above floor_max = 0.01 (the test's limit)" in p.statistical.source
+    assert p.as_dict()["floor_max"] == LIMIT
+    with pytest.raises(wr.WeightsRefusal, match="^weights_floor_exceeds_maximum:") as e:
+        p.check()
+    assert e.value.name == "weights_floor_exceeds_maximum" and e.value.tails == ()
+
+
+def test_the_same_read_with_its_floor_at_or_just_under_its_floor_max_is_served():
+    """The read of the test above held to a limit just above its floor, and to its floor exactly: served, and bit for bit
+    the plan it is with no limit but for the limit it states (the check refuses; it changes no served number)."""
+    import dataclasses
+    free = floor_plan(1.0)
+    for limit in (free.floor / 0.995, free.floor):
+        p = floor_plan(1.0, floor_max=limit)
+        assert p.served and p.statistical.value == p.floor == free.floor and p.floor_max == limit
+        assert p.floor_max_source == "floor_max= (the caller's)"
+        p.check()
+        assert dataclasses.replace(p, floor_max=None, floor_max_source=None) == free
+
+
+def test_with_no_floor_max_a_read_states_its_floor_and_is_held_to_no_limit():
+    """``floor_max`` None (an uncertified pack's read with no caller's limit): the read of floor 0.0208 is served, its
+    floor stated; its plan states no limit, and its dict carries no ``floor_max`` key (as with no ``uncertified``)."""
+    p = floor_plan(1.0, uncertified="uncertified pack")
+    assert p.served and p.floor > LIMIT and p.statistical.value == p.floor
+    assert (p.floor_max, p.floor_max_source, p.uncertified) == (None, None, "uncertified pack")
+    d = p.as_dict()
+    assert d["floor"] == p.floor and d["uncertified"] == "uncertified pack" and "floor_max" not in d
+    with pytest.raises(ValueError, match="positive, finite"):
+        floor_plan(1.0, floor_max=0.0)
+
+
+def certified_meta(floor=0.005):
+    return {"fidelity": {"per_voxel": {"floor_median": floor, "grid": {}}}}
+
+
+def limit(value=0.01, where="x/certificate.json figures.sd_limit"):
+    return wr.CertificateLimit(value, where)
+
+
+def test_the_limit_is_the_certificates_promise_and_a_caller_may_tighten_it_never_loosen_it():
+    """:func:`certified_floor_max`: a certified columnar object's limit is its certificate's PROMISE
+    (``certificate.json`` ``figures.sd_limit``, read at open), never the header's measured ``floor_median``; the
+    caller's smaller ``floor_max`` is the limit, an equal one too, a larger one is refused by name
+    (``weights_floor_max_above_certificate``), not clamped. A certificate stating no ``sd_limit`` (or an invalid one) is
+    refused by name (``weights_certificate_limit_absent``). A certified ``.rpk`` (no certificate limit): the caller's
+    limit, else none, its source saying why. An uncertified header: the caller's limit, else none."""
+    assert wr.CERTIFICATE_LIMIT_KEY == "figures.sd_limit"
+    where = "x/certificate.json figures.sd_limit"
+    assert wr.certified_floor_max(certified_meta(), None, limit()) == (0.01, f"the certificate's figures.sd_limit ({where})")
+    lim, src = wr.certified_floor_max(certified_meta(), 0.005, limit())
+    assert lim == 0.005 and src.startswith("floor_max= (the caller's)") and "figures.sd_limit = 0.01" in src
+    assert wr.certified_floor_max(certified_meta(), 0.01, limit())[0] == 0.01
+    with pytest.raises(wr.WeightsRefusal, match="^weights_floor_max_above_certificate:.*0.03 above") as e:
+        wr.certified_floor_max(certified_meta(), 0.03, limit())
+    assert e.value.name == "weights_floor_max_above_certificate"
+    for value in (None, -1.0, 0.0, float("nan"), float("inf"), "0.01"):
+        with pytest.raises(wr.WeightsRefusal, match=r"^weights_certificate_limit_absent: .*\(x/certificate\.json figures\.sd_limit \(value"):
+            wr.certified_floor_max(certified_meta(), None, limit(value))
+        with pytest.raises(wr.WeightsRefusal, match="^weights_certificate_limit_absent:"):
+            wr.certified_floor_max(certified_meta(), 0.001, limit(value))          # a caller's limit is no promise
+    for meta in (certified_meta(), {}, certified_meta(None)):                 # a certified .rpk: no stated limit
+        assert wr.certified_floor_max(meta) == (None, wr.RPK_NO_LIMIT)
+        lim, src = wr.certified_floor_max(meta, 0.5)
+        assert lim == 0.5 and src.startswith("floor_max= (the caller's)") and ".rpk header states no per-voxel" in src
+    unc = {"uncertified": "uncertified pack"}
+    assert wr.certified_floor_max(unc, None, limit()) == (None, None)        # the label decides, as at open
+    assert wr.certified_floor_max(unc) == (None, None)
+    assert wr.certified_floor_max(unc, 0.5) == (0.5, "floor_max= (the caller's)")
+    for bad in (0.0, -1e-3, float("nan"), float("inf"), "x"):
+        with pytest.raises(ValueError, match="positive, finite"):
+            wr.certified_floor_max(unc, bad)
+
+
+def test_a_read_whose_khat_equals_its_threshold_is_refused_and_one_just_below_is_served(monkeypatch):
+    """The card: served only where k-hat < 0.7, strictly. The FLOOR_SEED read (k-hat 0.357, S = 400) with the cap
+    KHAT_REFUSE set to its own k-hat, so :func:`khat_threshold` is exactly its k-hat: refused
+    ``weights_tail_too_heavy``; with the cap one float above its k-hat: served, the plan of the unpatched read."""
+    free = floor_plan(1.0)
+    k = free.counts["khat"]
+    monkeypatch.setattr(wr, "KHAT_REFUSE", k)
+    at = floor_plan(1.0)
+    assert at.counts["khat_threshold"] == at.counts["khat"] == k
+    assert at.refusals == ("weights_tail_too_heavy",) and at.tail.threshold == k
+    assert "at or above the threshold" in at.statistical.source
+    monkeypatch.setattr(wr, "KHAT_REFUSE", float(np.nextafter(k, 1.0)))
+    below = floor_plan(1.0)
+    assert below.counts["khat"] == k < below.counts["khat_threshold"]
+    assert below.served and below.statistical.value == free.statistical.value == below.floor
+
+
+def cert_plan(v_raw, sd, scale=1.0, **kw):
+    """The FLOOR_SEED read (S = 400) of a certified columnar object whose certificate states ``sd_limit = sd``: its
+    ``v_raw`` stated, held to the certificate's line ``400 x sd^2`` (a), its k-hat to the threshold (b) and its floor to
+    ``sd`` (c), as :func:`certified_floor_max` resolves it."""
+    W = 1.0 + np.random.default_rng(FLOOR_SEED).pareto(1.0 / 0.3, 400)
+    lim, src = wr.certified_floor_max(certified_meta(), None, limit(sd))
+    return wr.read_plan("x", "population", scale * np.linspace(0.0, 1.0, len(W)), np.log(W), np.zeros(len(W)), v_raw,
+                        v_budget=wr.BUDGET_MAX, tol=0.1, n_modes=4, quant_exponent=None, floor_max=lim,
+                        floor_max_source=src, certificate_limit=limit(sd), **kw)
+
+
+def test_a_certified_columnar_read_is_held_to_its_certificates_line_on_v_raw_just_under_served_just_over_refused():
+    """Rule (a): a certified columnar object's read is served only where ``v_raw <= n x sd_limit^2``, the certificate's
+    own line (hold (b), ``n_v >= V_v / sd^2``), with no factor. At the line exactly and one float under it: served; one
+    float over it: refused ``weights_variance_exceeds_budget``, the plan stating the line and its source. A read of
+    ``v_raw`` 8 (``V_SAFETY x v_raw`` = 16 above BUDGET_MAX) under a line of 9: served by the certificate's line, and
+    refused by the budget when read without it (a .rpk or an uncertified pack: unchanged). ``v_budget`` above
+    BUDGET_MAX is still refused by name. An invalid limit is refused by name."""
+    sd = 0.05
+    line = 400 * sd ** 2
+    for v in (line, float(np.nextafter(line, 0.0))):
+        p = cert_plan(v, sd)
+        assert p.served and p.v_line == line and p.v_raw == v and p.floor < sd
+        assert p.v_line_source == ("n_v x sd_limit^2 = 400 x 0.05^2, the certificate's line on v_raw "
+                                   "(x/certificate.json figures.sd_limit); v_raw includes the column's rounding "
+                                   "factor v_q, so a rounded column is never looser than its certificate")
+        assert p.as_dict()["v_line"] == line
+    over = cert_plan(float(np.nextafter(line, np.inf)), sd)
+    assert over.refusals == ("weights_variance_exceeds_budget",) and over.v_line == line
+    assert "the certificate's line" in over.statistical.source and "not used" in over.statistical.source
+    with pytest.raises(wr.WeightsRefusal, match=r"^weights_variance_exceeds_budget: .*v_raw 1 above the line 1 \(n_v x "
+                                                r"sd_limit\^2 = 400 x 0\.05\^2"):
+        over.check()
+    p = cert_plan(8.0, 0.15)                                        # line 9: the certificate's worst cells' case
+    assert p.v_predicted == 16.0 > wr.BUDGET_MAX and p.v_line == pytest.approx(9.0) and p.served
+    budget = wr.read_plan("x", "population", np.linspace(0.0, 1.0, 400),
+                          np.log(1.0 + np.random.default_rng(FLOOR_SEED).pareto(1.0 / 0.3, 400)), np.zeros(400), 8.0,
+                          v_budget=wr.BUDGET_MAX, tol=0.1, n_modes=4, quant_exponent=None)
+    assert budget.refusals == ("weights_variance_exceeds_budget",) and budget.v_line is None
+    assert "v_line" not in budget.as_dict()
+    beyond = wr.read_plan("x", "population", np.linspace(0.0, 1.0, 400), np.zeros(400), np.zeros(400), 1.0,
+                          v_budget=2 * wr.BUDGET_MAX, tol=0.1, n_modes=4, quant_exponent=None,
+                          certificate_limit=limit(sd))
+    assert beyond.refusals == ("weights_budget_beyond_validated_range",)
+    for bad in (None, 0.0, -1.0, float("nan"), float("inf"), "0.01"):
+        with pytest.raises(wr.WeightsRefusal, match="^weights_certificate_limit_absent:"):
+            wr.read_plan("x", "population", np.linspace(0.0, 1.0, 400), np.zeros(400), np.zeros(400), 1.0,
+                         v_budget=wr.BUDGET_MAX, tol=0.1, n_modes=4, quant_exponent=None, certificate_limit=limit(bad))
+
+
+def test_a_certified_columnar_read_under_its_line_is_refused_at_its_khat_threshold(monkeypatch):
+    """Rule (b) beside (a): ``v_raw`` under the certificate's line, the k-hat cap set to the read's own k-hat: refused
+    ``weights_tail_too_heavy`` (strictly below the threshold is served); one float above: served."""
+    free = cert_plan(1.0, 0.06)
+    assert free.served and free.v_raw < free.v_line
+    k = free.counts["khat"]
+    monkeypatch.setattr(wr, "KHAT_REFUSE", k)
+    at = cert_plan(1.0, 0.06)
+    assert at.counts["khat_threshold"] == k and at.refusals == ("weights_tail_too_heavy",)
+    monkeypatch.setattr(wr, "KHAT_REFUSE", float(np.nextafter(k, 1.0)))
+    assert cert_plan(1.0, 0.06).served
+
+
+def test_a_certified_columnar_read_under_its_line_is_refused_for_a_floor_just_over_sd_limit():
+    """Rule (c) beside (a): ``v_raw`` under the line (1 against 1.44), the observable scaled so the read's floor is just
+    over ``sd_limit`` = 0.06: refused ``weights_floor_exceeds_maximum`` naming the certificate's field; just under it:
+    served."""
+    sd = 0.06
+    f1 = cert_plan(1.0, sd).floor
+    over = cert_plan(1.0, sd, scale=1.001 * sd / f1)
+    assert over.v_raw < over.v_line and over.floor > sd
+    assert over.refusals == ("weights_floor_exceeds_maximum",)
+    assert "the certificate's figures.sd_limit" in over.statistical.source
+    under = cert_plan(1.0, sd, scale=0.999 * sd / f1)
+    assert under.served and under.floor < sd
+
+
 #: the review's input (round 1, minor 2): eight zero weights, then 0.840454457443934 and 1. Its two exceedances over the
 #: third largest weight (0) are 0.840454457443934 and 1, for which the Zhang-Stephens grid holds a candidate theta = 0
 ZERO_CANDIDATE = np.array([0.0] * 8 + [0.840454457443934, 1.0])
@@ -433,3 +628,20 @@ def test_object_rule_header_refusals():
     hw = json.loads(json.dumps(h))
     hw["reference"]["designs"][0]["rule"] = {"ticket": "any"}
     wc.check_header(hw)
+
+
+def test_own_reference_refuses_a_bad_span_by_name_even_past_check_header(monkeypatch):
+    """``own_reference`` re-checks each design's ``walkers`` span and refuses a bad one by naming the field
+    (``reference.designs[i].walkers``). ``check_header`` refuses the same span first on the public path, so the test passes
+    ``check_header`` by to reach the second check."""
+    h, rungs, run = _rule_header()
+    bad = json.loads(json.dumps(h))
+    bad["reference"]["designs"][1]["walkers"] = [0.5, 3]
+    monkeypatch.setattr(wc, "check_header", lambda header: None)
+    W = run["walkers"]
+    rows_w = np.repeat(np.arange(4, 4 + W), run["objects"])
+    rows_o = np.tile(np.arange(run["objects"]), W)
+    col = wc.Column("object", 4 + W, rows_w, np.zeros(len(rows_w), np.int64), rows_o, None,
+                    np.zeros(len(rows_w), np.int64), np.ones((len(rows_w), 4)), np.zeros(4), 1.0, 1)
+    with pytest.raises(wc.CodecRefusal, match=r"reference\.designs\[1\]\.walkers: two integer endpoints"):
+        wc.own_reference(bad, col)

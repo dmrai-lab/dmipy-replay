@@ -213,7 +213,14 @@ def test_periodic_image_uses_the_index_for_every_row(periodic_layout, monkeypatc
         np.testing.assert_array_equal(wrapped, np.ravel_multi_index(voxel, layout.grid.shape))
         w, ew, phase = pk.walker_phases(seq, tol=None)
         terms = np.exp(1j * np.asarray(phase, np.float64)) * np.asarray(ew, np.float64)[:, None]
-        reference[voxel] = np.abs(np.add.reduceat(terms, [0], axis=0)[0] / np.add.reduceat(w, [0])[0])
+        pools = pk.arrays["comp_static"]
+        num = np.zeros(terms.shape[1], dtype=complex)
+        den = 0.0
+        for pool in sorted(set(pools)):
+            keep = pools == pool
+            num += np.add.reduceat(terms[keep], [0], axis=0)[0]
+            den += np.add.reduceat(w[keep], [0])[0]
+        reference[voxel] = np.abs(num / den)
     assert outside > 0
 
     read_rows = []

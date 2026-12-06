@@ -443,9 +443,24 @@ def _outside_declared_range(weights, table, bands):
     return np.any(target < minimum) or np.any(target > maximum)
 
 
+def _weighted_limits(pack, weights, table, duration, floor_max, allow_uncertified):
+    """Check target membership and resolve the limits for the resulting read."""
+    bands, _ = weights._reach(duration)
+    outside = _outside_declared_range(weights, table, bands)
+    meta = pack.meta
+    certificate_limit = getattr(pack, "certificate_limit", None)
+    if outside and meta.get("uncertified") is None:
+        if not allow_uncertified:
+            raise rd.WeightsRefusal("weights_target_outside_declared_range")
+        meta = dict(meta, uncertified="outside declared permeability range")
+    limit, source = rd.certified_floor_max(meta, floor_max, certificate_limit)
+    uncertified = meta.get("uncertified")
+    line_limit = certificate_limit if uncertified is None else None
+    return outside, uncertified, limit, source, line_limit
+
+
 def _outside_range_advisory(plan):
-    return replace(plan, flags=(*plan.flags, "weights_target_outside_declared_range"),
-                   uncertified=plan.uncertified or "outside declared permeability range")
+    return replace(plan, flags=(*plan.flags, "weights_target_outside_declared_range"))
 
 
 def _trial_steps(duration_s, step_s, last_edge):
@@ -492,11 +507,16 @@ def _weighted_tissue(meta, tissue):
     return tissue.replace(kappa_target=None)
 
 
-def _weighted_inputs(pack, waveform, tissue, scanner, orientation, tol, K, modes):
-    """What every weighted read of ``pack`` forms before its weights: ``(waveform, plain tissue, column, target table,
-    duration)``, the tissue and the waveform held to the pack's plan and the column to the pack (refused by name)."""
+def _weighted_inputs(pack, waveform, tissue, scanner, orientation, tol, K, modes, floor_max):
+    """Check for a missing columnar limit before preparing ``(waveform, plain tissue, column, target table, duration)``.
+
+    The layout records an absent or invalid limit as ``CertificateLimit(None, where)``. Resolve that case against the
+    original metadata, since the range gate can change the read's certification status after planning."""
     from ..replay import _duration
 
+    certificate_limit = getattr(pack, "certificate_limit", None)
+    if certificate_limit is not None and certificate_limit.value is None:
+        rd.certified_floor_max(pack.meta, floor_max, certificate_limit)
     plain = _weighted_tissue(pack.meta, tissue)
     waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
     duration = _duration(waveform)
@@ -534,7 +554,8 @@ class WeightedReplay:
 
 
 def replay_weighted(pack, waveform, *, tissue, v_budget, weights_tol, scanner=None, orientation=None,
-                    complex_signal=False, strata=None, tol, K=None, modes=None):
+                    complex_signal=False, strata=None, tol, K=None, modes=None, floor_max=None,
+                    allow_uncertified=False):
     """The signal of ``waveform`` on the permeable reference ``pack`` read at ``tissue.kappa_target``: the client's own
     :meth:`~dmipy_replay.replay.replay.ReplayPack.walker_signals` of the stored paths (so every tier the pack carries, with
     the tissue's other values, is read as a plain replay reads it), ``F_i = ew_i E_i n / sum(w)`` per walker so that
@@ -551,19 +572,37 @@ def replay_weighted(pack, waveform, *, tissue, v_budget, weights_tol, scanner=No
     :class:`~dmipy_replay.replay.weights.reader.WeightsRefusal`, where a plan cannot be served; and refused: a tissue
     that also states ``kappa`` or ``D`` or a pack already scaled in time or space
     (``weights_similarity_view_not_read``), a compartment restriction
-    (not given here: a pool's weighted fraction is a ratio of two weighted reads)."""
+    (not given here: a pool's weighted fraction is a ratio of two weighted reads).
+
+    ``floor_max`` the limit on each plan's floor (the read's own standard error): a view of a certified columnar object
+    is held to the per-voxel limit its certificate promises (``certificate.json`` ``figures.sd_limit``, read when the
+    layout was opened: :attr:`~dmipy_replay.replay.replay.ReplayPack.certificate_limit`), which ``floor_max`` may tighten
+    and never loosen (a larger one is refused by name); a certified ``.rpk`` pack, whose header states no per-voxel
+    limit, and an uncertified pack to ``floor_max`` alone, none where it is None
+    (:func:`~dmipy_replay.replay.weights.reader.certified_floor_max`). For a certified pack, a target outside the
+    column's declared permeability range requires ``allow_uncertified=True`` on the read. The extension uses the
+    uncertified variance budget and the caller's floor limit.
+
+    A certified columnar object with no valid ``sd_limit`` raises ``weights_certificate_limit_absent`` before input
+    planning and the range gate, even with ``allow_uncertified=True``. The opt-in applies after that check and keeps
+    in-range reads certified. After the range gate and limit resolution, statistical refusals give precedence to
+    (a) the variance line (the budget for uncertified reads and .rpk reads), (b) the tail sample size and k-hat, then
+    (c) the measured floor. See :func:`~dmipy_replay.replay.weights.reader.read_plan` for the budget cap and all-zero
+    weights."""
     waveform, plain, weights, table, duration = _weighted_inputs(pack, waveform, tissue, scanner, orientation, tol, K,
-                                                                 modes)
+                                                                 modes, floor_max)
+    outside, uncertified, limit, limit_src, line_limit = _weighted_limits(
+        pack, weights, table, duration, floor_max, allow_uncertified)
     wr = weights.read(table, duration)
     w, ew, E = pack.walker_signals(waveform, tissue=plain, scanner=scanner, orientation=orientation, tol=tol, K=K,
                                    modes=modes)
     F = (ew[:, None] * E) * (len(w) / float(np.sum(w)))                     # mean(F) = the plain replay
-    outside = _outside_declared_range(weights, table, wr.needs.bands)
     plans, vals = [], []
     for m in range(F.shape[1]):
         pair = tuple(rd.read_plan(f"measurement {m} {part}", "replay signal", np.asarray(x, np.float64), wr.log_w, wr.bound,
                                   wr.v_raw, v_budget=v_budget, tol=weights_tol, n_modes=wr.n_modes,
-                                  quant_exponent=wr.qexp, strata=strata, uncertified=E.plan.uncertified)
+                                  quant_exponent=wr.qexp, strata=strata, uncertified=uncertified,
+                                  floor_max=limit, floor_max_source=limit_src, certificate_limit=line_limit)
                      for part, x in (("real", F[:, m].real), ("imag", F[:, m].imag)))
         if outside:
             pair = tuple(_outside_range_advisory(p) for p in pair)
@@ -572,7 +611,8 @@ def replay_weighted(pack, waveform, *, tissue, v_budget, weights_tol, scanner=No
         plans.append(pair)
         vals.append(pair[0].value + 1j * pair[1].value)
     S = np.asarray(vals)
-    return WeightedReplay(S if complex_signal else np.abs(S), tuple(plans), E.plan, wr)
+    return WeightedReplay(S if complex_signal else np.abs(S), tuple(plans),
+                          replace(E.plan, uncertified=uncertified), wr)
 
 
 @dataclass(frozen=True)
@@ -628,7 +668,7 @@ def voxel_counts_refusal(voxel, n_voxels, strata=None):
 
 
 def voxel_plans(F, w, log_w, bound, qexp, v_raw, voxel, n_voxels, *, v_budget, tol, n_modes, strata=None,
-                label="voxel", uncertified=None):
+                label="voxel", uncertified=None, floor_max=None, floor_max_source=None, certificate_limit=None):
     """The :class:`~dmipy_replay.replay.weights.reader.WeightsReadPlan` of each voxel for ONE observable.
 
     Voxel ``v`` is the weighted read of its own walkers alone (``voxel == v``), self-normalised over them, with the cell
@@ -641,9 +681,21 @@ def voxel_plans(F, w, log_w, bound, qexp, v_raw, voxel, n_voxels, *, v_budget, t
     (:func:`voxel_counts_refusal`, raised). Each voxel's tail is diagnosed on its own weights, by
     :func:`~dmipy_replay.replay.weights.reader.read_plan`: its ``counts['ess']`` and ``counts['khat']``
     (:func:`~dmipy_replay.replay.weights.reader.pareto_khat` of the voxel's ``W``), the flag ``weights_tail_heavy`` above
-    ``KHAT_FLAG`` and the statistical term refused ``weights_tail_too_heavy`` above
+    ``KHAT_FLAG`` and the statistical term refused ``weights_tail_too_heavy`` at or above
     :func:`~dmipy_replay.replay.weights.reader.khat_threshold` of the voxel's walker count (``weights_tail_sample_too_small``
-    below ``KHAT_MIN_SAMPLE`` walkers), that voxel alone.
+    below ``KHAT_MIN_SAMPLE`` walkers), that voxel alone; and its floor is held to ``floor_max`` (None: no limit),
+    each voxel's own (``weights_floor_exceeds_maximum``), that voxel alone. A read composed on a columnar layout takes
+    ``floor_max`` and ``floor_max_source`` from the layout's
+    :meth:`~dmipy_replay.replay.columnar.ColumnarPack.floor_max_for` (a certified layout: its certificate's
+    ``figures.sd_limit``).
+
+    ``certificate_limit`` a certified columnar object's
+    :class:`~dmipy_replay.replay.weights.reader.CertificateLimit` (the layout's
+    :attr:`~dmipy_replay.replay.columnar.ColumnarPack.certificate_limit`; None for any other object, the default):
+    each voxel is then served iff (a) its ``v_raw[v]`` is at most its certificate's line ``n_v x sd_limit^2`` at the
+    voxel's own walker count (:func:`~dmipy_replay.replay.weights.reader.certificate_v_line`;
+    ``weights_variance_exceeds_budget`` above it), (b) its ``k-hat`` is below the threshold and (c) its floor is at most
+    ``floor_max``; ``v_budget`` does not gate it. None: each voxel's ``V_SAFETY x v_raw[v]`` is held to ``v_budget``.
 
     The estimand of voxel ``v`` is the signal of the walkers STARTED in it (the start's own law restricted to the tile),
     conditional on their starting voxel. Given ``n_v`` independent starts drawn from its area law, a bounded
@@ -663,7 +715,9 @@ def voxel_plans(F, w, log_w, bound, qexp, v_raw, voxel, n_voxels, *, v_budget, t
         Fv = F[m] * (nv / float(np.sum(w[m])))                                # the voxel's own normaliser
         out.append(rd.read_plan(f"{label} {v}", "replay signal", Fv, log_w[m], bound[m], v_raw[v], v_budget=v_budget,
                                 tol=tol, n_modes=n_modes, quant_exponent=None if qexp is None else qexp[m],
-                                strata=None if strata is None else np.asarray(strata)[m], uncertified=uncertified))
+                                strata=None if strata is None else np.asarray(strata)[m], uncertified=uncertified,
+                                floor_max=floor_max, floor_max_source=floor_max_source,
+                                certificate_limit=certificate_limit))
     return out
 
 
@@ -684,7 +738,8 @@ def combine_voxels(values, weight_sums, cell_norm):
 
 
 def replay_weighted_voxels(pack, waveform, voxel, *, n_voxels, tissue, v_budget, weights_tol, scanner=None,
-                           orientation=None, complex_signal=False, strata=None, tol, K=None, modes=None):
+                           orientation=None, complex_signal=False, strata=None, tol, K=None, modes=None,
+                           floor_max=None, allow_uncertified=False):
     """The signal of ``waveform`` read at ``tissue.kappa_target`` in each voxel of the walk: the walkers STARTED in the
     voxel, self-normalised over them (the estimand and the per-voxel bias assumptions are :func:`voxel_plans`'s).
 
@@ -696,9 +751,19 @@ def replay_weighted_voxels(pack, waveform, voxel, *, n_voxels, tissue, v_budget,
     walkers alone (:func:`voxel_plans`). A read in which ANY voxel's plan is refused at any measurement or part raises
     by the first of the refusals' names in sorted order, naming EVERY refused voxel (``voxels [...]``) and carrying the
     :class:`~dmipy_replay.replay.weights.reader.TailDiagnostic` of every plan refused for its tail (``tails``; the first
-    eight refused plans are stated in the message, each with its tail); no partial map is returned. One voxel holding every walker is :func:`replay_weighted` bit for bit: every plan equal, field by field."""
+    eight refused plans are stated in the message, each with its tail); no partial map is returned. One voxel holding every walker is :func:`replay_weighted` bit for bit: every plan equal, field by field.
+
+    ``floor_max`` the limit on each plan's floor (the read's own standard error): a view of a certified columnar object
+    is held to the per-voxel limit its certificate promises (``certificate.json`` ``figures.sd_limit``, read when the
+    layout was opened: :attr:`~dmipy_replay.replay.replay.ReplayPack.certificate_limit`), which ``floor_max`` may tighten
+    and never loosen (a larger one is refused by name); a certified ``.rpk`` pack, whose header states no per-voxel
+    limit, and an uncertified pack to ``floor_max`` alone, none where it is None
+    (:func:`~dmipy_replay.replay.weights.reader.certified_floor_max`). Each voxel's floor is held to it.
+    The certificate check, range opt-in and refusal order follow :func:`replay_weighted`."""
     waveform, plain, weights, table, duration = _weighted_inputs(pack, waveform, tissue, scanner, orientation, tol, K,
-                                                                 modes)
+                                                                 modes, floor_max)
+    outside, uncertified, limit, limit_src, line_limit = _weighted_limits(
+        pack, weights, table, duration, floor_max, allow_uncertified)
     vox = np.asarray(voxel, np.int64)
     if vox.shape != (pack.n_walkers,) or np.any(vox < -1):
         raise ValueError(f"voxel: one int >= -1 per walker ({pack.n_walkers},); got {vox.shape}")
@@ -713,12 +778,12 @@ def replay_weighted_voxels(pack, waveform, voxel, *, n_voxels, tissue, v_budget,
                                    modes=modes)
     w = np.asarray(w, np.float64)
     ewE = ew[:, None] * E
-    outside = _outside_declared_range(weights, table, wr.needs.bands)
     per = [[] for _ in range(G)]
     for m in range(ewE.shape[1]):
         parts = [voxel_plans(x, w, wr.log_w, wr.bound, wr.qexp, wr.v_raw_groups, vox, G, v_budget=v_budget,
                              tol=weights_tol, n_modes=wr.n_modes, strata=strata, label=f"measurement {m} {part}: voxel",
-                             uncertified=E.plan.uncertified)
+                             uncertified=uncertified, floor_max=limit, floor_max_source=limit_src,
+                             certificate_limit=line_limit)
                  for part, x in (("real", ewE[:, m].real), ("imag", ewE[:, m].imag))]
         for v in range(G):
             pair = (parts[0][v], parts[1][v])
@@ -736,4 +801,5 @@ def replay_weighted_voxels(pack, waveform, voxel, *, n_voxels, tissue, v_budget,
     ess = np.array([float(np.sqrt(np.sum(W[vox == v] ** 2)) / np.sum(W[vox == v])) for v in range(G)])
     wsum = np.array([float(np.sum(W[vox == v]) * np.mean(w[vox == v])) for v in range(G)])
     T = float(np.sum(W) * np.mean(w))
-    return WeightedVoxels(S if complex_signal else np.abs(S), tuple(tuple(p) for p in per), n_v, ess, wsum, T, E.plan, wr)
+    return WeightedVoxels(S if complex_signal else np.abs(S), tuple(tuple(p) for p in per), n_v, ess, wsum, T,
+                          replace(E.plan, uncertified=uncertified), wr)

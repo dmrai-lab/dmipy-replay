@@ -10,6 +10,8 @@ import json
 import threading
 from pathlib import Path
 
+import math
+
 import numpy as np
 import pytest
 
@@ -357,3 +359,146 @@ def test_a_remote_rung_table_of_a_dtype_the_reader_does_not_know_is_refused_by_n
                                    _bytes_of=no_fetch, _range=no_fetch, bytes_fetched=0, _rung_bytes=0)
     with pytest.raises(wc.CodecRefusal, match="^weights_rung_table_mismatch: .*wref_rungs_d0: dtype 'X64'"):
         _RangeSource(remote).rungs("wref_rungs_d0")
+
+
+# ---- the floor limit is the certificate's PROMISE, certificate.json figures.sd_limit (the lead's ruling, mail 1583)
+SEQ = dr.pgse([[1, 0, 0]], 0.006, 0.02, bvalues=1e9)
+TARGET = 0.6 * KAPPA_REF
+LIMIT_WHERE = "fixture: certificate.json figures.sd_limit"
+
+
+def certified_rpk(floor_median=1e-6):
+    """The fixture pack (uncertified: it states no per-voxel floor) certified as an ``.rpk``: its label dropped and a
+    per-voxel floor (a MEASURED median, ``floor_median``, here far below the read's floors) and grid stated, as
+    :func:`~dmipy_replay.replay.columnar.refuse_fidelity_absent` admits a certified header; no per-voxel limit."""
+    p = fresh()
+    p.meta.pop("uncertified")
+    p.meta["fidelity"] = dict(p.meta["fidelity"], per_voxel={"floor_median": floor_median, "grid": {}})
+    return p
+
+
+def certified(sd_limit):
+    """The certified pack of :func:`certified_rpk` as a VIEW of a certified columnar object whose ``certificate.json``
+    states ``sd_limit`` as its per-voxel limit (``figures.sd_limit``; None: states none), carried as the layout reads it
+    at open (:attr:`~dmipy_replay.replay.replay.ReplayPack.certificate_limit`)."""
+    p = certified_rpk()
+    p.certificate_limit = wr.CertificateLimit(sd_limit, LIMIT_WHERE if sd_limit is not None else LIMIT_WHERE + ": not stated")
+    return p
+
+
+def floors(r):
+    return [q.floor for pair in r.plans for q in pair]
+
+
+@pytest.mark.parametrize("khat", [0.4, 0.5, 0.6])
+def test_served_observables_label_heavy_tails(monkeypatch, seq, khat):
+    def fit(W):
+        return khat, khat, wr.pareto_tail_size(len(W))
+
+    monkeypatch.setattr(wr, "pareto_khat_fit", fit)
+    result = read(fresh(), seq, TARGET)
+    for m, pair in enumerate(result.plans):
+        for part, plan in zip(("real", "imag"), pair, strict=True):
+            stated = plan.as_dict()
+            assert stated["observable"] == f"measurement {m} {part}"
+            assert plan.served and stated["counts"]["khat"] == khat
+            if khat >= 0.5:
+                assert stated["heavy_tail"] == plan.heavy_tail == (
+                    "the weights' tail index is >= 1/2, so the variance is not finite and the stated floor is an "
+                    "estimate, not a finite-variance SD"
+                )
+            else:
+                assert plan.heavy_tail is None and "heavy_tail" not in stated
+
+
+def test_an_uncertified_pack_states_its_floor_and_is_refused_only_above_the_callers_floor_max():
+    """An uncertified pack (read through ``allow_uncertified``): served with each plan's floor stated beside the
+    ``"uncertified pack"`` label and no limit; with the caller's ``floor_max`` above every floor, the same read bit for
+    bit; below one of them, refused ``weights_floor_exceeds_maximum`` naming the caller's limit."""
+    r = read(fresh(), SEQ, TARGET)
+    fl = floors(r)
+    assert min(fl) > 1e-2                                        # above the card's old 1e-2: served all the same
+    for q in (q for pair in r.plans for q in pair):
+        assert (q.uncertified, q.floor_max, q.floor_max_source) == ("uncertified pack", None, None) and q.served
+        assert q.as_dict()["floor"] == q.floor and q.as_dict()["uncertified"] == "uncertified pack"
+    held = read(fresh(), SEQ, TARGET, floor_max=1.01 * max(fl))
+    assert np.array_equal(held.signal, r.signal) and floors(held) == fl
+    assert all(q.floor_max == 1.01 * max(fl) for pair in held.plans for q in pair)
+    with pytest.raises(wr.WeightsRefusal, match=r"^weights_floor_exceeds_maximum:.*floor_max = 0\.01 \(floor_max= \(the caller's\)\)"):
+        read(fresh(), SEQ, TARGET, floor_max=1e-2)
+
+
+def line_sd(r):
+    """The smallest ``sd_limit`` whose line ``n x sd_limit^2`` holds every plan's ``v_raw`` of the read ``r``."""
+    return max(math.sqrt(q.v_raw / q.n_paths) for pair in r.plans for q in pair)
+
+
+def test_a_certified_columnar_view_is_held_to_its_certificates_sd_limit():
+    """A view of a certified columnar object is served iff (a) ``v_raw <= n x sd_limit^2``, the certificate's own line
+    (in place of ``V_SAFETY x v_raw <= v_budget``), (b) k-hat below its threshold, (c) the floor at most
+    ``sd_limit``. With ``sd_limit`` just below the line's: refused ``weights_variance_exceeds_budget``, naming the
+    certificate's line and field. Just above it (and above every floor): served, the uncertified read's signal bit for
+    bit, each plan stating the line, the limit and their sources. The header's measured ``floor_median`` (far below every
+    floor) plays no part."""
+    free = read(fresh(), SEQ, KAPPA_REF)
+    top, sd_a = max(floors(free)), line_sd(free)
+    assert sd_a > top                                   # this fixture's line binds before its floor
+    with pytest.raises(wr.WeightsRefusal, match=r"^weights_variance_exceeds_budget:.*above the line .*the certificate's "
+                                                r"line on v_raw \(fixture: certificate\.json figures\.sd_limit\)") as e:
+        read(certified(0.99 * sd_a), SEQ, KAPPA_REF)
+    assert e.value.name == "weights_variance_exceeds_budget"
+    for cert in (1.01 * sd_a, 2.0 * sd_a):
+        r = read(certified(cert), SEQ, KAPPA_REF)
+        assert np.array_equal(r.signal, free.signal) and floors(r) == floors(free)
+        for q in (q for pair in r.plans for q in pair):
+            assert q.certified and q.as_dict()["certified"] is True
+            assert q.floor_max == cert
+            assert q.floor_max_source == f"the certificate's figures.sd_limit ({LIMIT_WHERE})"
+            assert q.v_line == q.n_paths * cert ** 2 and q.v_raw <= q.v_line
+            assert f"the certificate's line on v_raw ({LIMIT_WHERE}); v_raw includes the column's rounding factor v_q" \
+                in q.v_line_source
+            assert q.as_dict()["v_line"] == q.v_line
+    for q in (q for pair in free.plans for q in pair):                             # uncertified: no line, as before
+        assert q.v_line is None and "v_line" not in q.as_dict()
+
+
+def test_a_certified_rpk_is_not_refused_for_its_floor_and_states_why_it_has_no_limit():
+    """A certified ``.rpk`` header states no per-voxel limit (its ``floor_median`` is a measurement), so 0.3.1 refuses
+    none of its reads for the floor: served with no limit, the uncertified read's signal bit for bit, each plan stating
+    ``floor_max`` None and the source :data:`~dmipy_replay.replay.weights.reader.RPK_NO_LIMIT`; the caller's
+    ``floor_max`` is its only limit (served above the read's floor, refused below it, its source the caller's)."""
+    free = read(fresh(), SEQ, KAPPA_REF)
+    top = max(floors(free))
+    r = read(certified_rpk(), SEQ, KAPPA_REF)
+    assert np.array_equal(r.signal, free.signal) and floors(r) == floors(free)
+    for q in (q for pair in r.plans for q in pair):
+        assert q.served and (q.floor_max, q.floor_max_source) == (None, wr.RPK_NO_LIMIT)
+        assert "floor_max" not in q.as_dict() and q.as_dict()["floor_max_source"] == wr.RPK_NO_LIMIT
+    held = read(certified_rpk(), SEQ, KAPPA_REF, floor_max=2.0 * top)
+    assert np.array_equal(held.signal, free.signal) and held.plans[0][0].floor_max == 2.0 * top
+    with pytest.raises(wr.WeightsRefusal, match=r"^weights_floor_exceeds_maximum:.*\(floor_max= \(the caller's\); a "
+                                                r"certified \.rpk header states no per-voxel limit\)"):
+        read(certified_rpk(), SEQ, KAPPA_REF, floor_max=0.99 * top)
+
+
+def test_a_caller_may_tighten_a_certified_columnar_limit_never_loosen_it():
+    """On a certified columnar view the caller's ``floor_max`` below the certificate's ``sd_limit`` is the limit (refused
+    at it, below the read's floor; served above it); one above the certificate's is refused by name,
+    ``weights_floor_max_above_certificate``, not clamped; a certificate that states no ``sd_limit`` refuses the read by
+    name, ``weights_certificate_limit_absent``, before anything is read."""
+    free = read(fresh(), SEQ, KAPPA_REF)
+    top = max(floors(free))
+    cert = 4.0 * top
+    with pytest.raises(wr.WeightsRefusal, match=r"^weights_floor_exceeds_maximum:.*\(floor_max= \(the caller's\), "
+                                                r"within the certificate's"):
+        read(certified(cert), SEQ, KAPPA_REF, floor_max=0.99 * top)
+    r = read(certified(cert), SEQ, KAPPA_REF, floor_max=2.0 * top)
+    assert np.array_equal(r.signal, free.signal) and r.plans[0][0].floor_max == 2.0 * top
+    p = certified(top)
+    with pytest.raises(wr.WeightsRefusal, match="^weights_floor_max_above_certificate:") as e:
+        read(p, SEQ, KAPPA_REF, floor_max=2.0 * top)
+    assert e.value.name == "weights_floor_max_above_certificate"
+    with pytest.raises(wr.WeightsRefusal, match=r"^weights_certificate_limit_absent: .*\(fixture: certificate\.json "
+                                                r"figures\.sd_limit: not stated \(value None\)\)$") as e:
+        read(certified(None), SEQ, KAPPA_REF)
+    assert e.value.name == "weights_certificate_limit_absent"

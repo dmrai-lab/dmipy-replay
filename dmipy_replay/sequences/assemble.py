@@ -59,8 +59,9 @@ __all__ = ["trapezoid", "trapezoid_train", "cosine", "bipolar", "axis_pairs",
            "SpinEcho", "StimulatedEcho", "GradientEcho", "EchoTrain", "PreparedEchoTrain",
            "assemble", "ramp_of", "pair_timings"]
 
-_B_ITER = 16          # amplitude iterations (the ramps depend on the amplitude)
-_B_RTOL = 1e-10
+_B_ITER = 16          # ramp iterations of a builder that solves its own ramp (the FEXI filter block)
+_B_RTOL = 1e-10       # the b-target tolerance: a build is settled when its scale to the target is within it of 1
+_B_BACKSTOP = 400     # builds: a far backstop of the bracketed b-target solve, never the rule that ends it
 _EPS_T = 1e-9         # seconds: placement tolerance against floating rounding
 
 
@@ -472,6 +473,96 @@ class _NoRoom(ValueError):
     """A block that does not fit whole where its layout puts it on this grid."""
 
 
+class _RowBuild(ValueError):
+    """Row ``row``'s block could not be built at its amplitude (its ramps longer than its lobes): the message is
+    the shape's own."""
+
+    def __init__(self, row, error):
+        super().__init__(str(error))
+        self.row = row
+
+
+def _solve_b(build, b_target, g, slew):
+    """The amplitude of each row whose build, scaled down to ``b_target``, plays within the slew: a bracketed solve.
+
+    ``build(g)`` builds every row at the amplitudes ``g`` (the ramps made for them) and returns ``(built, b)``,
+    ``b`` the numeric b of each row. A row's scale to its target is ``s = sqrt(b_target / b)``; a build with
+    ``s <= 1 + _B_RTOL`` on every row may be returned scaled by ``s`` (its ramps were made for an amplitude at least
+    the one it plays). Each row keeps a bracket: ``lo``, the largest amplitude seen whose b is below the target, and
+    ``hi``, the smallest seen whose b reaches it (or that does not build). The step is the fixed-point update
+    ``g s`` while it lies inside the bracket and at least halves ``|log s|``; otherwise the bracket is bisected (or,
+    with no upper bound yet, the step is extrapolated ``g s^(2^k)`` until one is found). The solve ends when every
+    row is settled (``|s - 1| < _B_RTOL``) or its bracket is narrower than ``_B_RTOL`` relative, at a build that
+    scales down on every row; no iteration count decides it. A row whose bracket closes on an amplitude that does
+    not build, with its b still below the target, is refused by name: that b is not playable at this timing and
+    slew. Returns ``(built, g, s)``.
+    """
+    n_m = len(b_target)
+    lo, hi = np.zeros(n_m), np.full(n_m, np.inf)
+    hi_built = np.zeros(n_m, bool)                     # hi is a build that reaches the target (else: did not build)
+    b_lo, why = np.zeros(n_m), [None] * n_m             # the b at lo; why hi did not build
+    k = np.zeros(n_m, int)                               # extrapolation exponent of a row with no upper bound
+    prev = np.full(n_m, np.inf)                          # |log s| of the row at the previous build
+    good_g = None                                        # the amplitudes of the last build that built
+    for _ in range(_B_BACKSTOP):
+        try:
+            built, b_num = build(g)
+        except ValueError as e:
+            row = getattr(e, "row", None)                # a row's own shape, or (TE, room) every row that rose
+            if row is not None:
+                blame = np.arange(n_m) == row
+            else:
+                blame = g > (good_g if good_g is not None else lo)
+            if not np.any(blame & (g > lo)):
+                raise                                    # not an amplitude the solve chose: the inputs' own error
+            for m in np.flatnonzero(blame & (g < hi)):
+                hi[m], hi_built[m], why[m] = g[m], False, str(e)
+            g = np.where(blame, 0.5 * (lo + hi), g)
+            continue
+        good_g = g.copy()
+        live = (b_target > 0) & (b_num > 0)
+        s = np.where(live, np.sqrt(b_target / np.where(b_num > 0, b_num, 1.0)), 1.0)
+        ok = s <= 1.0 + _B_RTOL
+        settled = np.abs(s - 1.0) < _B_RTOL
+        for m in range(n_m):                             # the brackets; the TE couples rows, so a bound may reopen
+            if ok[m]:
+                if g[m] <= lo[m]:
+                    lo[m], b_lo[m] = 0.0, 0.0
+                if g[m] <= hi[m]:
+                    hi[m], hi_built[m] = g[m], True
+            else:
+                if hi_built[m] and g[m] >= hi[m]:
+                    hi[m], hi_built[m] = np.inf, False
+                if g[m] >= lo[m]:
+                    lo[m], b_lo[m] = g[m], b_num[m]
+        tight = np.isfinite(hi) & ((hi - lo) <= _B_RTOL * hi)
+        if np.all(ok) and np.all(settled | tight):
+            return built, g, s
+        dead = ~ok & tight & ~hi_built                   # the target lies above every amplitude that builds
+        if np.any(dead):
+            m = int(np.flatnonzero(dead)[0])
+            raise ValueError(f"b = {b_target[m]:.6g} s/m^2 (row {m}) cannot be played at this timing within the "
+                             f"slew limit {slew:g} T/m/s: the largest amplitude that builds, {lo[m]:.6g} T/m, "
+                             f"reaches b = {b_lo[m]:.6g} s/m^2, and above it {why[m]}")
+        step = np.abs(np.log(s))
+        nxt = g * s
+        for m in range(n_m):
+            if settled[m]:
+                continue
+            if tight[m]:
+                nxt[m] = hi[m]                           # a closed bracket: play its upper end, which scales down
+            elif not (lo[m] < nxt[m] < hi[m] and step[m] <= 0.5 * prev[m]):
+                if np.isfinite(hi[m]):
+                    nxt[m] = 0.5 * (lo[m] + hi[m])
+                else:
+                    k[m] += 1
+                    nxt[m] = g[m] * s[m] ** (2.0 ** min(k[m], 6))
+        prev = np.where(settled, prev, step)
+        g = nxt
+    raise ValueError(f"the amplitude for b = {b_target.tolist()} did not converge in {_B_BACKSTOP} builds "
+                     f"(a backstop the bracketed solve should never reach)")
+
+
 def _place(G, m, i0, block):
     n = block.shape[0]
     if i0 < 0 or i0 + n > G.shape[1] - 1:                             # the last sample is the readout: not a step
@@ -570,10 +661,11 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
     every sample inside its span, so it can be one step longer than the floor's room); ``Encoding.minimum_te``
     is that floor.
 
-    With ``bvalues`` the amplitude is iterated (up to ``_B_ITER`` builds, until the b-scale is within ``_B_RTOL`` of 1)
-    and the sequence returned is the last build whose final scale to the target b does not exceed ``1 + _B_RTOL`` on
-    any row, scaled: its ramps were made for an amplitude at least the one it plays, so it holds the slew, and its b
-    is the target. ``Encoding`` states that build's ramps.
+    With ``bvalues`` the amplitude is solved by a bracketed, convergent solve (:func:`_solve_b`: until the b-scale
+    is within ``_B_RTOL`` of 1, or the bracket is that narrow) and the sequence returned is a build whose final
+    scale to the target b does not exceed ``1 + _B_RTOL`` on any row, scaled: its ramps were made for an amplitude
+    at least the one it plays, so it holds the slew, and its b is the target. ``Encoding`` states that build's
+    ramps. A b above what the timing can play within the slew is refused by name.
     """
     dirs = np.asarray(gradient_directions, dtype=np.float64)
     if dirs.ndim == 1:
@@ -601,7 +693,12 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
                                    # "start" at the SAME cap mirrors, rather than slicing independently
                                    # (dmipy-replay#645 -- see the note below)
             for kind, where, factor, *rest in placements[m]:
-                blk = fill(m, g[m], dt, rest[0]) if kind == "at" else sample(m, g[m], dt)
+                try:
+                    blk = fill(m, g[m], dt, rest[0]) if kind == "at" else sample(m, g[m], dt)
+                except _RowBuild:
+                    raise
+                except ValueError as e:
+                    raise _RowBuild(m, e) from e
                 blk = np.asarray(blk, dtype=np.float64)
                 if blk.ndim == 1:
                     blk = blk[:, None] * dirs[m]
@@ -667,25 +764,16 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
         b_unit = b_from_gradient(G * sign, dt)
         g = np.where((b_target > 0) & (b_unit > 0), np.sqrt(b_target / np.where(b_unit > 0, b_unit, 1.0)), 0.0)
         # The ramps follow the amplitude. The declared b IS the numeric b of the effective gradient the walk
-        # integrates, so the sequence returned is the last build scaled to the target b; that build is the last
-        # one whose scale does not raise any row above the amplitude its ramps were made for (a ramp of g / slew
-        # played at a higher amplitude would step faster than the slew). Where the iteration settles this is the
-        # last build; where a block's sample count or the automatic TE flips between two builds it is the one
-        # of the two that scales down.
-        kept = None
-        for _ in range(_B_ITER):
+        # integrates, so the sequence returned is a build scaled to the target b, one whose scale does not raise
+        # any row above the amplitude its ramps were made for (a ramp of g / slew played at a higher amplitude
+        # would step faster than the slew). Where the solve settles it is the settled build; where a block's
+        # sample count or the automatic TE jumps between two amplitudes it is the upper end of the closed
+        # bracket, which scales down (:func:`_solve_b`).
+        def _build_b(g):
             built = _build(g, g)
-            b_num = b_from_gradient(built[0] * built[3], built[1])
-            live = (b_target > 0) & (b_num > 0)
-            scale = np.where(live, np.sqrt(b_target / np.where(b_num > 0, b_num, 1.0)), 1.0)
-            if np.all(scale <= 1.0 + _B_RTOL):
-                kept = (built, g, scale)
-            g = g * scale
-            if np.all(np.abs(scale - 1.0) < _B_RTOL):
-                break
-        if kept is None:
-            raise ValueError(f"the amplitude for b = {b_target.tolist()} did not settle in {_B_ITER} builds at a "
-                             f"scale that keeps the ramps within the slew limit")
+            return built, b_from_gradient(built[0] * built[3], built[1])
+
+        kept = _solve_b(_build_b, b_target, g, slew)
         (G, dt, schedule, sign, te, te_min), g_ramp, scale = kept
         G = G * scale[:, None, None]
         g = g_ramp * scale

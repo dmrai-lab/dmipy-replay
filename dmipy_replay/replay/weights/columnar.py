@@ -270,12 +270,15 @@ class ColumnarWeights:
 
     def __init__(self, src):
         self.src = src
-        from ..columnar import _admit_object_fidelity
+        from ..columnar import _admit_object_fidelity, refuse_unsupported_format
+        from ..features import refuse_unsupported_features
         from ..replay import refuse_class_route
 
         where = getattr(src, "uri", src)
         manifest = json.loads(src.text("manifest.json"))
+        refuse_unsupported_format(manifest, where)
         meta = manifest["meta"]
+        refuse_unsupported_features(meta, where)
         _admit_object_fidelity(meta, where, manifest.get("format"))
         refuse_class_route(meta, "columnar")
         if not check_weight_declaration(src, meta):

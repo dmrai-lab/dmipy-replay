@@ -235,10 +235,22 @@ def scatter_volume(shape, voxel_index, values, fill=np.nan):
 # ------------------------------------------------------------------ reading
 def read_rph(path, *, allow_uncertified=False):
     """Read a ``.rph`` into a :class:`ReplayPhantom`. Opening its embedded packs uses the standard fidelity
-    rule, with ``allow_uncertified=True`` to admit and label packs without a certificate."""
+    rule, with ``allow_uncertified=True`` to admit and label packs without a certificate. A header -- the phantom's, or an
+    embedded pack's ``pack_meta`` -- whose ``requires`` lists a feature this reader does not implement is refused by name
+    (``feature_not_supported``) before any tensor is read."""
     from .container import read_safetensors
-    arrays, hdr = read_safetensors(path)
-    meta = json.loads(hdr["rph"])
+    from .features import refuse_unsupported_features
+    meta = None
+
+    def admit_header(hdr, descriptors):
+        nonlocal meta
+        meta = json.loads(hdr["rph"])
+        refuse_unsupported_features(meta, str(path))
+        for i, s in enumerate(meta.get("substrates") or []):
+            if isinstance(s, dict) and s.get("embedded"):
+                refuse_unsupported_features(s.get("pack_meta"), f"{path}: substrate {i} ({s.get('id')})")
+
+    arrays, _ = read_safetensors(path, validate_header=admit_header)
     return ReplayPhantom(arrays, meta, source=str(path), allow_uncertified=allow_uncertified)
 
 
@@ -359,6 +371,7 @@ class ReplayPhantom:
         analytic or inert substrate has no walkers at all.
         ``allow_uncertified`` overrides the admission mode set by :func:`read_rph`.
         """
+        from .features import refuse_unsupported_features
         from .replay import ReplayPack, _admit_fidelity
         s = self.substrates[i]
         if s.get("kind") != "pack":
@@ -374,6 +387,7 @@ class ReplayPhantom:
         if allow_uncertified is None:
             allow_uncertified = self._allow_uncertified
         where = f"{self.source or self.meta.get('id')}: substrate {i} ({s.get('id')})"
+        refuse_unsupported_features(s["pack_meta"], where)
         meta = _admit_fidelity(s["pack_meta"], where, allow_uncertified=allow_uncertified)
         return ReplayPack(arrays, meta)
 

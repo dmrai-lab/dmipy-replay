@@ -429,7 +429,8 @@ def _allowed_ranges(weights, layout, rows):
 def test_the_hub_route_reads_at_one_revision_by_range_only_the_selected_voxels(layout, weights, file_route, pinned_hub,
                                                                                rows):
     """the layout served by the Hub test double at ONE pinned revision. Every GET is recorded: (a) every GET
-    is under ``/pinned/``; (b) the only GETs without a Range are the three JSON files; (c) every ranged GET lies inside a
+    is under ``/pinned/``; (b) the only GETs without a Range are the four JSON files (the certificate read at open for
+    its ``figures.sd_limit``); (c) every ranged GET lies inside a
     range a read of the selected voxels may fetch (:func:`_allowed_ranges`: no byte of another voxel's block, no whole
     ``wcol`` file), each reference table read whole; (d) the ranged bytes served are the source's ``bytes_read``; (e) the
     arrays are the local directory's bit for bit."""
@@ -442,7 +443,7 @@ def test_the_hub_route_reads_at_one_revision_by_range_only_the_selected_voxels(l
     prefix = "/pinned/weights_columnar/layout/"
     assert log and all(p.startswith(prefix) for p, _, _ in log)                                       # (a)
     whole = sorted({p[len(prefix):] for p, r, _ in log if r is None})
-    assert whole == ["index.json", "manifest.json", "weights.json"]                                     # (b)
+    assert whole == ["certificate.json", "index.json", "manifest.json", "weights.json"]                 # (b)
     allowed = _allowed_ranges(w, layout, range(w.n_voxels) if rows is None else rows)
     tables = set()
     for p, r, n in log:
@@ -599,3 +600,112 @@ def test_a_voxels_blocks_are_released_before_the_next_voxel(monkeypatch, file_ro
     assert [s[0] for s in seen] == [0, 1, 2, 3] and [s[3] for s in seen] == [1, 2, 3, 4]
     assert [s[2] for s in seen] == [(0, 28), (28, 52), (52, 79), (79, 110)] and got.source.shape == (110, 2)
     assert all(all(dead) for *_, dead in seen), seen
+
+
+# ---- the floor limit of a certified columnar object: its certificate.json figures.sd_limit (the lead's ruling, mail 1583)
+def certified_layout(tmp_path, sd_limit, *, own=True):
+    """A copy of the fixture layout (certified: its header states a per-voxel floor and grid) whose ``certificate.json``
+    is this object's (``object_manifest_sha256`` the manifest's; ``own=False``: another object's) and states
+    ``sd_limit`` as ``figures.sd_limit`` (None: states none)."""
+    import hashlib
+    path = tmp_path / "layout"
+    shutil.copytree(LAYOUT, path)
+    certificate = json.loads((path / "certificate.json").read_text())
+    certificate["object_manifest_sha256"] = (hashlib.sha256((path / "manifest.json").read_bytes()).hexdigest()
+                                             if own else "0" * 64)
+    certificate["figures"] = {} if sd_limit is None else {"sd_limit": sd_limit}
+    (path / "certificate.json").write_text(json.dumps(certificate))
+    return str(path)
+
+
+LIMIT_SEQ = dr.pgse([[1, 0, 0]], 0.3e-3, 0.9e-3, gradient_strengths=0.2, n_t=161, slew_rate=np.inf, TE=1.9e-3)
+
+
+def composed_voxel_read(uri, floor_max=None, target=0.005, voxel=0):
+    """A weighted read of the layout's voxel ``voxel`` at ``target`` (column units; 0.005 is served in every voxel),
+    composed as a user composes one on a columnar layout (``open_weights`` + ``walker_signals`` + ``voxel_plans``), its
+    floor held to the layout's
+    :meth:`~dmipy_replay.replay.columnar.ColumnarPack.floor_max_for`: the (real, imaginary) plans."""
+    from dmipy_replay.replay.replay import _duration
+    from dmipy_replay.replay.weights.read import voxel_plans
+    cp = ColumnarPack(uri)
+    limit, source = cp.floor_max_for(floor_max)                   # before anything is read: refused here by name
+    cw = wcol.open_weights(uri)
+    ijk = voxels(cp)[voxel][0]
+    w, ew, E = wcol.walker_signals(cp.view(voxels=[ijk]), LIMIT_SEQ)
+    x = (np.asarray(ew)[:, None] * np.asarray(E))[:, 0]
+    probe = cw._probe()
+    wh = cw.read_horizons([ijk], target_table(target, probe.n_bands, probe.n_objects), [_duration(LIMIT_SEQ)])
+    vox = np.zeros(len(x), np.int64)
+    return tuple(voxel_plans(xp, np.asarray(w, np.float64), wh.log_w[0], wh.bound[0], wh.qexp[0], wh.v_raw_groups[0],
+                             vox, 1, v_budget=10.0, tol=0.25, n_modes=wh.n_modes, floor_max=limit,
+                             floor_max_source=source)[0] for xp in (x.real, x.imag))
+
+
+def test_a_certified_columnar_objects_limit_is_its_certificates_sd_limit_read_at_open(tmp_path):
+    """The layout reads its certificate's ``figures.sd_limit`` when it is opened (as its floor), and its views carry it.
+    A composed voxel read held to it: served at the read's own largest floor (bit for bit the read held to a limit far
+    above it), refused ``weights_floor_exceeds_maximum`` just below it, naming the certificate's field; the caller may
+    tighten it (refused below the floor) and never loosen it (``weights_floor_max_above_certificate``)."""
+    from dmipy_replay.replay.weights import reader as wr
+    loose = certified_layout(tmp_path / "loose", 1.0)
+    cp = ColumnarPack(loose)
+    assert cp.certified and cp.certificate_limit.value == 1.0
+    assert cp.certificate_limit.where.endswith("certificate.json figures.sd_limit")
+    assert cp.view(voxels=[voxels(cp)[0][0]]).certificate_limit == cp.certificate_limit
+    free = composed_voxel_read(loose)
+    assert all(p.served and p.floor_max == 1.0 for p in free)
+    top = max(p.floor for p in free)
+    at = certified_layout(tmp_path / "at", top)
+    held = composed_voxel_read(at)
+    assert all(p.served and p.floor_max == top and p.floor_max_source.startswith("the certificate's figures.sd_limit")
+               for p in held)
+    assert [p.value for p in held] == [p.value for p in free] and [p.floor for p in held] == [p.floor for p in free]
+    below = composed_voxel_read(certified_layout(tmp_path / "below", 0.99 * top))
+    assert any(p.refusals == ("weights_floor_exceeds_maximum",) for p in below)
+    with pytest.raises(WeightsRefusal, match=r"^weights_floor_exceeds_maximum: .*the certificate's figures\.sd_limit"):
+        next(p for p in below if not p.served).check()
+    tight = composed_voxel_read(at, floor_max=0.99 * top)
+    assert any(not p.served for p in tight) and tight[0].floor_max_source.startswith("floor_max= (the caller's)")
+    with pytest.raises(WeightsRefusal, match="^weights_floor_max_above_certificate:") as e:
+        composed_voxel_read(at, floor_max=2.0 * top)
+    assert e.value.name == "weights_floor_max_above_certificate" and wr.REFUSALS[e.value.name]
+
+
+@pytest.mark.parametrize("sd_limit, own, why", [(None, True, "not stated"), (-0.01, True, "invalid"),
+                                                ("0.01", True, "invalid"), (0.01, False, "not this object's")])
+def test_a_certified_columnar_object_whose_certificate_states_no_sd_limit_is_refused_by_name(tmp_path, sd_limit, own, why):
+    """A certified columnar object whose certificate states no ``figures.sd_limit`` (absent, invalid, or the certificate
+    of another manifest) opens and serves every other read as before, and its weighted reads are refused by name,
+    ``weights_certificate_limit_absent``, through the layout's resolver and through a view's own weighted read alike,
+    before any weight is read, including when a caller supplies ``floor_max`` or opts into an out-of-range target."""
+    uri = certified_layout(tmp_path, sd_limit, own=own)
+    cp = ColumnarPack(uri)
+    assert cp.certified and cp.certificate_limit.value is None and why in cp.certificate_limit.where
+    for floor_max in (None, 1e-3):
+        with pytest.raises(WeightsRefusal, match=f"^weights_certificate_limit_absent: .*{why}") as e:
+            composed_voxel_read(uri, floor_max=floor_max)
+        assert e.value.name == "weights_certificate_limit_absent"
+    view = cp.view(voxels=[voxels(cp)[0][0]])
+    for allow_uncertified in (False, True):
+        opts = dict(tissue=Tissue(kappa_target=0.0), v_budget=10.0, weights_tol=0.25,
+                    allow_uncertified=allow_uncertified)
+        with pytest.raises(WeightsRefusal, match=f"^weights_certificate_limit_absent: .*{why}"):
+            view.replay_weighted(LIMIT_SEQ, **opts)
+        voxel = np.zeros(view.n_walkers, dtype=int)
+        with pytest.raises(WeightsRefusal, match=f"^weights_certificate_limit_absent: .*{why}"):
+            view.replay_weighted_voxels(LIMIT_SEQ, voxel, n_voxels=1, floor_max=1e-3, **opts)
+
+
+def test_an_uncertified_columnar_object_has_no_certificate_limit(tmp_path):
+    """An uncertified layout (``allow_uncertified``) reads no certificate limit: its weighted reads are held to the
+    caller's ``floor_max`` alone, none by default."""
+    path = tmp_path / "layout"
+    shutil.copytree(LAYOUT, path)
+    manifest = json.loads((path / "manifest.json").read_text())
+    del manifest["meta"]["fidelity"]["per_voxel"]["floor_median"]
+    manifest["meta"]["fidelity"].setdefault("absent", []).append({"key": "per_voxel.floor_median", "reason": "test"})
+    (path / "manifest.json").write_text(json.dumps(manifest))
+    cp = ColumnarPack(str(path), allow_uncertified=True)
+    assert not cp.certified and cp.certificate_limit is None
+    assert cp.floor_max_for() == (None, None) and cp.floor_max_for(0.5) == (0.5, "floor_max= (the caller's)")

@@ -1,0 +1,29 @@
+# The quality floor (dmrai-lab/.github, quality/config.py describes every key).
+package = ["dmipy_replay"]
+coverage_floor = 65          # tests.yml's `test` job (core install: no pose, jax or torch extras), its 3.12 leg, measured 5 Dec 2026: 65.15 %; rounded down
+# the modules a pack's bytes and a read's plan pass through, and the acquisition's timing
+core = ["dmipy_replay/replay/container.py", "dmipy_replay/replay/codec.py", "dmipy_replay/replay/planning.py",
+        "dmipy_replay/replay/envelope.py", "dmipy_replay/replay/weights/rung.py", "dmipy_replay/acquisition/timing.py"]
+
+[[contract]]
+# dmipy-sim writes the packs and imports this package for every read; dmipy-fit, dmipy-design and dmipy-tract import it
+# too. The reader imports none of them, at any depth (function-local imports included). Kept today (0 imports, 5 Dec
+# 2026).
+name = "the reader never imports the walk"
+kind = "forbidden"
+from = "dmipy_replay"
+to = ["dmipy_sim", "dmipy_fit", "dmipy_design", "dmipy_tract"]
+
+[[contract]]
+# pyproject.toml: numpy and dmipy-analytic; scipy, threadpoolctl, jax and torch are the extras, imported inside the
+# functions that need them (_extras.need refuses a missing one with its pip spelling); tests/test_light.py holds the
+# runtime half
+name = "module level imports only numpy and dmipy_analytic"
+kind = "third-party"
+from = "dmipy_replay"
+allowed = ["numpy", "dmipy_analytic"]
+
+[accept]
+# time_segments_backends reads the kernels of time_segments and is imported at the bottom of time_segments.py
+# (`# noqa: E402`) to register the jax and torch backends: deliberate
+cycles = [["dmipy_replay.replay.time_segments", "dmipy_replay.replay.time_segments_backends"]]

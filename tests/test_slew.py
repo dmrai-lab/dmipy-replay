@@ -200,6 +200,40 @@ def test_the_amplitude_iteration_returns_the_build_that_scales_down_when_it_flip
     assert seq.b() == pytest.approx([1e9], rel=1e-6) and _within(seq, 200.0)[0]
 
 
+# ── the b-target solve converges: a playable b is built, an unplayable one is refused by name ─────────────────
+
+@pytest.mark.parametrize("bvalues,n_t", [([2e8, 4e8], 240), (2e8, 1000)], ids=["2e8-4e8-n240", "2e8-n1000"])
+def test_a_playable_b_target_builds_within_the_slew(bvalues, n_t):
+    """The amplitude solve is bracketed and converges: a b the scanner can play at the default slew (the
+    amplitude route builds it, ``0.4 T/m`` reaching ``4.23e8`` at this timing) is built, not refused because a
+    fixed number of builds approached it from below. Every row hits its b within the solve's tolerance, plays
+    within the slew, and its ramps were made for an amplitude at least the one it plays (within the tolerance)."""
+    from dmipy_replay.constants import DEFAULT_SLEW_RATE
+    from dmipy_replay.sequences.assemble import _B_RTOL
+    seq = dr.ste(24e-3, bvalues=bvalues, n_t=n_t)
+    ok, worst = _within(seq, DEFAULT_SLEW_RATE)
+    assert ok, f"the largest step is {worst:.9f} times the slew"
+    seq.check_slew(DEFAULT_SLEW_RATE)
+    G = np.asarray(seq.G, np.float64)                                    # the one rule's float32 storage margin
+    margin = 2.0 * np.spacing(np.abs(seq.G).max(axis=1)).astype(np.float64) / seq.dt
+    assert np.all(seq.peak_slew() <= DEFAULT_SLEW_RATE + margin) and np.abs(G).max() > 0
+    want = np.broadcast_to(np.asarray(bvalues, np.float64), (seq.G.shape[0],))
+    assert np.allclose(seq.encoding.bvalues, want, rtol=_B_RTOL, atol=0)
+    assert np.allclose(seq.b(), want, rtol=1e-6)                         # the stored (float32) waveform's own b
+    enc = seq.encoding
+    assert np.all(enc.ramp_time * DEFAULT_SLEW_RATE * (1 + _B_RTOL) >= enc.gradient_strengths)
+
+
+def test_an_unplayable_b_target_is_refused_by_name():
+    """A b above what the timing can reach within the slew (here every lobe would need a ramp longer than itself)
+    is refused with a message that names the b, the row, the slew and the largest b that builds."""
+    from dmipy_replay.constants import DEFAULT_SLEW_RATE
+    with pytest.raises(ValueError, match=rf"b = 1e\+09 s/m\^2 \(row 1\) cannot be played at this timing within the "
+                                         rf"slew limit {DEFAULT_SLEW_RATE:g} T/m/s: the largest amplitude that "
+                                         rf"builds, 0\.4 T/m, reaches b = 4\.23\d+e\+08"):
+        dr.ste(24e-3, bvalues=[2e8, 1e9])
+
+
 # ── an explicit TE that leaves no room for the built blocks ───────────────────────────────────────────────────
 
 def test_an_axis_pair_encoding_needs_its_built_length_and_says_so():

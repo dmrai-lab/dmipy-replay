@@ -71,11 +71,13 @@ def read_rpk(path, *, allow_uncertified=False):
 
 def _read_rpk(path, source, *, allow_uncertified):
     from .container import read_safetensors
+    from .features import refuse_unsupported_features
     from .weights.pack import check_column_declaration
 
     def admit_header(header, descriptors):
         nonlocal meta
         meta = json.loads(header.get("rpk") or header.get("json") or "{}")
+        refuse_unsupported_features(meta, source)
         meta = _admit_fidelity(meta, source, allow_uncertified=allow_uncertified)
         check_column_declaration(meta, descriptors)
         _refuse_predating(meta, source, tensors=descriptors)
@@ -445,6 +447,14 @@ class ReplayPack:
         from .columnar import open_columnar
         return open_columnar(uri, workers=workers, allow_uncertified=allow_uncertified)
 
+    #: the per-voxel limit the certificate PROMISES for this pack's weighted reads
+    #: (:class:`~dmipy_replay.replay.weights.reader.CertificateLimit`): a view of a certified columnar object carries
+    #: its layout's, read from ``certificate.json`` ``figures.sd_limit`` when the layout was opened
+    #: (:attr:`~dmipy_replay.replay.columnar.ColumnarPack.certificate_limit`); None for an ``.rpk`` pack, whose header
+    #: states no per-voxel limit (:func:`~dmipy_replay.replay.weights.reader.certified_floor_max`). A pack derived from
+    #: this one (its walkers, a window, a scaled view) keeps it: a derived read is never held to a looser limit
+    certificate_limit = None
+
     #: the vector-Bloch propagators by name: a factory returning the function (``bloch.replay_bloch``'s arguments)
     BLOCH_BACKENDS = {"numpy": lambda: _numpy_bloch(), "jax": lambda: _jax_bloch()}
 
@@ -541,6 +551,8 @@ class ReplayPack:
                                  f"{path!r} is not an hf:// URI")
             def check_header(meta, names):
                 from .codec import refuse_unknown
+                from .features import refuse_unsupported_features
+                refuse_unsupported_features(meta, path)
                 _refuse_predating(meta, path, tensors=names)
                 refuse_unknown(meta)
                 _admit_fidelity(meta, path, allow_uncertified=allow_uncertified)
@@ -617,6 +629,7 @@ class ReplayPack:
         meta.setdefault("provenance", {})["window"] = dict(index=i, of=n, parent_id=self.meta.get("id"))
         out = type(self)(self._window_arrays(i), meta, source=self.source)
         out.arrays.decoded = self.arrays.decoded                  # one budget, and a window decoded once, for all of them
+        out.certificate_limit = self.certificate_limit
         return out
 
     def _windows(self):
@@ -878,6 +891,7 @@ class ReplayPack:
             if k.split("/")[-1].endswith("_events_t"):
                 arrays[k] = np.asarray(arrays[k], np.float64) / a
         out = type(self)(arrays, meta, source=self.source)
+        out.certificate_limit = self.certificate_limit
         return out
 
     def at_length_scale(self, s):
@@ -967,7 +981,9 @@ class ReplayPack:
             diffusivity=dict(walked=before.get("diffusivity", {}).get("walked", D0), replayed=wp.get("diffusivity")),
             b_max=dict(walked=before.get("b_max", {}).get("walked", b_max), served=acq.get("b_max")),
             certificate="measured at the walked lengths; the view at G is the walk at s G, served up to G_max / s")
-        return type(self)(arrays, meta, source=self.source)
+        out = type(self)(arrays, meta, source=self.source)
+        out.certificate_limit = self.certificate_limit
+        return out
 
     def _check_envelope(self, waveform, field):
         """The one check every replay route applies to a waveform against the pack's stated envelope
@@ -1131,20 +1147,27 @@ class ReplayPack:
         return planned(S if complex_signal else np.abs(S), P["plan"])
 
     def replay_weighted(self, waveform, *, tissue, v_budget, weights_tol, scanner=None, orientation=None,
-                        complex_signal=False, strata=None, tol=PLAN_TOL, K=None, modes=None):
+                        complex_signal=False, strata=None, tol=PLAN_TOL, K=None, modes=None, floor_max=None,
+                        allow_uncertified=False):
         """The signal of ``waveform`` on this PERMEABLE REFERENCE pack read at ``tissue.kappa_target`` by likelihood
         weights: the plain replay of the stored paths with one weight per walker at the mean (control variate), every
         tier the pack carries unchanged. Returns a :class:`~dmipy_replay.replay.weights.read.WeightedReplay` whose plans
         state each observable's value, standard error, the truncation and quantisation bounds and the flags; a read the
         plan refuses raises by name. The weights are the replay pack's own column (:attr:`weights`); a replay pack without
-        one is refused by name (``weights_column_absent``). See :func:`~dmipy_replay.replay.weights.read.replay_weighted`."""
+        one is refused by name (``weights_column_absent``). Each plan's floor is held to the per-voxel limit the certificate
+        promises (a view of a certified columnar object: its ``certificate.json`` ``figures.sd_limit``,
+        :attr:`certificate_limit`), which ``floor_max`` may tighten and never loosen; a certified ``.rpk`` pack's (its
+        header states no per-voxel limit) and an uncertified pack's to ``floor_max`` alone (none by default).
+        A target outside a certified pack's declared permeability range requires ``allow_uncertified=True``.
+        See :func:`~dmipy_replay.replay.weights.read.replay_weighted`."""
         from .weights.read import replay_weighted
         return replay_weighted(self, waveform, tissue=tissue, v_budget=v_budget, weights_tol=weights_tol,
                                scanner=scanner, orientation=orientation, complex_signal=complex_signal, strata=strata,
-                               tol=tol, K=K, modes=modes)
+                               tol=tol, K=K, modes=modes, floor_max=floor_max, allow_uncertified=allow_uncertified)
 
     def replay_weighted_voxels(self, waveform, voxel, *, n_voxels, tissue, v_budget, weights_tol, scanner=None,
-                               orientation=None, complex_signal=False, strata=None, tol=PLAN_TOL, K=None, modes=None):
+                               orientation=None, complex_signal=False, strata=None, tol=PLAN_TOL, K=None, modes=None,
+                               floor_max=None, allow_uncertified=False):
         """The weighted read of :meth:`replay_weighted` per voxel of the walk: ``voxel`` ``(n_walkers,)`` the voxel each
         walker STARTED in (:func:`~dmipy_replay.phantom.partition.start_voxels`), ``n_voxels`` the partition's voxel
         count (required), each voxel the weighted read of its own
@@ -1155,7 +1178,8 @@ class ReplayPack:
         from .weights.read import replay_weighted_voxels
         return replay_weighted_voxels(self, waveform, voxel, n_voxels=n_voxels, tissue=tissue, v_budget=v_budget,
                                       weights_tol=weights_tol, scanner=scanner, orientation=orientation,
-                                      complex_signal=complex_signal, strata=strata, tol=tol, K=K, modes=modes)
+                                      complex_signal=complex_signal, strata=strata, tol=tol, K=K, modes=modes,
+                                      floor_max=floor_max, allow_uncertified=allow_uncertified)
 
     def walker_signals(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None,
                        b1_scale=None, off_resonance_T=None, tol=PLAN_TOL, K=None, modes=None,
@@ -2172,6 +2196,7 @@ class ReplayPack:
         arrays = walker_rows(self.arrays, start, stop)
         wp = dict(self.meta.get("walk_params") or {}, n_walkers=position_shape(arrays)[0])
         out = type(self)(arrays, dict(self.meta, walk_params=wp), source=self.source)
+        out.certificate_limit = self.certificate_limit
         if self._column_tensors:                                       # a walker prefix carries the column's prefix
             out._column_tensors = self._column_tensors
             out._column_prefix = position_shape(arrays)[0] if int(start) <= 0 else ("rows", int(start))

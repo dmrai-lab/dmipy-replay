@@ -70,6 +70,209 @@
    "key": "columnar_quant/study/plan",
    "reason": "#55: planning and refusal share one waveform_band_need; the reported band_error moved in its last bits (K, bytes, columns and every signal unchanged)",
    "version": "0.3.0"
+  },
+  {
+   "group": "g11_images",
+   "key": "columnar_float/pgse_long/jax/S",
+   "reason": "per-voxel reduction order fixed (pool-index order), independent of chunking",
+   "version": "0.3.1",
+   "rtol": 1e-12
+  },
+  {
+   "group": "g11_images",
+   "key": "columnar_float/pgse_long/numpy/S",
+   "reason": "per-voxel reduction order fixed (pool-index order), independent of chunking",
+   "version": "0.3.1",
+   "rtol": 1e-12
+  },
+  {
+   "group": "g11_images",
+   "key": "columnar_float/pgse_long/settings/S",
+   "reason": "per-voxel reduction order fixed (pool-index order), independent of chunking",
+   "version": "0.3.1",
+   "rtol": 1e-12
+  },
+  {
+   "group": "g11_images",
+   "key": "columnar_float/pgse_short/jax/S",
+   "reason": "per-voxel reduction order fixed (pool-index order), independent of chunking",
+   "version": "0.3.1",
+   "rtol": 1e-12
+  },
+  {
+   "group": "g11_images",
+   "key": "columnar_float/pgse_short/numpy/S",
+   "reason": "per-voxel reduction order fixed (pool-index order), independent of chunking",
+   "version": "0.3.1",
+   "rtol": 1e-12
+  },
+  {
+   "group": "g11_images",
+   "key": "columnar_float/pgse_short/settings/S",
+   "reason": "per-voxel reduction order fixed (pool-index order), independent of chunking",
+   "version": "0.3.1",
+   "rtol": 1e-12
+  },
+  {
+   "group": "g11_images",
+   "key": "columnar_float/study/S",
+   "reason": "per-voxel reduction order fixed (pool-index order), independent of chunking",
+   "version": "0.3.1",
+   "rtol": 1e-12
+  },
+  {
+   "group": "g11_images",
+   "key": "columnar_float/study/floor",
+   "reason": "per-voxel reduction order fixed (pool-index order), independent of chunking",
+   "version": "0.3.1",
+   "rtol": 1e-12
+  },
+  {
+   "entry": {
+    "dtype": "<f8",
+    "kind": "array",
+    "npz": "a22",
+    "sha256": "3d74273929efa78b89dac229716963cb1ac5e7dd95804f8908e8e6a2ce824d2d",
+    "shape": [
+     2,
+     2,
+     1,
+     2
+    ]
+   },
+   "group": "g11_images",
+   "key": "columnar_quant/pgse_long/jax/S",
+   "reason": "per-voxel reduction order fixed (pool-index order), independent of chunking",
+   "version": "0.3.1"
+  },
+  {
+   "entry": {
+    "dtype": "<f8",
+    "kind": "array",
+    "npz": "a20",
+    "sha256": "2bf2ac1731396c2663af65f6bf0c10915a617dbc8525acd32775c8642e298de5",
+    "shape": [
+     2,
+     2,
+     1,
+     2
+    ]
+   },
+   "group": "g11_images",
+   "key": "columnar_quant/pgse_long/numpy/S",
+   "reason": "per-voxel reduction order fixed (pool-index order), independent of chunking",
+   "version": "0.3.1"
+  },
+  {
+   "entry": {
+    "dtype": "<f8",
+    "kind": "array",
+    "npz": "a24",
+    "sha256": "922578ac67ebc8e910c294f3bac41771612d36e84a05c45fc66fccc72c4599f9",
+    "shape": [
+     2,
+     2,
+     2,
+     1,
+     2
+    ]
+   },
+   "group": "g11_images",
+   "key": "columnar_quant/pgse_long/settings/S",
+   "reason": "per-voxel reduction order fixed (pool-index order), independent of chunking",
+   "version": "0.3.1"
+  },
+  {
+   "entry": {
+    "dtype": "<f8",
+    "kind": "array",
+    "npz": "a16",
+    "sha256": "1b0500bfdf4c75479fd7c5a0ebbe591d37844c4f538e1951b68c219215edb2c6",
+    "shape": [
+     2,
+     2,
+     1,
+     3
+    ]
+   },
+   "group": "g11_images",
+   "key": "columnar_quant/pgse_short/jax/S",
+   "reason": "per-voxel reduction order fixed (pool-index order), independent of chunking",
+   "version": "0.3.1"
+  },
+  {
+   "entry": {
+    "dtype": "<f8",
+    "kind": "array",
+    "npz": "a14",
+    "sha256": "d4d1c7d0f0e252286d3a739b7d91f21594c7d275663d31f3a36e8fad9792f1ac",
+    "shape": [
+     2,
+     2,
+     1,
+     3
+    ]
+   },
+   "group": "g11_images",
+   "key": "columnar_quant/pgse_short/numpy/S",
+   "reason": "per-voxel reduction order fixed (pool-index order), independent of chunking",
+   "version": "0.3.1"
+  },
+  {
+   "entry": {
+    "dtype": "<f8",
+    "kind": "array",
+    "npz": "a18",
+    "sha256": "bc8d869c6523cc29504bc42fdac8b67e8b4f6dcee3663c0fe16d9723ce7d7634",
+    "shape": [
+     2,
+     2,
+     2,
+     1,
+     3
+    ]
+   },
+   "group": "g11_images",
+   "key": "columnar_quant/pgse_short/settings/S",
+   "reason": "per-voxel reduction order fixed (pool-index order), independent of chunking",
+   "version": "0.3.1"
+  },
+  {
+   "entry": {
+    "dtype": "<f8",
+    "kind": "array",
+    "npz": "a26",
+    "sha256": "0cf6798220cebe59b09c8e4e8f363d2806e424fd6efca4d7576b533ad8681258",
+    "shape": [
+     2,
+     2,
+     2,
+     1,
+     5
+    ]
+   },
+   "group": "g11_images",
+   "key": "columnar_quant/study/S",
+   "reason": "per-voxel reduction order fixed (pool-index order), independent of chunking",
+   "version": "0.3.1"
+  },
+  {
+   "entry": {
+    "dtype": "<f8",
+    "kind": "array",
+    "npz": "a27",
+    "sha256": "60038d60c11e841831d48da486b58ef9a25ba7db2e9e2c12117193887c0d371f",
+    "shape": [
+     2,
+     2,
+     2,
+     1
+    ]
+   },
+   "group": "g11_images",
+   "key": "columnar_quant/study/floor",
+   "reason": "per-voxel reduction order fixed (pool-index order), independent of chunking",
+   "version": "0.3.1"
   }
  ]
 }

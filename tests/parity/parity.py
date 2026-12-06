@@ -191,9 +191,12 @@ def record(out_dir, spelling, groups=None):
 
 
 # --------------------------------------------------------------------------------------------- record vs record
-#: The intended changes since the reference (``changes.json`` beside this file): each pins one entry's EXACT new
-#: value, with the version and the reason. A pinned entry passes only at exactly that value; any other drift, even
-#: one ulp, is a difference. No tolerance, and the record is never refreshed.
+#: The intended changes since the reference (``changes.json`` beside this file), each with the version and the reason.
+#: An entry pins EITHER its exact new value (``entry``: dtype, shape and sha256; quantized and integer values, plans,
+#: headers), passing only at exactly that value, OR, for a FLOAT array whose last bits depend on the machine, a relative
+#: tolerance (``rtol``) against the BASE RECORDED ON THE SAME MACHINE: the head's array keeps the base's dtype and shape
+#: and lies within ``rtol`` of it, elementwise (atol 0). Exact float bits are compared only on one machine (the lead,
+#: 5 Dec 2026); every entry no change names must still be identical. The record is never refreshed.
 CHANGES = json.loads((HERE / "changes.json").read_text())["changes"] if (HERE / "changes.json").exists() else []
 def _load(d, group):
     import numpy as np
@@ -224,7 +227,16 @@ def compare(ref_dir, new_dir, group):
             diffs.append(f"{k}: not in the reference")
         elif {**ea[k], "npz": None} != {**eb[k], "npz": None}:
             c = pinned.get(k)
-            if c is not None and {**eb[k], "npz": None} == {**c["entry"], "npz": None}:
+            if c is not None and "rtol" in c:
+                same_form = {**ea[k], "npz": None, "sha256": None} == {**eb[k], "npz": None, "sha256": None}
+                if (same_form and ea[k]["kind"] == "array" and np.issubdtype(np.dtype(ea[k]["dtype"]), np.floating)
+                        and np.allclose(b["arrays"][k], a["arrays"][k], rtol=c["rtol"], atol=0, equal_nan=True)):
+                    intended.append(f"{k}: changed within rtol {c['rtol']:g} of the base on this machine "
+                                    f"(intended, {c['version']}: {c['reason']})")
+                else:
+                    diffs.append(f"{k}: {json.dumps(ea[k])[:300]} != {json.dumps(eb[k])[:300]}"
+                                 f" (an intended change allows a float array within rtol {c['rtol']:g} only)")
+            elif c is not None and {**eb[k], "npz": None} == {**c["entry"], "npz": None}:
                 intended.append(f"{k}: changed (intended, {c['version']}: {c['reason']})")
             else:
                 diffs.append(f"{k}: {json.dumps(ea[k])[:300]} != {json.dumps(eb[k])[:300]}"

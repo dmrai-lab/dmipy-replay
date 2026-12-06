@@ -3,7 +3,59 @@
 All notable changes are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 the project follows [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.1] - 2026-12-05
+
+**In plain words.** A patch release. Reading a large pack's whole grid no longer needs more memory than a laptop has, and
+its result no longer depends on how the reader splits the work.
+
+- **Columnar images size their reads by memory.** `image()` and `image_study()` use an estimated working-memory
+  budget of 2 GB (2,000,000,000 bytes). Raise `memory_budget_bytes` to fetch larger groups, or set `chunk_rows` to
+  choose the row count directly. A single voxel/pool run can exceed the estimate.
+- **An image no longer depends on how its rows were fetched.** Each voxel's pools are summed separately and added in
+  pool order, whatever the chunk size, so `image()` and `image_study()` return the same bits for any `chunk_rows` or
+  memory budget. Compared with 0.3.0, some image values change in their last bit (at most 2.2e-16 relative on the test
+  fixtures); per-walker reads and certificates are unchanged.
+- **An object or phantom whose header lists a feature this reader does not implement is refused by name**
+  (`feature_not_supported`, naming the features and the reader's version), on every open route and before any data is
+  read; this release implements none (the first is `sealed_pore_reuse/1`). The header's `requires` absent or `[]` reads
+  as before; a `requires` that is not a list of strings is refused by name (`requires_invalid`).
+- **A columnar layout of an unknown format is refused by name** (`columnar_format_unsupported`, naming the value and
+  the formats this reader implements, `shard_set/1`) on every open route and before any column is read, so it can no
+  longer skip the `shard_set/1` checks; a layout without `format` (the voxel-major layout) reads as before. A time-segment
+  layout of another format is now refused by name too (`time_segments_format_unsupported`).
+- **A malformed walker span in a weights design is refused by name** (`weights_header_field_invalid`), never with a
+  `NameError`, wherever it is checked.
+- **The README's first example shows how to read a pack you built yourself**, which states no certificate:
+  `read_rpk(path, allow_uncertified=True)`. A published, certified pack needs no opt-in.
+- **A b-value the scanner can play is no longer refused by the b-target builder; the solve is bracketed and
+  converges.** A b above what the timing can reach within the slew limit is refused by name, with the largest b that
+  builds.
+- **A weighted read of a certified columnar object is refused by name where its floor exceeds the limit its certificate
+  promises** (`weights_floor_exceeds_maximum`; `certificate.json` `figures.sd_limit`, read when the layout is opened). A
+  certified columnar object whose certificate states no `sd_limit` has its weighted reads refused by name
+  (`weights_certificate_limit_absent`). `floor_max=` may tighten the limit, never loosen it. A certified `.rpk` header
+  states no per-voxel limit, so 0.3.1 refuses none of its reads for the floor: `floor_max=` is its only limit, as it is
+  an uncertified pack's. A read whose k-hat equals its threshold is now refused, as the card's "k-hat < 0.7" states.
+- **A weighted read inside a certified columnar object's declared range is served by its certificate's own rule.**
+  It is served if and only if all three hold:
+  - (a) its predicted variance factor `v_raw`, by the certificate's own estimator at the read's walker count, is at most
+    the certificate's line `n_v × sd_limit²`;
+  - (b) its k-hat is below its threshold;
+  - (c) its floor is at most `sd_limit`.
+
+  Above the line the read is refused by name, `weights_variance_exceeds_budget` (same name and meaning: the variance
+  is over its budget, and for these objects the budget is the certificate's line). Each plan states `v_raw` and
+  `v_line`, k-hat and its threshold, and its floor and `floor_max`, each with its source.
+
+  The previous gate, `2 × v_raw <= v_budget <= BUDGET_MAX` (10), had a hidden factor of 2 and refused the certificate's
+  own worst cells (`v_raw` 8–9 against a line of about 9.1–9.4). For these objects `v_budget` no longer serves or
+  refuses a read. It is still refused above `BUDGET_MAX`, as before, and stated on each plan.
+
+  A read composed on a columnar layout (`open_weights` and `voxel_plans`) passes the layout's `certificate_limit`; a
+  read that does not pass it keeps the stricter old gate. `.rpk` reads (certified or not) and uncertified reads keep
+  `2 × v_raw <= v_budget <= BUDGET_MAX`: they state no `sd_limit`, so they have no certificate line.
+- **Served weighted plans with k-hat in [0.5, 0.7) carry a `heavy_tail` label** per observable, qualifying the floor as an estimate because the weight variance is infinite.
+- **Weighted reads outside the declared permeability range are refused by name** (`weights_target_outside_declared_range`) for certified packs. Passing `allow_uncertified=True` on the read serves eligible extensions with `certified=False`.
 
 ## [0.3.0] - 2026-12-05
 

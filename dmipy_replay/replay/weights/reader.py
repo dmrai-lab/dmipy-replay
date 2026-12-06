@@ -27,7 +27,16 @@ This module imports numpy, :mod:`~dmipy_replay.replay.weights.basis` and the col
 read's own column (:func:`predicted_second_moment`, :func:`predicted_v`, :func:`predicted_v_blocks`), never from the sample ``E[W^2]``, which
 under-reads where the tail is not sampled (memo A.3). The sample's tail is diagnosed beside it: the read's effective sample
 size and the generalized-Pareto shape ``k-hat`` of its largest weights (:func:`pareto_khat`), flagged above
-:data:`KHAT_FLAG` and refused above :func:`khat_threshold` of the read's size.
+:data:`KHAT_FLAG` and refused at or above :func:`khat_threshold` of the read's size (the card: served only where k-hat < 0.7);
+a read whose own floor (its standard error) exceeds the ``floor_max`` it is held to is refused by name. A read of a
+certified columnar object is served iff (a) its ``v_raw``, the certificate's own predictor at the read's walker count,
+is at most the certificate's line ``n_v x sd_limit^2`` (:func:`certificate_v_line`; above it
+``weights_variance_exceeds_budget``), (b) ``k-hat`` is below its threshold and (c) its floor is at most ``floor_max``;
+every other read's ``V`` is held to ``V_SAFETY x v_raw <= v_budget <= BUDGET_MAX``, as before. The limit is the
+certificate's PROMISE (:func:`certified_floor_max`): a certified columnar object's reads are held to the per-voxel limit
+its ``certificate.json`` states (``figures.sd_limit``, read when the layout is opened), which a caller may tighten and
+never loosen. A certified ``.rpk`` header states no per-voxel limit (its floors are measurements, not a promise), so its
+reads are held to the caller's ``floor_max`` alone; an uncertified pack's reads likewise. Every read states its floor.
 """
 from __future__ import annotations
 
@@ -43,7 +52,9 @@ from .column import CodecRefusal, cell_kappa, check_header, head, row_objects
 
 #: the refusals by name: the read is not served
 REFUSALS = {
-    "weights_variance_exceeds_budget": "the predicted variance factor V of the read exceeds the read's budget",
+    "weights_variance_exceeds_budget": "the predicted variance factor V of the read exceeds the read's budget (a "
+                                       "certified columnar object's: v_raw above its certificate's line n_v x "
+                                       "sd_limit^2; any other read's: V_SAFETY x v_raw above v_budget)",
     "weights_reference_path_impossible": "a walker granted crossings at a reference permeability of 0",
     "weights_reference_zero_for_ratio": "the variance predictor divides by the reference permeability, which is 0",
     "weights_all_weights_zero": "every walker's weight is 0: no stored path has the target's law",
@@ -51,6 +62,8 @@ REFUSALS = {
     "weights_mt_time_varying_not_read": "magnetization transfer with a time-varying permeability is outside this tier",
     "weights_similarity_view_not_read": "a weighted read requires the walked time and length scales",
     "weights_band_straddled": "the target schedule changes inside a stored band",
+    "weights_target_outside_declared_range": "the target is outside the column's declared permeability range; "
+                                             "pass allow_uncertified=True to request an uncertified read",
     "weights_budget_beyond_validated_range": "the read asks for a variance budget above BUDGET_MAX: beyond it the "
                                              "predictor is not validated and the sample's own standard error is not "
                                              "trustworthy either",
@@ -63,6 +76,15 @@ REFUSALS = {
                               "not finite in effect and the read's standard error is not trustworthy",
     "weights_tail_sample_too_small": "the read holds fewer than KHAT_MIN_SAMPLE weights: it has no tail diagnostic, "
                                      "and its standard error is not trusted without one",
+    "weights_floor_exceeds_maximum": "the read's own floor (its statistical standard error) exceeds the floor_max it is "
+                                     "held to (a certified columnar object's certificate.json figures.sd_limit, or the "
+                                     "caller's): the read is not served at that floor, even inside its variance budget",
+    "weights_floor_max_above_certificate": "the caller's floor_max is above the per-voxel limit the certified object's "
+                                           "certificate states (certificate.json figures.sd_limit): a caller may "
+                                           "tighten the certificate's limit, never loosen it",
+    "weights_certificate_limit_absent": "the columnar object is certified but its certificate.json states no per-voxel "
+                                        "limit (figures.sd_limit, for this object's manifest): the limit a weighted "
+                                        "read is held to is the certificate's promise, and it is not guessed",
 }
 #: the flags a served read carries beside its stated error
 FLAGS = {
@@ -83,8 +105,20 @@ FLAGS = {
 #: factor the data need among reads whose measured cost is <= 10 is 1.63 (3-D, one rung 0.5 on spread3.5) and 1.17 (slab);
 #: 2.0 leaves a margin
 V_SAFETY = 2.0
-#: the largest variance budget a certified read may ask for: the predictor is validated against measured costs up to 10
+#: the largest variance budget a read may ask for: the predictor is validated against measured costs up to 10. It and
+#: ``v_budget`` are the variance gate of a ``.rpk`` (certified or not) and of an uncertified pack's read; a certified
+#: columnar object's read is gated by its certificate's own line instead (:func:`certificate_v_line`), and its
+#: ``v_budget`` is still checked against ``BUDGET_MAX`` (refused above it, as before) and stated, but serves nothing
 BUDGET_MAX = 10.0
+#: where a certified columnar object's certificate states the per-voxel limit a weighted read of it is held to
+#: (:func:`certified_floor_max`): ``certificate.json`` ``figures.sd_limit``, the PROMISE (not a measured floor such as
+#: ``fidelity.per_voxel.floor_median``), read when the layout is opened (:class:`CertificateLimit`). The reader card: a
+#: weighted read is served only where its own floor is within the limit and k-hat < 0.7; the limit is the certificate's
+CERTIFICATE_LIMIT_KEY = "figures.sd_limit"
+#: the source a plan states where a certified ``.rpk`` pack's read is held to no limit: its header states no per-voxel
+#: limit (only measured floors), so 0.3.1 refuses none of its reads for the floor; the gap is ticketed for the spec
+RPK_NO_LIMIT = ("none: a certified .rpk header states no per-voxel limit (its floors are measurements, not a promise); "
+                "held to the caller's floor_max alone")
 #: ``|mean(W) - 1| / se`` beyond which a read carries ``weights_mean_inconsistent``
 MEAN_W_Z = 4.0
 #: the tail shape ``k-hat`` (:func:`pareto_khat`, the regularised value) above which a served read carries
@@ -92,7 +126,8 @@ MEAN_W_Z = 4.0
 #: :func:`pareto_khat_fit`)
 KHAT_FLAG = 0.5
 #: the cap of the sample-size-dependent threshold :func:`khat_threshold` ``min(1 - 1 / log10 S, 0.7)`` (PSIS, Algorithm 1
-#: and eq. 13), above which the read's statistical term is refused (``weights_tail_too_heavy``)
+#: and eq. 13), at or above which the read's statistical term is refused (``weights_tail_too_heavy``): the card serves
+#: a read only where k-hat < 0.7
 KHAT_REFUSE = 0.7
 #: the fewest weights with a tail diagnostic: :func:`khat_threshold` is defined for ``S >= 10`` (PSIS, eq. 13); a
 #: smaller read is refused ``weights_tail_sample_too_small``
@@ -129,7 +164,7 @@ class TailDiagnostic:
     (``weights_tail_too_heavy`` or ``weights_tail_sample_too_small``), ``S`` its weights, and (None below
     :data:`KHAT_MIN_SAMPLE`, where a read has no tail diagnostic) ``M`` the tail size (:func:`pareto_tail_size`),
     ``khat_raw`` and ``khat`` the Zhang-Stephens and the regularised shape (:func:`pareto_khat_fit`) and ``threshold``
-    (:func:`khat_threshold`) the largest ``k-hat`` served at ``S``."""
+    (:func:`khat_threshold`) the ``k-hat`` from which a read of ``S`` weights is refused (served strictly below)."""
     observable: str
     refusal: str
     S: int
@@ -1063,7 +1098,8 @@ def pareto_tail_size(n):
 
 
 def khat_threshold(n):
-    """The largest ``k-hat`` at which a read of ``S = n`` weights is served: ``min(1 - 1 / log10 S, KHAT_REFUSE)``
+    """The ``k-hat`` from which a read of ``S = n`` weights is refused (served strictly below it, as the card states
+    ``k-hat < 0.7``): ``min(1 - 1 / log10 S, KHAT_REFUSE)``
     (PSIS, Algorithm 1 and Sec. 3.2.4 eq. 13): 0.5 at ``S = 100``, 0.616 at 400, 0.667 at 1000,
     0.7 from ``S = 10^(10/3) ~ 2154``. Defined for ``S >= KHAT_MIN_SAMPLE``."""
     n = int(n)
@@ -1179,6 +1215,17 @@ class WeightsReadPlan:
     v_budget: float
     counts: dict = field(default_factory=dict)
     uncertified: str | None = None
+    #: the limit the read's floor was held to (``weights_floor_exceeds_maximum`` above it), and where it came from: a
+    #: certified columnar object's ``certificate.json`` ``figures.sd_limit`` or the caller's; ``floor_max`` None where the
+    #: read is held to no limit (an uncertified pack, or a certified ``.rpk``, read without ``floor_max``), its source
+    #: then saying why (:data:`RPK_NO_LIMIT`) or None (uncertified)
+    floor_max: float | None = None
+    floor_max_source: str | None = None
+    #: a certified columnar object's read: the certificate's line ``n_v x sd_limit^2`` its ``v_raw`` was held to (rule
+    #: (a), ``weights_variance_exceeds_budget`` above it; :func:`certificate_v_line`), and where it came from. None: the
+    #: read's ``V`` was held to ``V_SAFETY x v_raw <= v_budget`` (a ``.rpk`` or an uncertified pack)
+    v_line: float | None = None
+    v_line_source: str | None = None
 
     @property
     def bias(self):
@@ -1200,6 +1247,19 @@ class WeightsReadPlan:
         return not self.refusals
 
     @property
+    def certified(self):
+        return self.uncertified is None
+
+    @property
+    def heavy_tail(self):
+        """The floor qualification for a served observable with a heavy weight tail, if present."""
+        khat = self.counts.get("khat")
+        if self.served and khat is not None and KHAT_FLAG <= khat < KHAT_REFUSE:
+            return ("the weights' tail index is >= 1/2, so the variance is not finite and the stated floor is an "
+                    "estimate, not a finite-variance SD")
+        return None
+
+    @property
     def tail(self):
         """The :class:`TailDiagnostic` of a read whose statistical term is refused for its tail, else None."""
         r = self.statistical.refused
@@ -1211,24 +1271,103 @@ class WeightsReadPlan:
 
     def check(self):
         """Raise by name if the read cannot be served: the refusal carries the read's :attr:`tail` (``tails``) and
-        states it in its message."""
+        states it in its message; a read refused for its floor states its floor and the limit with its source."""
         if self.refusals:
             parts = [f"{r} ({REFUSALS[r]})" for r in self.refusals]
+            if self.statistical.refused == "weights_floor_exceeds_maximum":
+                parts.append(f"floor {self.floor:.4g} above floor_max = {self.floor_max:.4g} ({self.floor_max_source})")
+            if self.statistical.refused == "weights_variance_exceeds_budget" and self.v_line is not None:
+                parts.append(f"v_raw {self.v_raw:.4g} above the line {self.v_line:.4g} ({self.v_line_source})")
             tails = () if self.tail is None else (self.tail,)
             raise WeightsRefusal(self.refusals[0], f"{self.observable} -- " + "; ".join(parts + [str(t) for t in tails]),
                                  tails=tails)
 
     def as_dict(self):
         d = asdict(self)
-        if self.uncertified is None:
-            del d["uncertified"]
+        for k in ("uncertified", "floor_max", "floor_max_source", "v_line", "v_line_source"):
+            if d[k] is None:
+                del d[k]
         d.update(bias=self.bias, limit=self.limit, refusals=list(self.refusals), served=self.served,
-                 flags=list(self.flags))
+                 flags=list(self.flags), certified=self.certified)
+        if (heavy_tail := self.heavy_tail) is not None:
+            d["heavy_tail"] = heavy_tail
         return d
 
 
+def _positive_floor(value, what):
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{what}={value!r}: a floor is a positive, finite number") from None
+    if not math.isfinite(v) or v <= 0.0:
+        raise ValueError(f"{what}={value!r}: a floor is a positive, finite number")
+    return v
+
+
+@dataclass(frozen=True)
+class CertificateLimit:
+    """The per-voxel limit a certified COLUMNAR object's certificate states, read when the layout is opened
+    (:attr:`~dmipy_replay.replay.columnar.ColumnarPack.certificate_limit`, as its ``floor`` is): ``value`` its
+    ``certificate.json`` :data:`CERTIFICATE_LIMIT_KEY` (positive, finite), or None where the certificate states none for
+    this object, ``where`` the file and field it was read from, or why there is none. A weighted read of a certified
+    columnar object whose ``value`` is None is refused by name (``weights_certificate_limit_absent``)."""
+    value: float | None
+    where: str
+
+
+def certified_floor_max(meta, floor_max=None, certificate_limit=None):
+    """``(floor_max, source)``: the limit a weighted read of the pack with header ``meta`` holds its floor to. The limit
+    is the CERTIFICATE's PROMISE, never a measured floor.
+
+    * A certified COLUMNAR object (``certificate_limit`` the :class:`CertificateLimit` its layout read at open; no
+      ``"uncertified"`` label in ``meta``) is held to its ``certificate.json`` :data:`CERTIFICATE_LIMIT_KEY`; one whose
+      certificate states none is refused by name (``weights_certificate_limit_absent``), never guessed. The caller's
+      ``floor_max`` may TIGHTEN it (a smaller or equal value is the limit, its source the caller's) and never loosen
+      it: a larger one is refused by name (``weights_floor_max_above_certificate``) rather than clamped, so a read is
+      never held to a limit other than the one its caller asked for.
+    * A certified ``.rpk`` pack (``certificate_limit`` None): its header states no per-voxel limit, so its reads are
+      held to the caller's ``floor_max`` where one is stated, else to none, the source :data:`RPK_NO_LIMIT` saying so
+      (0.3.1 refuses no published pack's read for the floor; the spec is ticketed).
+    * An uncertified pack (read through ``allow_uncertified``) is held to the caller's ``floor_max`` where one is
+      stated, else to none (``(None, None)``): its reads state their floor beside the ``"uncertified pack"`` label."""
+    if floor_max is not None:
+        floor_max = _positive_floor(floor_max, "floor_max")
+    caller = "floor_max= (the caller's)"
+    if (meta or {}).get("uncertified") is not None:
+        return (None, None) if floor_max is None else (floor_max, caller)
+    if certificate_limit is None:                                       # a certified .rpk: no stated per-voxel limit
+        return (None, RPK_NO_LIMIT) if floor_max is None else (floor_max, caller + "; a certified .rpk header states "
+                                                                                     "no per-voxel limit")
+    cert = certificate_limit.value
+    if type(cert) not in (int, float) or not math.isfinite(cert) or cert <= 0:
+        raise WeightsRefusal("weights_certificate_limit_absent", f"{certificate_limit.where} (value {cert!r})")
+    cert = float(cert)
+    if floor_max is None:
+        return cert, f"the certificate's {CERTIFICATE_LIMIT_KEY} ({certificate_limit.where})"
+    if floor_max > cert:
+        raise WeightsRefusal("weights_floor_max_above_certificate",
+                             f"floor_max = {floor_max:.4g} above the certificate's {CERTIFICATE_LIMIT_KEY} = {cert:.4g}")
+    return floor_max, caller + f", within the certificate's {CERTIFICATE_LIMIT_KEY} = {cert:.4g}"
+
+
+def certificate_v_line(certificate_limit, n):
+    """``(line, source)``: the certificate's own line on a read's variance factor, rule (a) of a certified columnar
+    object's read: ``v_raw <= n_v x sd_limit^2``, ``n_v`` the read's walker count (a voxel's: its own walkers) and
+    ``sd_limit`` its ``certificate.json`` :data:`CERTIFICATE_LIMIT_KEY` (``certificate_limit`` the
+    :class:`CertificateLimit` its layout read at open). It is the certificate's hold (b), ``n_v >= V_v / sd^2``, with
+    ``V_v`` the mean of the voxel's walkers' predicted second moments: the reader's ``v_raw``, the same estimator, with
+    no factor. A limit the certificate does not state is refused by name (``weights_certificate_limit_absent``)."""
+    sd = certificate_limit.value
+    if type(sd) not in (int, float) or not math.isfinite(sd) or sd <= 0:
+        raise WeightsRefusal("weights_certificate_limit_absent", f"{certificate_limit.where} (value {sd!r})")
+    line = int(n) * float(sd) ** 2
+    return line, (f"n_v x sd_limit^2 = {int(n)} x {float(sd):.4g}^2, the certificate's line on v_raw "
+                  f"({certificate_limit.where}); v_raw includes the column's rounding factor v_q, so a rounded column "
+                  f"is never looser than its certificate")
+
+
 def read_plan(observable, cls, F, log_w, bound, v_raw, *, v_budget, tol, n_modes, quant_exponent, strata=None,
-              uncertified=None):
+              uncertified=None, floor_max=None, floor_max_source=None, certificate_limit=None):
     """The :class:`WeightsReadPlan` of one observable.
 
     ``F`` (N,) per-walker values on the stored paths; ``log_w``, ``bound`` (N,) from :func:`log_weight` or
@@ -1248,13 +1387,32 @@ def read_plan(observable, cls, F, log_w, bound, v_raw, *, v_budget, tol, n_modes
     The tail of the read's own weights is diagnosed beside ``V`` (:func:`pareto_khat_fit` of ``W``): ``counts['ess']``
     (``(sum W)^2 / sum W^2``), ``counts['khat']`` (the regularised ``k-hat``), ``counts['khat_raw']`` (the
     Zhang-Stephens estimate before the prior), ``counts['khat_tail']`` (``M``) and ``counts['khat_threshold']``
-    (:func:`khat_threshold` of ``n``). Above :data:`KHAT_FLAG` the read carries ``weights_tail_heavy``; above its
-    threshold its statistical term is refused by name, ``weights_tail_too_heavy``, the term's source naming ``k-hat``
+    (:func:`khat_threshold` of ``n``). Above :data:`KHAT_FLAG` the read carries ``weights_tail_heavy``; at or above its
+    threshold (served strictly below it) its statistical term is refused by name, ``weights_tail_too_heavy``, the term's source naming ``k-hat``
     and the threshold. A tail with zero spread is not fitted (``khat`` and ``khat_raw`` None, ``M`` and the threshold
     stated): the read carries ``weights_tail_not_fitted`` and is neither flagged heavy nor refused for its tail. A read
     of fewer than :data:`KHAT_MIN_SAMPLE` weights has no tail diagnostic (the four counts None) and its statistical
-    term is refused ``weights_tail_sample_too_small``. One refused name per term: over its budget the ``V`` refusal is
-    named, then the small sample, then the tail. A refused read's :attr:`WeightsReadPlan.tail` states the tail."""
+    term is refused ``weights_tail_sample_too_small``. A read whose floor (``se``, the read's own standard error, the
+    plan's ``floor``) exceeds ``floor_max`` has its statistical term refused by name, ``weights_floor_exceeds_maximum``,
+    even inside its budget and below its tail threshold; ``floor_max`` None (the default: an uncertified pack's read,
+    unless its caller states one) holds the floor to no limit, and the plan states the floor all the same.
+    ``floor_max`` is the limit the caller resolved (:func:`certified_floor_max`), ``floor_max_source`` where it came
+    from (where a limit is given without one, the caller's; a source with no limit says why there is none, e.g.
+    :data:`RPK_NO_LIMIT`); both are stated on the plan (:attr:`WeightsReadPlan.floor_max`). One refused name per term: over its budget the ``V`` refusal is
+    named, then the small sample, then the tail, then the floor. A refused read's :attr:`WeightsReadPlan.tail` states the tail.
+
+    ``certificate_limit``: a certified COLUMNAR object's :class:`CertificateLimit` (its layout's, read at open; the
+    caller passes it only for such an object). The read's ``V`` is then held to the CERTIFICATE's own line, not to
+    ``v_budget``: served iff (a) ``v_raw <= n x sd_limit^2`` (:func:`certificate_v_line`, ``n`` the read's walkers;
+    ``weights_variance_exceeds_budget`` above it, the plan stating :attr:`WeightsReadPlan.v_line`), (b) ``k-hat`` below
+    its threshold, (c) the floor at most ``floor_max``. ``v_raw`` is the plan's (x the rounding factor of a rounded
+    column, 1 for a float column, so never looser than the certificate's ``V``). ``v_budget`` is still refused above
+    :data:`BUDGET_MAX` and stated, ``v_predicted`` still ``V_SAFETY x v_raw``; neither serves the read. None (the
+    default): ``v_predicted <= v_budget``, as before."""
+    if floor_max is not None:
+        floor_max = _positive_floor(floor_max, "floor_max")
+        if floor_max_source is None:
+            floor_max_source = "floor_max= (the caller's)"
     F = np.asarray(F, np.float64)
     n = F.shape[0]
     log_w = np.asarray(log_w, np.float64)
@@ -1270,17 +1428,26 @@ def read_plan(observable, cls, F, log_w, bound, v_raw, *, v_budget, tol, n_modes
         v_q = float(np.exp(4.0 * np.max(qe)))
     v_raw = float(v_raw) * v_q
     v_pred = V_SAFETY * v_raw
+    if certificate_limit is None:                       # a .rpk or an uncertified pack: V_SAFETY x v_raw <= v_budget
+        v_line = v_line_src = None
+        over = v_pred > v_budget
+        v_said = f"V predicted {v_pred:.4g}, budget {v_budget:.4g}"
+    else:                                               # a certified columnar object: (a), the certificate's own line
+        v_line, v_line_src = certificate_v_line(certificate_limit, n)
+        over = v_raw > v_line
+        v_said = f"v_raw {v_raw:.4g}, the certificate's line {v_line:.4g} ({v_line_src}); budget {v_budget:.4g} not used"
     if v_budget > BUDGET_MAX or not np.any(W > 0):
         # a budget beyond the validated range, or no stored path with the target's law: nothing is served
         name = ("weights_budget_beyond_validated_range" if v_budget > BUDGET_MAX else
-                "weights_variance_exceeds_budget" if v_pred > v_budget else "weights_all_weights_zero")
-        src = f"{int(np.sum(W == 0))} of {int(n)} weights are 0, V predicted {v_pred:.4g}, budget {v_budget:.4g}"
+                "weights_variance_exceeds_budget" if over else "weights_all_weights_zero")
+        src = f"{int(np.sum(W == 0))} of {int(n)} weights are 0, {v_said}"
         return WeightsReadPlan(
             observable=observable, cls=cls, value=float("nan"), n_paths=n,
             statistical=Term("statistical", None, "statistical", src, name),
             terms=(Term("truncation", None, "bound", src, name),), floor=float("nan"),
             floor_source="no estimate", tol=float(tol), flags=(),
             v_raw=float(v_raw), v_predicted=float(v_pred), v_budget=float(v_budget), uncertified=uncertified,
+            floor_max=floor_max, floor_max_source=floor_max_source, v_line=v_line, v_line_source=v_line_src,
             counts=dict(v_raw=float(v_raw), v_pred=float(v_pred), v_budget=float(v_budget), mean_w=0.0, ess=0.0,
                         ess_fraction=0.0, khat=None, khat_raw=None, khat_tail=None, khat_threshold=None,
                         zero_weight_paths=int(n)))
@@ -1294,19 +1461,28 @@ def read_plan(observable, cls, F, log_w, bound, v_raw, *, v_budget, tol, n_modes
         khat_thr = khat_threshold(n)
     else:
         khat_raw = khat = khat_tail = khat_thr = None
-    src = (f"the read's weighted paths: standard error of W (F - beta), V predicted {v_pred:.4g} "
-           f"(light-tailed, x {V_SAFETY:g}), budget {v_budget:.4g}, sample E[W^2] {float(np.mean(W * W)):.4g}")
-    if v_pred > v_budget:
+    if v_line is None:
+        src = (f"the read's weighted paths: standard error of W (F - beta), V predicted {v_pred:.4g} "
+               f"(light-tailed, x {V_SAFETY:g}), budget {v_budget:.4g}, sample E[W^2] {float(np.mean(W * W)):.4g}")
+    else:
+        src = (f"the read's weighted paths: standard error of W (F - beta), {v_said}, "
+               f"sample E[W^2] {float(np.mean(W * W)):.4g}")
+    if over:
         stat = Term("statistical", None, "statistical", src, "weights_variance_exceeds_budget")
     elif n < KHAT_MIN_SAMPLE:
         stat = Term("statistical", None, "statistical",
                     src + f"; {n} weights, fewer than KHAT_MIN_SAMPLE = {KHAT_MIN_SAMPLE}: no tail diagnostic",
                     "weights_tail_sample_too_small")
-    elif khat is not None and khat > khat_thr:
+    elif khat is not None and khat >= khat_thr:                         # the card: served only where k-hat < 0.7
         stat = Term("statistical", None, "statistical",
-                    src + f"; tail k-hat {khat:.4g} (raw {khat_raw:.4g}) of the {khat_tail} largest weights above the "
-                          f"threshold min(1 - 1/log10 S, {KHAT_REFUSE:g}) = {khat_thr:.4g} at S = {n} (ESS {ess:.4g})",
+                    src + f"; tail k-hat {khat:.4g} (raw {khat_raw:.4g}) of the {khat_tail} largest weights at or above "
+                          f"the threshold min(1 - 1/log10 S, {KHAT_REFUSE:g}) = {khat_thr:.4g} at S = {n} (ESS {ess:.4g})",
                     "weights_tail_too_heavy")
+    elif floor_max is not None and se > floor_max:
+        stat = Term("statistical", None, "statistical",
+                    src + f"; floor {se:.4g} (the read's own standard error) above floor_max = {floor_max:.4g} "
+                          f"({floor_max_source})",
+                    "weights_floor_exceeds_maximum")
     else:
         stat = Term("statistical", se, "statistical", src)
     terms = (Term("truncation", trunc, "bound",
@@ -1333,6 +1509,8 @@ def read_plan(observable, cls, F, log_w, bound, v_raw, *, v_budget, tol, n_modes
                            floor=se, floor_source="the read's own statistical error", tol=float(tol),
                            flags=tuple(flags), v_raw=float(v_raw), v_predicted=float(v_pred),
                            v_budget=float(v_budget), uncertified=uncertified,
+                           floor_max=floor_max, floor_max_source=floor_max_source, v_line=v_line,
+                           v_line_source=v_line_src,
                            counts=dict(v_raw=float(v_raw), v_pred=float(v_pred), v_budget=float(v_budget), mean_w=float(np.mean(W)),
                                        se_mean_w=se_w, mean_w_z=z, w2_sample=float(np.mean(W * W)), ess=ess,
                                        ess_fraction=ess / n, khat=khat, khat_raw=khat_raw, khat_tail=khat_tail,
@@ -1788,12 +1966,13 @@ def predicted_v_column(col, header, kappa_table):
     return float(v.values()[0])
 
 
-def read_column(observable, cls, F, col, header, kappa_table, *, v_budget, tol, strata=None):
+def read_column(observable, cls, F, col, header, kappa_table, *, v_budget, tol, strata=None, floor_max=None):
     """The :class:`WeightsReadPlan` of one observable read from a decoded (or float) column through its header:
     :func:`log_weight_column`, :func:`predicted_v_column` and :func:`read_plan` (``quant_exponent`` from the column's
-    rounding; None for a float column, whose steps are 0). ``F`` (n_walkers,) the per-walker values on the stored paths."""
+    rounding; None for a float column, whose steps are 0). ``F`` (n_walkers,) the per-walker values on the stored paths.
+    A column carries no certificate: its floor is held to ``floor_max`` where the caller states one, else to none."""
     lw, bound, qe = log_weight_column(col, header, kappa_table)
     v = predicted_v_column(col, header, kappa_table)
     rounded = bool(np.any(np.asarray(col.steps) > 0))
     return read_plan(observable, cls, F, lw, bound, v, v_budget=v_budget, tol=tol, n_modes=col.U.shape[-1],
-                     quant_exponent=qe if rounded else None, strata=strata)
+                     quant_exponent=qe if rounded else None, strata=strata, floor_max=floor_max)

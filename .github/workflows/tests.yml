@@ -2,9 +2,9 @@ name: Tests
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, 'release/**' ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, 'release/**' ]
   workflow_dispatch: {}
 
 env:
@@ -29,9 +29,15 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install "dmipy-analytic @ git+https://github.com/dmrai-lab/dmipy-analytic@${DMIPY_ANALYTIC_REF}"
-          pip install -e ".[test]"
+          pip install -e ".[test]" pytest-cov
       - name: Test
+        env:
+          # the 3.12 leg of this same run writes coverage.json for the coverage floor (.quality.toml); no second run
+          PYTEST_ADDOPTS: ${{ matrix.python-version == '3.12' && '--cov=dmipy_replay --cov-branch --cov-report=json:coverage.json' || '' }}
         run: pytest -q
+      - name: Coverage floor
+        if: matrix.python-version == '3.12'
+        uses: dmrai-lab/.github/.github/actions/coverage@main
 
   extras:
     # the optional extras (pose: scipy and threadpoolctl; jax; torch, its CPU wheel) and the dipy oracle: the suite with

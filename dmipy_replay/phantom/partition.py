@@ -335,7 +335,8 @@ class PartitionPhantom(Phantom):
         return out
 
     def replay_weighted(self, seq, *, kappa_target, v_budget, weights_tol, scanner=None, complex_signal=False,
-                        strata=None, tol=PLAN_TOL, K=None, modes=None):
+                        strata=None, tol=PLAN_TOL, K=None, modes=None, floor_max=None,
+                        allow_uncertified=False):
         """The weighted read of this partition's walk at the permeability ``kappa_target`` (m/s), voxel by voxel: a
         :class:`~dmipy_replay.replay.weights.read.WeightedVoxels` whose voxel ``v`` is the flat index (C order) into the
         grid's shape. Each voxel is the weighted read of the walkers STARTED in it, self-normalised over them
@@ -348,7 +349,8 @@ class PartitionPhantom(Phantom):
         every walker or voxel concerned: no partial map is served.
 
         The partition read is that of its one pack's walkers at the substrate's own tissue with ``kappa_target``, the
-        pose's orientation, ``v_budget``, ``weights_tol``, ``strata``, ``tol``, ``K`` and ``modes`` as
+        pose's orientation, ``v_budget``, ``weights_tol``, ``strata``, ``tol``, ``K``, ``modes``, ``floor_max`` and
+        ``allow_uncertified`` as
         :meth:`~dmipy_replay.replay.replay.ReplayPack.replay_weighted` takes them. At the reference it equals
         :meth:`replay`'s voxels for ``m0 = 1`` ONLY where no start is wrapped (every start already inside the substrate's
         cell): :meth:`replay` bins the stored starts without wrapping and leaves out a start beyond the grid, so a tile
@@ -380,7 +382,8 @@ class PartitionPhantom(Phantom):
         return replay_weighted_voxels(pk, seq, vox, n_voxels=int(np.prod(g.shape)), tissue=tissue, v_budget=v_budget,
                                       weights_tol=weights_tol, scanner=scanner,
                                       orientation=None if self.pose.is_identity else self.pose.rotation,
-                                      complex_signal=complex_signal, strata=strata, tol=tol, K=K, modes=modes)
+                                      complex_signal=complex_signal, strata=strata, tol=tol, K=K, modes=modes,
+                                      floor_max=floor_max, allow_uncertified=allow_uncertified)
 
     def _map_on(self, value, name, grid, vi):
         if value is None:

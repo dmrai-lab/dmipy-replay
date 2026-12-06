@@ -46,6 +46,7 @@ import math
 import numpy as np
 
 from .. import codec as lab
+from .. import features
 from .rung import rung_of
 
 #: level -> (objects resolved, bands resolved)
@@ -78,6 +79,8 @@ REFUSALS = {
                                   "does not carry as its tensor wref_rungs_d<i>",
     "weights_rung_table_mismatch": "a rung table tensor wref_rungs_d<i> is not the float64 table of the shape and "
                                    "SHA-256 its designs state",
+    # the header-level refusals of every object header (:mod:`~dmipy_replay.replay.features`), the column's header among them
+    **features.REFUSALS,
 }
 
 #: the header's fields, all required and no other (the format's weight column, Sec. 9.5.15); ``levels`` per level ``steps``
@@ -87,6 +90,9 @@ REFUSALS = {
 HEADER_FIELDS = ("n_walkers", "n_objects", "band_edges", "bands_per_segment", "n_segments", "n_modes", "u_max",
                  "length_m", "step_s", "chunk_walkers", "coin_bits", "p_rel_error", "bounce_budget", "stochastic_rounding",
                  "levels", "sealed_objects", "reference")
+#: the header's optional fields: ``requires``, the features a reader must implement (absent or ``[]``: none;
+#: :func:`~dmipy_replay.replay.features.refuse_unsupported_features`)
+HEADER_OPTIONAL = (features.REQUIRES,)
 LEVEL_FIELDS = ("steps", "rho")
 DESIGN_FIELDS = ("walkers", "kind", "rungs", "fractions")
 #: a design's keys beside :data:`DESIGN_FIELDS`: the keyed hash rule's ``seed`` (required for K > 1) and the writer's ``rule``
@@ -152,15 +158,21 @@ def check_header(h):
     """The header ``h`` itself, unless it lacks a field a read needs, holds one that cannot be what it states or holds a key
     the format does not have: refused by name (``weights_header_field_missing`` names the absent fields, dotted as
     ``reference.designs[0].rungs``; ``weights_header_field_invalid`` the first field that cannot be right or is not the
-    format's; ``weights_epoch_design_not_read`` a time-switched design). A field is never completed from a default. The
+    format's; ``weights_epoch_design_not_read`` a time-switched design; ``feature_not_supported`` a ``requires`` listing a
+    feature this reader does not implement, ``requires_invalid`` one that is not a list of strings, checked first). A field
+    is never completed from a default. The
     writer's declarations (``coin_bits``, ``p_rel_error``, ``bounce_budget``, ``stochastic_rounding``) are checked for their
     form only; the read does not use them."""
     if not isinstance(h, dict):
         raise CodecRefusal("weights_header_field_invalid", "header: an object")
+    try:
+        features.refuse_unsupported_features(h, "the weight column's header")
+    except features.FeatureRefusal as refusal:          # refused as every other fault of the header is: a CodecRefusal
+        raise CodecRefusal(refusal.name, refusal.detail) from refusal
     miss = [f for f in HEADER_FIELDS if f not in h]
     if miss:
         raise CodecRefusal("weights_header_field_missing", ", ".join(miss))
-    _no_other_keys(h, "", HEADER_FIELDS)
+    _no_other_keys(h, "", HEADER_FIELDS + HEADER_OPTIONAL)
     n, n_obj, M = h["n_walkers"], h["n_objects"], h["n_modes"]
     for f in ("n_walkers", "n_objects", "bands_per_segment", "n_segments", "n_modes", "chunk_walkers", "bounce_budget"):
         if not _is_int(h[f]) or h[f] < 1:
@@ -615,7 +627,7 @@ def own_reference(header, col):
     for i, d in enumerate(header["reference"]["designs"]):
         span = d["walkers"]
         if not isinstance(span, (list, tuple)) or len(span) != 2 or not all(_is_int(x) for x in span):
-            raise CodecRefusal("weights_header_field_invalid", f"{path}.walkers: two integer endpoints")
+            raise CodecRefusal("weights_header_field_invalid", f"reference.designs[{i}].walkers: two integer endpoints")
         a, b = span
         sel = (col.walker >= a) & (col.walker < b)
         rungs = np.asarray(d["rungs"], np.float64)
