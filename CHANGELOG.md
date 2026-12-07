@@ -3,6 +3,21 @@
 All notable changes are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.3.2] - 2026-12-07
+
+- Pulsed encodings now state the built half-amplitude width as `Encoding.delta` and the separation between
+  half-amplitude onsets as `Encoding.Delta`. OGSE measures the onsets of its two encoding blocks. The build record
+  lists declared timings that differ by more than 1 ns, with the measurement row, declared value, built value
+  and signed difference in seconds.
+- With the default 1,000 samples, a square PGSE declared at 12 ms / 40 ms with TE = 75 ms and b = 1,000 s/mm²
+  states 11.936937 ms / 39.939940 ms (−63.063 µs / −60.060 µs), q = 26,540.1600 m⁻¹ and b = 1,000 s/mm².
+  At the default 200 T/m/s slew limit, the same prescription states 12.000000 ms / 40.090090 ms and
+  q = 26,493.1988 m⁻¹. The existing waveform, q, b and b-target solve carry over from 0.3.1.
+  For this square PGSE, the stated b exceeds `(2πq)² (Delta − delta/3)` by about `4.4e-6` relative.
+  On each lobe step the trapezoidal rule for the squared moment adds `dt (2πq / N)² / 6`,
+  where `N = delta / dt` is the number of steps in one lobe. Summing both lobes gives the relative
+  quadrature tolerance `dt² / [3 delta (Delta − delta/3)] = 4.376693e-6`.
+
 ## [0.3.1] - 2026-12-05
 
 **In plain words.** A patch release. Reading a large pack's whole grid no longer needs more memory than a laptop has, and
@@ -133,8 +148,9 @@ The entries below list the changes in detail.
   refused by name. `Encoding.qvalues` of a built sequence is the largest `|q(t)|` its effective gradient reaches along
   the measurement's direction, from the built samples (`assemble(state_q=)` in place of `q_width=`). The stated q
   changes: a ramped pulsed pair by the built area and amplitude (`pgse` 9 / 29 ms, b 7.5e9 at 600 T/m/s: +2.1e-5; the
-  old nominal value exceeded the old built lobe by 1.7e-4); a square pulsed pair by its whole-step lobe (up to one
-  step of the lobe, -2.6e-3 for `pgse` 9 / 29 ms); `cpmg` and `splice` by their ramps (-8e-3, -3e-3); the trapezoidal
+  old nominal value exceeded the old built lobe by 1.7e-4). The switch also changed q in the square limit
+  (`slew_rate=np.inf`), where it uses the whole-step lobe (up to one step of the lobe, -2.6e-3 for `pgse` 9 / 29 ms).
+  For `cpmg` and `splice`, q changes with their ramps (-8e-3, -3e-3). For trapezoidal
   OGSE from `g sigma` to one lobe's q (about `1 / (2 f sigma)` of it: 5.11e4 -> 6.22e3 /m at 100 Hz, 40 ms); the cosine
   OGSE from `g sigma` to about a quarter period's (4.26e4 -> 7.04e3 /m at 50 Hz, 20 ms). The one reader of
   `qvalues` in the package, `set_b`, scales whatever is stated and is otherwise unchanged.

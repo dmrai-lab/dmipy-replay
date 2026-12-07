@@ -31,7 +31,8 @@ from ..math.gradient_conversions import g_from_b, q_from_b
 from ..acquisition.waveforms import b_from_gradient
 from ._helpers import _resolve_te, unify_length_reference_delta_Delta
 from .assemble import (PreparedEchoTrain, EchoTrain, GradientEcho, SpinEcho, StimulatedEcho, assemble, axis_pairs, bipolar, cosine,
-                       ramp_of, trapezoid, trapezoid_train, _B_ITER, _B_RTOL, _first_step_at, _steps_before)
+                       pair_timings, ramp_of, trapezoid, trapezoid_train, _B_ITER, _B_RTOL, _first_step_at,
+                       _state_timings, _steps_before)
 
 __all__ = ["pgse", "pgste", "fexi", "fexi_protocol", "fexi_bvalues", "gre", "cpmg", "ogse", "ste", "pte", "from_waveform",
            "from_btensor_waveform", "from_pgste_waveform", "instantaneous", "to_gradient_array"]
@@ -74,7 +75,7 @@ def _whole(x, what):
 
 def pgse(gradient_directions, delta, Delta, *, bvalues=None, gradient_strengths=None, TE=None, n_t=1000,
          slew_rate=DEFAULT_SLEW_RATE, timing=None):
-    """PGSE: two same-sign lobes ``Delta`` apart (centre to centre), the 180 midway between them.
+    """PGSE: two same-sign lobes with half-amplitude onsets ``Delta`` apart, the 180 midway between them.
 
     ``delta`` is the lobe's half-amplitude width, its ramps ``g / slew_rate`` on top (vertical at ``np.inf``, the
     square limit -- same structure). Every row's pair is centred on the one 180 at ``TE/2``, so a row with a
@@ -167,8 +168,8 @@ def pgste(gradient_directions, delta, TM, *, bvalues=None, gradient_strengths=No
     """PGSTE (stimulated echo): a dephasing lobe, longitudinal storage over ``TM``, the same lobe rephasing.
 
     Three pulses and no 180 -- an excitation, a store that tips the encoded magnetisation onto z (only the
-    stored half returns: the idealised 0.5 the engine applies), a recall ``TM`` later -- so the diffusion time
-    ``Delta = delta + TM`` runs on T1, not T2. The lobes are the same sign; the recall's sign flip folds the
+    stored half returns: the idealised 0.5 the engine applies), and a recall ``TM`` later.
+    ``TM`` is the longitudinal storage time. The lobes are the same sign; the recall's sign flip folds the
     second into ``G_eff``. The time transverse before the store equals the time after the recall (so the static
     field refocuses at the echo, ``TE = 2 t_store + TM``); rows with shorter ramps end their lobe at the same
     store. ``ste_flip_angles`` are the three flips (deg): the label says the role, whatever the flip.
@@ -322,18 +323,24 @@ def fexi(gradient_directions, delta, Delta, t_m, *, b_f, bvalues, dt, slew_rate=
     G[:, :i_mid] *= sf[:, None, None]
     G[:, i_mid:] *= sd[:, None, None]
     TE_min = TE
-    enc = Encoding(bvalues=b_from_gradient(np.asarray(seq.with_gradient(G).G_eff, np.float64), dt),
-                   gradient_directions=dirs, TE=np.full(n_m, TE), delta=delta_, Delta=Delta_,
+    slew, square = resolve_slew(slew_rate)
+    played = np.asarray(seq.with_gradient(G).G_eff, np.float64)
+    width, separation = pair_timings(played, dirs, dt, square=True if square else None)
+    fields = dict(delta=delta_, Delta=Delta_)
+    record = _state_timings(fields, delta=width, Delta=separation)
+    enc = Encoding(bvalues=b_from_gradient(played, dt),
+                   gradient_directions=dirs, TE=np.full(n_m, TE),
+                   delta_built=width, Delta_built=separation,
                    tau_perp_SE=np.full(n_m, TE - n_m_mix * dt), ramp_time=eps_, minimum_te=TE_min, te_auto=True,
-                   ste_flip_angles=(a1, a2, a3))
+                   ste_flip_angles=(a1, a2, a3), **fields)
     seq = ScannerSequence(
         G=G, dt=dt, rf=schedule, timing=timing, crusher=crusher, family='fexi', encoding=enc,
         notes="bipolar filter - crusher - store - t_m (exchange) - recall - crusher - bipolar detection",
+        build_record=record,
         build_spec=('fexi', dict(gradient_directions=gradient_directions, delta=delta, Delta=Delta, t_m=t_m, b_f=b_f,
                                  bvalues=bvalues, dt=dt, slew_rate=slew_rate, timing=timing,
                                  crusher_duration=crusher_duration, crusher_cycles=crusher_cycles,
                                  ste_flip_angles=ste_flip_angles)))
-    slew, square = resolve_slew(slew_rate)
     if not square:
         seq.check_slew(slew)
     return seq.validate()
@@ -412,7 +419,7 @@ def gre(TE, *, gradient_directions=None, bvalues=None, gradient_strengths=None, 
         enc = lambda g, te, te_min: dict(refocused=False)
     return assemble(
         GradientEcho(timing=timing), gradient_directions=dirs, bvalues=bvalues, gradient_strengths=gradient_strengths,
-        TE=TE, n_t=n_t, slew_rate=slew_rate, timing=timing, family='gre', state_q=weighted,
+        TE=TE, n_t=n_t, slew_rate=slew_rate, timing=timing, family='gre', state_q=weighted, state_pair=weighted,
         span=span, sample=sample, encoding=enc,
         build_spec=('gre', dict(TE=TE, gradient_directions=gradient_directions, bvalues=bvalues,
                                 gradient_strengths=gradient_strengths,
@@ -498,7 +505,7 @@ def cpmg(n_echoes, TE, *, beta_deg=180.0, refocus_axis_deg=90.0, gradient_direct
     half = np.full(n_m, TE_echo / 2.0)
     return assemble(
         train, gradient_directions=dirs, bvalues=bvalues, gradient_strengths=gradient_strengths, TE=None,
-        n_t=n_t_per_echo, slew_rate=slew_rate, timing=timing, family='cpmg', state_q=True,
+        n_t=n_t_per_echo, slew_rate=slew_rate, timing=timing, family='cpmg', state_q=True, state_pair=True,
         span=lambda m, g: 0.0, sample=None,
         fill=lambda m, g, dt, n: trapezoid(n * dt - eps(m, g), eps(m, g), dt)[:n],
         encoding=lambda g, te, te_min: dict(delta=half, Delta=half, refocused=True, cpmg_n_echoes=n_echoes,
@@ -552,7 +559,7 @@ def splice(gradient_directions, delta, Delta, n_echoes, TE_echo, *, bvalues=None
     TE = float(TE_prep) + n_echoes * TE_echo
     seq = assemble(
         train, gradient_directions=dirs, bvalues=bvalues, gradient_strengths=gradient_strengths, TE=TE,
-        n_t=n_t_per_echo, slew_rate=slew_rate, timing=timing, family='splice', state_q=True,
+        n_t=n_t_per_echo, slew_rate=slew_rate, timing=timing, family='splice', state_q=True, state_pair=True,
         span=lambda m, g: delta_r[m] + eps(m, g), sample=lambda m, g, dt: trapezoid(delta_r[m], eps(m, g), dt),
         encoding=lambda g, te, te_min: dict(delta=delta_r, Delta=Delta_r, refocused=True,
                                             splice_n_echoes=n_echoes, splice_TE_echo=TE_echo,
@@ -580,7 +587,10 @@ def splice(gradient_directions, delta, Delta, n_echoes, TE_echo, *, bvalues=None
 
 def from_waveform(G, dt, gradient_directions, delta=None, Delta=None, TE=None, allow_unrefocused=False):
     """An arbitrary gradient waveform as an acquisition; b numerically from ``G``. No pulses are declared, so
-    the gradient must refocus on its own (``allow_unrefocused=True`` turns that refusal into a warning)."""
+    the gradient must refocus on its own (``allow_unrefocused=True`` turns that refusal into a warning).
+    When ``delta`` or ``Delta`` is supplied, measure that timing on rows with two lobes and record any
+    difference from the declaration. Two-lobe timings are undefined on other rows.
+    """
     from warnings import warn
     G = np.asarray(G, dtype=np.float32)
     gradient_directions = np.asarray(gradient_directions, dtype=np.float64)
@@ -590,10 +600,17 @@ def from_waveform(G, dt, gradient_directions, delta=None, Delta=None, TE=None, a
     if delta_ is not None and Delta_ is not None:
         gradient_strengths = g_from_b(bvalues, delta_, Delta_)
         qvalues = q_from_b(bvalues, delta_, Delta_)
+    fields = dict(delta=delta_, Delta=Delta_)
+    record = None
+    if delta_ is not None or Delta_ is not None:
+        width, separation = pair_timings(G, np.atleast_2d(gradient_directions), dt, square=None, require_pair=True)
+        measured = {name: value for name, value in (("delta", width), ("Delta", separation))
+                    if fields[name] is not None}
+        record = _state_timings(fields, **measured)
     seq = ScannerSequence(G=G, dt=dt, family='waveform',
                           encoding=Encoding(bvalues=bvalues, gradient_directions=gradient_directions, TE=TE_,
-                                            qvalues=qvalues, gradient_strengths=gradient_strengths, delta=delta_,
-                                            Delta=Delta_))
+                                            qvalues=qvalues, gradient_strengths=gradient_strengths, **fields),
+                          build_record=record)
     try:
         seq.validate()
     except ValueError as e:
@@ -661,8 +678,8 @@ def from_pgste_waveform(G, dt, *, store_idx, recall_idx, gradient_directions=Non
     leave a residual static dephasing at the echo and are refused. The two same-sign lobes straddle a
     gradient-off mixing time ``TM`` on z.
 
-    ``store_idx`` / ``recall_idx`` are the samples of the store and recall pulses; ``delta = store_idx * dt`` and
-    ``TM = (recall_idx - store_idx) * dt`` follow. With a ``timing`` budget the three pulses are finite
+    ``store_idx`` / ``recall_idx`` are the samples of the store and recall pulses and set ``TM``.
+    ``delta`` and ``Delta`` are measured from the lobes. With a ``timing`` budget the three pulses are finite
     (``t_excite`` each) and the sequence carries the budget.
     """
     G = np.asarray(G, dtype=np.float32)
@@ -695,10 +712,15 @@ def from_pgste_waveform(G, dt, *, store_idx, recall_idx, gradient_directions=Non
                            else np.asarray(gradient_directions, dtype=np.float64))
     TE_, te_auto = _resolve_te(TE, T_total, n_m)
     delta_ = np.full(n_m, delta)
+    width, separation = pair_timings(G * sign, np.atleast_2d(gradient_directions), dt, square=None, require_pair=True)
+    fields = dict(delta=delta_, Delta=delta_ + TM)
+    record = _state_timings(fields, delta=width, Delta=separation)
     return ScannerSequence(
         G=G, dt=dt, rf=schedule, timing=timing, family='pgste',
-        encoding=Encoding(bvalues=bvalues_num, gradient_directions=gradient_directions, TE=TE_, delta=delta_,
-                          Delta=delta_ + TM, minimum_te=T_total, te_auto=te_auto, ste_flip_angles=(a1, a2, a3)),
+        encoding=Encoding(bvalues=bvalues_num, gradient_directions=gradient_directions, TE=TE_,
+                          delta_built=width, Delta_built=separation, minimum_te=T_total,
+                          te_auto=te_auto, ste_flip_angles=(a1, a2, a3), **fields),
+        build_record=record,
         build_spec=('from_pgste_waveform', dict(G=G, dt=dt, store_idx=store_idx, recall_idx=recall_idx,
                                                 gradient_directions=gradient_directions,
                                                 ste_flip_angles=ste_flip_angles, TE=TE, timing=timing))).validate()
@@ -721,14 +743,18 @@ def instantaneous(seq):
 
 def to_gradient_array(seq, n_t=1000):
     """``(G_eff, dt)`` -- the EFFECTIVE gradient -- of the square PGSE with this sequence's b-values, directions,
-    delta and Delta on an ``n_t`` grid: :func:`pgse` at infinite slew, as the analytical layer integrates it."""
+    and declared delta and Delta (when recorded) on an ``n_t`` grid: :func:`pgse` at infinite slew,
+    as the analytical layer integrates it."""
     e = seq.encoding
     if e is None or e.delta is None or e.Delta is None or e.gradient_strengths is None:
         raise ValueError("to_gradient_array() requires an encoding with delta, Delta, and gradient_strengths.")
+    declared = (seq.build_record or {}).get("declared_timings", {})
+    delta = np.asarray(declared.get("delta", e.delta))
+    Delta = np.asarray(declared.get("Delta", e.Delta))
     delta_tol = np.float32(1e-6)
-    if (np.max(e.delta) - np.min(e.delta)) > delta_tol:
+    if (np.max(delta) - np.min(delta)) > delta_tol:
         raise ValueError("to_gradient_array() requires uniform delta.")
-    if (np.max(e.Delta) - np.min(e.Delta)) > delta_tol:
+    if (np.max(Delta) - np.min(Delta)) > delta_tol:
         raise ValueError("to_gradient_array() requires uniform Delta.")
-    sq = pgse(e.gradient_directions, float(e.delta[0]), float(e.Delta[0]), bvalues=e.bvalues, n_t=n_t, slew_rate=np.inf)
+    sq = pgse(e.gradient_directions, float(delta[0]), float(Delta[0]), bvalues=e.bvalues, n_t=n_t, slew_rate=np.inf)
     return sq.G_eff, sq.dt

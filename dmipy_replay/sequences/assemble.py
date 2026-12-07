@@ -63,6 +63,7 @@ _B_ITER = 16          # ramp iterations of a builder that solves its own ramp (t
 _B_RTOL = 1e-10       # the b-target tolerance: a build is settled when its scale to the target is within it of 1
 _B_BACKSTOP = 400     # builds: a far backstop of the bracketed b-target solve, never the rule that ends it
 _EPS_T = 1e-9         # seconds: placement tolerance against floating rounding
+_TIMING_ATOL = 1e-9   # seconds: report timing changes larger than one nanosecond
 
 
 # ── shapes: unit-amplitude blocks sampled on the sequence grid ─────────────────────────────────────────────────
@@ -603,15 +604,27 @@ def _lobes_along(g):
     return out
 
 
-def pair_timings(G_eff, dirs, dt):
-    """``(delta_built, Delta_built)``, each ``(n_m,)`` seconds: each row's pulsed pair as built, read off the samples of
-    its effective gradient along the row's direction, ``g[k] = G_eff[k] . d`` held over ``[k dt, (k + 1) dt)`` and
-    taken as the value at ``k dt`` between samples. A lobe is a maximal run of non-zero samples of one sign; the pair is
-    the row's FIRST TWO lobes; each lobe's edges are where ``|g|`` crosses half that lobe's peak, by linear
-    interpolation of ``g`` between the two samples about the crossing (a neighbouring sample of the opposite sign
-    included: the line through zero between them). ``delta_built`` is the mean of the two lobes'
-    half-amplitude widths, ``Delta_built`` the separation of their centres (centre to centre). NaN on a row with fewer
-    than two lobes (a b = 0 row, a zero direction)."""
+def _half_amplitude_edges(g, i0, i1, dt, square):
+    if square:
+        return i0 * dt, i1 * dt
+    sign = np.sign(g[i0])
+    run = sign * g[i0:i1]
+    h = 0.5 * run.max()
+    above = np.flatnonzero(run >= h)
+    up, dn = i0 + above[0], i0 + above[-1]
+    before = sign * g[up - 1] if up > 0 else 0.0
+    after = sign * g[dn + 1] if dn + 1 < len(g) else 0.0
+    return ((up - 1 + (h - before) / (sign * g[up] - before)) * dt,
+            (dn + (sign * g[dn] - h) / (sign * g[dn] - after)) * dt)
+
+
+def pair_timings(G_eff, dirs, dt, *, square=False, require_pair=False):
+    """Measure the first two lobes along each row's direction. Return the first lobe's half-amplitude
+    width and the half-amplitude onset separation, in seconds. Square lobes use the edges of the held
+    steps. With ``square=None``, detect square pairs by their constant within-lobe amplitudes.
+    Ramped lobes use linear interpolation of signed samples through each half-peak crossing.
+    Rows with no pair have NaN timings. With ``require_pair``, rows with additional lobes also have NaN timings.
+    """
     G_eff = np.asarray(G_eff, np.float64)
     n_m = G_eff.shape[0]
     width, sep = np.full(n_m, np.nan), np.full(n_m, np.nan)
@@ -621,23 +634,50 @@ def pair_timings(G_eff, dirs, dt):
             continue
         g = G_eff[m] @ (np.asarray(dirs[m], np.float64) / norm)
         lobes = _lobes_along(g)
-        if len(lobes) < 2:
+        if len(lobes) < 2 or (require_pair and len(lobes) != 2):
             continue
-        edges = []
-        for i0, i1 in lobes[:2]:
-            # g in the lobe's own sign, off before and after the grid: a neighbour of the opposite sign is negative
-            a = np.concatenate([[0.0], np.sign(g[i0]) * g, [0.0]])
-            run = a[i0 + 1:i1 + 1]
-            h = 0.5 * run.max()
-            up = i0 + int(np.argmax(run >= h))                            # first sample at or above half: index into g
-            dn = i0 + len(run) - 1 - int(np.argmax(run[::-1] >= h))       # last one
-            t_up = (up - 1 + (h - a[up]) / (a[up + 1] - a[up])) * dt      # between g[up - 1] (a[up]) and g[up]
-            t_dn = (dn + (a[dn + 1] - h) / (a[dn + 1] - a[dn + 2])) * dt  # between g[dn] (a[dn + 1]) and g[dn + 1]
-            edges.append((t_up, t_dn))
-        (u1, d1), (u2, d2) = edges
-        width[m] = 0.5 * ((d1 - u1) + (d2 - u2))
-        sep[m] = 0.5 * (u2 + d2) - 0.5 * (u1 + d1)
+        first, second = lobes[:2]
+        is_square = all(np.ptp(g[i0:i1]) == 0.0 for i0, i1 in (first, second)) if square is None else square
+        u1, d1 = _half_amplitude_edges(g, *first, dt, is_square)
+        u2, _ = _half_amplitude_edges(g, *second, dt, is_square)
+        width[m] = (first[1] - first[0]) * dt if is_square else d1 - u1
+        sep[m] = u2 - u1
     return width, sep
+
+
+def _state_timings(fields, **built_timings):
+    """Replace declared timings in the encoding and record differences in seconds, by field and row."""
+    declarations = {}
+    adjustments = []
+    for name, built in built_timings.items():
+        declared = fields.get(name)
+        fields[name] = built
+        if declared is None:
+            continue
+        declared = np.broadcast_to(declared, built.shape)
+        declarations[name] = declared.tolist()
+        for row, (requested, played) in enumerate(zip(declared, built)):
+            difference = played - requested
+            if not np.isfinite(played) or abs(difference) > _TIMING_ATOL:
+                adjustments.append(dict(name=name, row=row, declared=float(requested),
+                                        built=float(played) if np.isfinite(played) else None,
+                                        difference=float(difference) if np.isfinite(played) else None))
+    return dict(timing_tolerance_s=_TIMING_ATOL, declared_timings=declarations, timing_adjustments=adjustments)
+
+
+def _block_onset_separation(G, dirs, dt, bounds, square):
+    sep = np.full(len(dirs), np.nan)
+    for m, blocks in enumerate(bounds):
+        onsets = []
+        for start, stop in blocks:
+            trace = G[m, start:stop] @ dirs[m]
+            lobes = _lobes_along(trace)
+            if lobes:
+                onset, _ = _half_amplitude_edges(trace, *lobes[0], dt, square)
+                onsets.append(start * dt + onset)
+        if len(onsets) == 2:
+            sep[m] = onsets[1] - onsets[0]
+    return sep
 
 
 def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_strengths=None, sample=None,
@@ -651,8 +691,8 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
     the amplitude; ``encoding(g, TE, te_min)`` returns the family's extra ``Encoding`` fields, ``g`` the amplitude the ramps were
     built for; ``state_q`` states
     ``Encoding.qvalues``, the largest ``|q(t)|`` each row's built effective gradient reaches along its direction;
-    ``state_pair`` states ``Encoding.delta_built`` and ``Encoding.Delta_built``, the pulsed pair as built
-    (:func:`pair_timings`), for a family whose encoding is one pair of lobes.
+    ``state_pair`` measures the built pair with :func:`pair_timings` and states it in
+    ``Encoding.delta`` and ``Encoding.Delta`` as well as their built aliases.
 
     ``slew_rate`` is the limit the shapes' ramps were built for. When it is finite the returned sequence is
     checked against it (:meth:`ScannerSequence.check_slew`), and an automatic ``TE`` (``TE=None``, on an assembler
@@ -684,10 +724,13 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
     else:
         g = np.zeros(n_m)                                             # the square unit shape seeds the iteration
 
+    state_block = family == "ogse"
+
     def _lay(g, amp, te, n, whole):
         dt = te / (n - 1)
         schedule, placements = assembler.layout(spans_of(g), g, te, dt, n)
         G = np.zeros((n_m, n, 3), dtype=np.float64)
+        bounds = [[] for _ in range(n_m)]
         for m in range(n_m):
             truncated_end = None  # (cap, capped block) from a same-row "end" placement that a following
                                    # "start" at the SAME cap mirrors, rather than slicing independently
@@ -732,8 +775,10 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
                 else:
                     i0 = _steps_before(where, dt) - blk.shape[0]
                 _place(G, m, i0, factor * amp[m] * blk)
+                if state_block:
+                    bounds[m].append((i0, i0 + len(blk)))
         sign = schedule.sign(np.arange(n) * dt)[None, :, None]
-        return G, dt, schedule, sign
+        return G, dt, schedule, sign, bounds
 
     def spans_of(g):
         return np.array([float(span(m, g[m])) for m in range(n_m)])
@@ -757,10 +802,10 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
                          f"of TE = {te_min*1e3:.4f} ms ({last}): give TE, or a finer grid (n_t)")
 
     if b_target is None:
-        G, dt, schedule, sign, te, te_min = _build(g, g)
+        G, dt, schedule, sign, bounds, te, te_min = _build(g, g)
         g_ramp = g
     else:
-        G, dt, schedule, sign, te, te_min = _build(np.zeros(n_m), np.ones(n_m))   # square unit blocks seed the amplitude
+        G, dt, schedule, sign, bounds, te, te_min = _build(np.zeros(n_m), np.ones(n_m))   # square unit blocks seed the amplitude
         b_unit = b_from_gradient(G * sign, dt)
         g = np.where((b_target > 0) & (b_unit > 0), np.sqrt(b_target / np.where(b_unit > 0, b_unit, 1.0)), 0.0)
         # The ramps follow the amplitude. The declared b IS the numeric b of the effective gradient the walk
@@ -774,19 +819,25 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
             return built, b_from_gradient(built[0] * built[3], built[1])
 
         kept = _solve_b(_build_b, b_target, g, slew)
-        (G, dt, schedule, sign, te, te_min), g_ramp, scale = kept
+        (G, dt, schedule, sign, bounds, te, te_min), g_ramp, scale = kept
         G = G * scale[:, None, None]
         g = g_ramp * scale
     b_out = b_from_gradient(G * sign, dt) if b_target is None else b_target
     extra = {} if encoding is None else dict(encoding(g_ramp, te, te_min))     # the ramps as played: g_ramp / slew
     q = _peak_q(G * sign, dirs, dt) if state_q else None
+    record = None
     if state_pair:
         stored = np.asarray(G, np.float32).astype(np.float64)           # the samples the sequence holds (float32)
-        extra["delta_built"], extra["Delta_built"] = pair_timings(stored * sign, dirs, dt)
+        width, separation = pair_timings(stored * sign, dirs, dt, square=True if square else None)
+        record = _state_timings(extra, delta=width, Delta=separation)
+        extra.update(delta_built=width, Delta_built=separation)
+    elif state_block:
+        separation = _block_onset_separation(G.astype(np.float32), dirs, dt, bounds, square)
+        record = _state_timings(extra, Delta=separation)
     enc = Encoding(bvalues=b_out, gradient_directions=dirs, TE=np.full(n_m, te), qvalues=q, gradient_strengths=g,
                    minimum_te=te_min, te_auto=TE is None, **extra)
     seq = ScannerSequence(G=G, dt=dt, rf=schedule, timing=timing, family=family, encoding=enc,
-                          build_spec=build_spec)
+                          build_spec=build_spec, build_record=record)
     if not square:
         seq.check_slew(slew)
     return seq.validate()

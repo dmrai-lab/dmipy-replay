@@ -45,7 +45,7 @@ def __getattr__(name):
     from ._moved import refuse
     raise refuse(__name__, name)
 
-__version__ = "0.3.1"
+__version__ = "0.3.2"
 
 __all__ = ["ScannerSequence", "Encoding", "Protocol", "Prescription", "B1Pulse", "RFEvent", "RFSchedule",
            "SequenceTiming", "ScannerLimits", "set_b", "btensor_invariants", "rotate_waveform",

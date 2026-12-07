@@ -1,6 +1,4 @@
-"""``Encoding.delta_built`` and ``Encoding.Delta_built``: the pulsed pair of a built ``pgse`` / ``pgste`` as it is played,
-read off the stored samples of its effective gradient (half-amplitude width, centre-to-centre separation), beside the
-nominal ``delta`` and ``Delta``, which keep their values; None on every other family."""
+"""Encoding timings measured on the played samples and differences from the declared timings."""
 from dataclasses import replace
 import itertools
 
@@ -8,23 +6,29 @@ import numpy as np
 import pytest
 
 import dmipy_replay as dr
-from dmipy_replay.sequences import fexi, from_waveform, instantaneous
+from dmipy_analytic.constants import GAMMA
+from dmipy_replay.sequences import fexi, from_pgste_waveform, from_waveform, instantaneous, to_gradient_array
 from dmipy_replay.sequences.assemble import pair_timings
 
 DIRS = [[0.0, 0.0, 1.0], [0.6, 0.0, 0.8]]
 
 
-def _crossings(g, dt):
+def _crossings(g, dt, square=False):
     """This test's own measurement: ``[(t_up, t_down), ...]`` of the first two lobes of ``g`` (runs of non-zero samples,
     sample ``k`` at ``k dt``, zero outside the grid), each where ``|g|`` crosses half that lobe's own peak, interpolated
     linearly between the samples about the crossing."""
-    a = np.r_[0.0, np.abs(g), 0.0]
+    a = np.r_[0.0, g, 0.0]
     t = (np.arange(a.size) - 1) * dt
     nz = np.flatnonzero(a)
-    runs = np.split(nz, np.flatnonzero(np.diff(nz) > 1) + 1)
+    if not nz.size:
+        return []
+    runs = np.split(nz, np.flatnonzero((np.diff(nz) > 1) | (a[nz[:-1]] * a[nz[1:]] < 0)) + 1)
     out = []
     for r in runs[:2]:
-        seg, ts = a[r[0] - 1:r[-1] + 2], t[r[0] - 1:r[-1] + 2]
+        if square:
+            out.append((t[r[0]], t[r[-1] + 1]))
+            continue
+        seg, ts = np.sign(a[r[0]]) * a[r[0] - 1:r[-1] + 2], t[r[0] - 1:r[-1] + 2]
         h = seg.max() / 2
         i = np.flatnonzero((seg[:-1] < h) & (seg[1:] >= h))[0]
         j = np.flatnonzero((seg[:-1] >= h) & (seg[1:] < h))[-1]
@@ -32,12 +36,12 @@ def _crossings(g, dt):
     return out
 
 
-def _measured(seq, m):
+def _measured(seq, m, square=False):
     """``(width, separation, last crossing)`` of row ``m`` by :func:`_crossings` on the sequence's stored samples."""
     d = np.asarray(seq.encoding.gradient_directions[m], np.float64)
     g = np.asarray(seq.G_eff, np.float64)[m] @ (d / np.linalg.norm(d))
-    (u1, d1), (u2, d2) = _crossings(g, seq.dt)
-    return 0.5 * ((d1 - u1) + (d2 - u2)), 0.5 * (u2 + d2) - 0.5 * (u1 + d1), d2
+    (u1, d1), (u2, d2) = _crossings(g, seq.dt, square)
+    return d1 - u1, u2 - u1, d2
 
 
 def _build(family, delta, Delta, te, n_t, slew):
@@ -58,13 +62,15 @@ def test_the_built_pair_is_the_tests_own_measurement_of_the_stored_samples(famil
     seq = _build(family, *timings, te, n_t, slew)
     e = seq.encoding
     for m in range(2):
-        width, sep, last = _measured(seq, m)
+        width, sep, last = _measured(seq, m, square=np.isinf(slew))
         tol = 8 * np.spacing(last)                                       # a few float64 ulps of the crossing time
         assert abs(e.delta_built[m] - width) <= tol
         assert abs(e.Delta_built[m] - sep) <= tol
+        assert e.delta[m] == e.delta_built[m]
+        assert e.Delta[m] == e.Delta_built[m]
 
 
-#: (family, delta, Delta or TM, TE, the built half-amplitude width (s), the built centre-to-centre separation (s)),
+#: (family, delta, Delta or TM, TE, the built half-amplitude width (s), the built onset separation (s)),
 #: one direction, b 2e8 s/m^2, n_t 1000, slew 200 T/m/s
 FIGURES = [("pgse", 5e-3, 12e-3, None, 5.000000e-3, 12.025009e-3),
            ("pgse", 9e-3, 29e-3, None, 9.000000e-3, 29.009219e-3),
@@ -84,8 +90,10 @@ def test_the_built_pair_has_its_figures(family, a, b, te, width, sep):
     seq = _figure_seq(family, a, b, te)
     # the figures' rounding, or the float32 storage of G over the ramp's slope, whichever is larger
     tol = max(1e-9, 2 * float(np.spacing(np.float32(np.abs(seq.G).max()))) / 200.0)
-    assert abs(seq.encoding.delta_built[0] - width) <= tol
-    assert abs(seq.encoding.Delta_built[0] - sep) <= tol
+    e = seq.encoding
+    assert abs(e.delta[0] - width) <= tol
+    assert abs(e.Delta[0] - sep) <= tol
+    assert e.delta_built[0] == e.delta[0] and e.Delta_built[0] == e.Delta[0]
 
 
 def test_the_pair_is_the_first_two_lobes_not_a_later_readout_lobe():
@@ -108,26 +116,83 @@ def test_a_lobe_abutting_one_of_the_opposite_sign_is_read_through_zero():
     g = np.array([0, 0, -1, -1, 1, 1, 1, 0, 0], float)
     G = np.zeros((1, g.size, 3)); G[0, :, 2] = g
     width, sep = pair_timings(G, [[0, 0, 1]], 1.0)
-    assert width[0] == pytest.approx(0.5 * ((3.25 - 1.5) + (6.5 - 3.75)), abs=1e-15)
-    assert sep[0] == pytest.approx(0.5 * (3.75 + 6.5) - 0.5 * (1.5 + 3.25), abs=1e-15)
+    assert width[0] == pytest.approx(3.25 - 1.5, abs=1e-15)
+    assert sep[0] == pytest.approx(3.75 - 1.5, abs=1e-15)
 
 
-#: the nominal values on the base commit, recorded as float.hex: delta and Delta are unchanged bit for bit
-NOMINAL = [("0x1.47ae147ae147bp-8", "0x1.89374bc6a7efap-7"), ("0x1.26e978d4fdf3bp-7", "0x1.db22d0e560419p-6"),
-           ("0x1.de69ad42c3c9fp-8", "0x1.47ae147ae147bp-6"), ("0x1.26e978d4fdf3bp-7", "0x1.db22d0e560419p-6"),
-           ("0x1.0624dd2f1a9fcp-8", "0x1.cac083126e979p-7")]
+@pytest.mark.parametrize("slew,count", [(100_000.0, 160), (np.inf, 159)], ids=["substep-ramp", "square"])
+def test_off_grid_pgse_closes_the_square_b_relation(slew, count):
+    # At high finite slew the ramps fit inside half a step, so the sampled lobes are square too.
+    seq = dr.pgse([0, 0, 1], 0.012, 0.04, bvalues=1e9, TE=0.075, slew_rate=slew)
+    e = seq.encoding
+    width, sep, _ = _measured(seq, 0, square=np.isinf(slew))
+    assert e.delta[0] == pytest.approx(width, abs=1e-15)
+    assert e.delta[0] == pytest.approx(count * seq.dt, abs=1e-15)
+    assert e.Delta[0] == pytest.approx(sep, abs=1e-15)
+    effective_time = e.Delta[0] - e.delta[0] / 3
+    analytic_b = (2 * np.pi * e.qvalues[0]) ** 2 * effective_time
+    # Each of the 2 * count lobe steps adds dt * (2πq / count)² / 6 in the trapezoidal
+    # rule for the squared moment. Dividing by analytic_b gives 4.376693e-6 for the
+    # 159-step square PGSE and 4.343294e-6 for the 160-step substep-ramp case.
+    relative_error = seq.dt**2 / (3 * e.delta[0] * effective_time)
+    assert abs(e.bvalues[0] / analytic_b - 1) <= relative_error + 64 * np.finfo(float).eps
+    assert e.bvalues[0] == pytest.approx(analytic_b * (1 + relative_error), rel=64 * np.finfo(float).eps)
+    assert np.trace(seq.btensor()[0]) == pytest.approx(seq.b()[0], rel=1e-12)
 
 
-@pytest.mark.parametrize("fig,nominal", list(zip(FIGURES, NOMINAL)))
-def test_the_nominal_delta_and_Delta_are_unchanged(fig, nominal):
-    e = _figure_seq(*fig[:4]).encoding
-    assert float(e.delta[0]).hex() == nominal[0] and float(e.Delta[0]).hex() == nominal[1]
+def test_pgse_with_resolved_ramps_states_the_measured_scalars():
+    seq = dr.pgse([0, 0, 1], 0.012, 0.04, bvalues=1e9, TE=0.075, n_t=101, slew_rate=100.0)
+    e = seq.encoding
+    width, sep, _ = _measured(seq, 0)
+    g = seq.G_eff[0, :-1, 2].astype(np.float64)
+    assert len(np.unique(g[g > 0])) > 2
+    assert e.delta[0] == pytest.approx(width, abs=1e-15)
+    assert e.Delta[0] == pytest.approx(sep, abs=1e-15)
+    assert e.qvalues[0] == pytest.approx(np.max(np.abs(np.cumsum(g))) * seq.dt * GAMMA / (2 * np.pi),
+                                         rel=1e-7)
+    k = np.cumsum(seq.G_eff[0, :, 2].astype(np.float64) * seq.dt) * GAMMA
+    b = np.trapezoid((k - k[-1]) ** 2, dx=seq.dt)
+    assert e.bvalues[0] == pytest.approx(b, rel=1e-7)
+
+
+def test_square_pgse_lobes_can_share_a_step_boundary():
+    seq = dr.pgse([0, 0, 1], 0.012, 0.012, bvalues=1e9, n_t=101, slew_rate=np.inf)
+    e = seq.encoding
+    assert e.delta[0] == pytest.approx(50 * seq.dt, abs=1e-15)
+    assert e.Delta[0] == pytest.approx(50 * seq.dt, abs=1e-15)
+    q_step = 2 * np.pi * e.qvalues[0] / 50
+    analytic_b = (2 * np.pi * e.qvalues[0]) ** 2 * (e.Delta[0] - e.delta[0] / 3)
+    # Both lobes have 50 steps. The quadrature starts after the first held step, so
+    # subtract that first interval's trapezoid, dt * q_step² / 2.
+    assert e.bvalues[0] == pytest.approx(analytic_b + seq.dt * q_step**2 * (100 / 6 - 1 / 2),
+                                         rel=64 * np.finfo(float).eps)
+
+
+def test_build_record_reports_off_grid_timings_by_name():
+    declarations = {"delta": 0.012, "Delta": 0.04}
+    seq = dr.pgse([0, 0, 1], **declarations, bvalues=1e9, TE=0.075, slew_rate=np.inf)
+    record = seq.build_record
+    assert record["timing_tolerance_s"] == 1e-9
+    entries = {item["name"]: item for item in record["timing_adjustments"]}
+    assert entries.keys() == declarations.keys()
+    for name, declared in declarations.items():
+        built = getattr(seq.encoding, name)[0]
+        assert entries[name] == dict(name=name, row=0, declared=declared, built=built,
+                                     difference=built - declared)
+        assert abs(built - declared) > record["timing_tolerance_s"]
+    on_grid = dr.pgse([0, 0, 1], 0.012, 0.0399, bvalues=1e9, TE=0.075, n_t=1001, slew_rate=np.inf)
+    assert on_grid.build_record["timing_adjustments"] == []
 
 
 def test_a_row_with_no_pair_states_nan():
-    e = dr.pgse(DIRS, 5e-3, 12e-3, bvalues=[0.0, 1e9], n_t=500, slew_rate=200.0).encoding
+    seq = dr.pgse(DIRS, 5e-3, 12e-3, bvalues=[0.0, 1e9], n_t=500, slew_rate=200.0)
+    e = seq.encoding
     assert np.isnan(e.delta_built[0]) and np.isnan(e.Delta_built[0])
     assert np.isfinite(e.delta_built[1]) and np.isfinite(e.Delta_built[1])
+    assert np.isnan(e.delta[0]) and np.isnan(e.Delta[0])
+    simulated, _ = to_gradient_array(seq)
+    assert not np.any(simulated[0])
+    assert np.any(simulated[1])
 
 
 def test_the_built_timings_survive_the_encodings_round_trips():
@@ -141,20 +206,55 @@ def test_the_built_timings_survive_the_encodings_round_trips():
         tol = 2 * float(np.spacing(np.float32(np.abs(view.G).max()))) / 200.0 + 8 * np.spacing(last)
         assert abs(width - e.delta_built[0]) <= tol and abs(sep - e.Delta_built[0]) <= tol
     square = instantaneous(seq)                                          # the build_spec rebuilt at infinite slew
-    width, sep, _ = _measured(square, 0)
+    width, sep, _ = _measured(square, 0, square=True)
     assert square.encoding.delta_built[0] == pytest.approx(width, abs=1e-15)
     assert square.encoding.Delta_built[0] == pytest.approx(sep, abs=1e-15)
 
 
-def test_the_other_families_state_no_built_pair():
-    sq = dr.pgse([[0, 0, 1]], 5e-3, 12e-3, bvalues=[1e9], n_t=500, slew_rate=np.inf)
+def test_sequences_without_a_pulsed_pair_state_no_lobe_width():
     others = [dr.ogse([[0, 0, 1]], 50.0, 0.02, bvalues=[1e9], n_t=500),
-              dr.gre(0.04, gradient_directions=[[0, 0, 1]], bvalues=[1e8], delta=5e-3, Delta=10e-3, n_t=500),
-              dr.cpmg(2, 0.004),
+              dr.ste(0.02, bvalues=[1e9], n_t=500, slew_rate=np.inf),
+              dr.pte([0, 0, 1], 0.02, bvalues=[1e9], n_t=500, slew_rate=np.inf)]
+    for seq in others:
+        assert seq.encoding.delta is None
+        assert seq.encoding.delta_built is None and seq.encoding.Delta_built is None
+    for seq in others[1:]:
+        assert seq.encoding.Delta is None
+        assert seq.encoding.gradient_duration[0] == 0.02
+
+
+def test_the_other_pairs_state_built_timings():
+    sq = dr.pgse([[0, 0, 1]], 5e-3, 12e-3, bvalues=[1e9], n_t=500, slew_rate=np.inf)
+    others = [dr.gre(0.04, gradient_directions=[[0, 0, 1]], bvalues=[1e8], delta=5e-3, Delta=10e-3, n_t=500),
+              dr.cpmg(2, 0.004, bvalues=1e7),
               dr.splice([[1.0, 0.0, 0.0]], 15e-3, 25e-3, 3, 10e-3, bvalues=[1e9], TE_prep=80e-3, beta_deg=150.0,
                         n_t_per_echo=40),
-              dr.ste(0.02, bvalues=[1e9], n_t=500, slew_rate=np.inf),
               fexi([1.0, 0.0, 0.0], 4e-3, 10e-3, 0.1, b_f=[1e9], bvalues=[0.8e9], dt=1e-5, slew_rate=np.inf),
               from_waveform(np.asarray(sq.G_eff), sq.dt, [[0, 0, 1]], delta=5e-3, Delta=12e-3)]
     for seq in others:
-        assert seq.encoding.delta_built is None and seq.encoding.Delta_built is None, seq.family
+        width, sep, _ = _measured(seq, 0, square=seq.family == "fexi")
+        assert seq.encoding.delta[0] == pytest.approx(width, abs=1e-15), seq.family
+        assert seq.encoding.Delta[0] == pytest.approx(sep, abs=1e-15), seq.family
+
+
+def test_imported_pgste_measures_the_lobes_separately_from_the_rf_times():
+    G = np.zeros((28, 3))
+    G[2:6, 2] = G[20:24, 2] = 0.03
+    seq = from_pgste_waveform(G, 1e-3, store_idx=8, recall_idx=19)
+    assert seq.encoding.delta[0] == pytest.approx(0.004, abs=1e-15)
+    assert seq.encoding.Delta[0] == pytest.approx(0.018, abs=1e-15)
+
+
+@pytest.mark.parametrize("shape", ["trapezoid", "cosine"])
+def test_ogse_delta_measures_block_onsets_instead_of_adjacent_lobes(shape):
+    seq = dr.ogse([0, 0, 1], 50.0, 0.02, Delta=0.027, shape=shape, bvalues=1e8, TE=0.061, n_t=300)
+    g = seq.G_eff[0, :, 2].astype(np.float64)
+    i_refocus = round(seq.n_t / 2)
+    first = _crossings(g[:i_refocus], seq.dt)[0][0]
+    second = _crossings(g[i_refocus:], seq.dt)[0][0] + i_refocus * seq.dt
+    e = seq.encoding
+    assert e.Delta[0] == pytest.approx(second - first, abs=1e-15)
+    entries = {item["name"]: item for item in seq.build_record["timing_adjustments"]}
+    assert entries["Delta"]["declared"] == 0.027
+    assert entries["Delta"]["built"] == e.Delta[0]
+    assert e.gradient_duration[0] == 0.02
