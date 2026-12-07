@@ -184,32 +184,37 @@ def test_build_record_reports_off_grid_timings_by_name():
     assert on_grid.build_record["timing_adjustments"] == []
 
 
-def test_a_row_with_no_pair_states_its_declared_timing():
-    # 0.3.2 stated NaN here and a consumer reading delta/Delta on the b = 0 row produced a non-finite signal; a row
-    # with no built pair states its DECLARED timing, finite, and the build record names it
+def test_a_row_with_no_pair_states_the_built_timing_of_its_declared_pulse():
+    # 0.3.2 stated NaN here; 0.3.3 stated the declaration, which differs from its siblings' built timing and moved the
+    # b = 0 shell in a consumer's shell table. A row with no built pair states the built timing of the rows that share its
+    # declared pulse, and the build record names the row it was taken from.
     seq = dr.pgse(DIRS, 5e-3, 12e-3, bvalues=[0.0, 1e9], n_t=500, slew_rate=200.0)
     e = seq.encoding
-    assert e.delta[0] == 5e-3 and e.Delta[0] == 12e-3
+    assert e.delta[0] == e.delta[1] and e.Delta[0] == e.Delta[1]
     assert e.delta_built[0] == e.delta[0] and e.Delta_built[0] == e.Delta[0]
-    assert np.isfinite(e.delta[1]) and np.isfinite(e.Delta[1])
     notes = [a for a in seq.build_record["timing_adjustments"] if a["row"] == 0]
     assert {a["name"] for a in notes} == {"delta", "Delta"}
-    assert all(a.get("note") == "no built pair: declared timing stated" and a["built"] is None for a in notes)
+    assert all(a["built"] is None and a["from_row"] == 1 and a["stated"] == getattr(e, a["name"])[1] for a in notes)
     simulated, _ = to_gradient_array(seq)
     assert not np.any(simulated[0])
     assert np.any(simulated[1])
 
 
-@pytest.mark.parametrize("delta, Delta", [(12e-3, 40e-3), (10e-3, 20e-3)])
-def test_no_stated_timing_is_ever_nan(delta, Delta):
-    """Every stated pulse scalar is finite, b = 0 rows included (the consumers' rows at q = 0)."""
-    seq = dr.pgse(np.tile(DIRS[:1], (4, 1)), delta, Delta, bvalues=[0.0, 0.0, 1e9, 2e9], n_t=1000)
+@pytest.mark.parametrize("delta, Delta, slew", [(12e-3, 40e-3, np.inf), (10e-3, 20e-3, np.inf), (12e-3, 40e-3, 200.0)])
+def test_one_declared_pulse_states_one_timing_on_every_row(delta, Delta, slew):
+    """Every row of one declared pulse states the same delta and Delta, b = 0 rows included, so a consumer grouping rows by
+    their stated timings (the shell table) finds the declaration's grouping and order; every stated scalar is finite."""
+    seq = dr.pgse(np.tile(DIRS[:1], (5, 1)), delta, Delta, bvalues=[0.0, 0.0, 1e9, 2e9, 3e9], n_t=1000, slew_rate=slew)
     e = seq.encoding
     for name in ("delta", "Delta", "delta_built", "Delta_built", "qvalues", "bvalues"):
         v = getattr(e, name, None)
         if v is not None:
             assert np.all(np.isfinite(np.asarray(v, np.float64))), name
-    assert np.all(e.delta[:2] == delta) and np.all(e.Delta[:2] == Delta)
+    if np.isinf(slew):                                   # square lobes: every built row has the same width and onset
+        assert len(set(np.asarray(e.delta).tolist())) == 1 and len(set(np.asarray(e.Delta).tolist())) == 1
+    for row in (0, 1):                                   # the b = 0 rows state a built value of their own pulse
+        assert e.delta[row] in set(np.asarray(e.delta[2:]).tolist())
+        assert e.Delta[row] in set(np.asarray(e.Delta[2:]).tolist())
 
 
 def test_the_built_timings_survive_the_encodings_round_trips():
@@ -275,3 +280,17 @@ def test_ogse_delta_measures_block_onsets_instead_of_adjacent_lobes(shape):
     assert entries["Delta"]["declared"] == 0.027
     assert entries["Delta"]["built"] == e.Delta[0]
     assert e.gradient_duration[0] == 0.02
+
+
+@pytest.mark.parametrize("shape", ["cosine", "trapezoid"])
+def test_ogse_b0_rows_state_a_finite_delta_from_their_siblings(shape):
+    # 0.3.2-0.3.3: an OGSE built without a declared Delta stated NaN on its b = 0 rows (no lobes, no block onsets), and a
+    # consumer grouping rows by their timings put those rows into the wrong shell. Every OGSE row now states a finite
+    # Delta; the b = 0 rows take their siblings' built separation.
+    seq = dr.ogse(np.tile(DIRS[:1], (4, 1)), [0.0, 0.0, 50.0, 100.0], 0.02, shape=shape,
+                  bvalues=[0.0, 0.0, 2e8, 4e8], n_t=1000)
+    D = np.asarray(seq.encoding.Delta, np.float64)
+    assert np.all(np.isfinite(D))
+    assert D[0] == D[1] and D[0] in set(D[2:].tolist())
+    notes = [a for a in seq.build_record["timing_adjustments"] if a["name"] == "Delta" and a["row"] in (0, 1)]
+    assert len(notes) == 2 and all(a["built"] is None and a["from_row"] >= 2 for a in notes)

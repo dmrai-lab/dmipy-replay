@@ -153,7 +153,7 @@ def ogse(gradient_directions, oscillation_frequency, gradient_duration, *, shape
         span=lambda m, g: sigma_[m] if shaped[m] else 0.0, sample=sample,
         encoding=lambda g, te, te_min: dict(oscillation_frequency=f_, gradient_duration=sigma_,
                                             n_oscillation_cycles=np.where(shaped, f_ * sigma_, 0.0),
-                                            Delta=None if Delta is None else sigma_ + gap_,
+                                            Delta=sigma_ + gap_,  # always declared: a b = 0 row then states its siblings' built Delta
                                             gradient_rise_time=np.array([eps(m, g[m]) for m in range(n_m)])),
         build_spec=('ogse', dict(gradient_directions=gradient_directions, oscillation_frequency=oscillation_frequency,
                                  gradient_duration=gradient_duration, shape=shape, Delta=Delta, bvalues=bvalues,

@@ -647,29 +647,52 @@ def pair_timings(G_eff, dirs, dt, *, square=False, require_pair=False):
 
 
 def _state_timings(fields, **built_timings):
-    """Replace declared timings in the encoding and record differences in seconds, by field and row."""
-    declarations = {}
-    adjustments = []
+    """Replace declared timings in the encoding with the BUILT ones and record differences in seconds, by field and row.
+
+    A row with no built pair (b = 0, no lobes) states the built timing of the rows that share its DECLARED pulse (the same
+    declared value of every timing given), so each declared pulse states one consistent value and a consumer that groups
+    rows by their stated timings (the shell table) groups them as the declaration did. Among those siblings the value
+    nearest their median is taken (an actual built value; ties to the lower row) and its row is recorded. Only when no
+    row of that declaration was built is the declared value stated, by name. A stated scalar is never NaN."""
+    declarations, adjustments = {}, []
+    declared = {name: (None if fields.get(name) is None else
+                       np.broadcast_to(np.asarray(fields[name], np.float64), np.shape(built)).copy())
+                for name, built in built_timings.items()}
+    given = [name for name in built_timings if declared[name] is not None]
+    n = len(next(iter(built_timings.values()))) if built_timings else 0
+    pulse = [tuple(float(declared[name][row]) for name in given) for row in range(n)]
     for name, built in built_timings.items():
-        declared = fields.get(name)
-        stated = np.array(built, dtype=np.float64, copy=True)
+        built = np.asarray(built, np.float64)
+        stated = built.copy()
         fields[name] = stated
-        if declared is None:
+        if declared[name] is None:
+            if not np.all(np.isfinite(built)):
+                rows = np.flatnonzero(~np.isfinite(built)).tolist()
+                raise ValueError(f"built timing {name!r} is not finite on rows {rows[:8]} and has no declaration to "
+                                 f"state there: a builder must declare {name!r} for every row it builds it on")
             continue
-        declared = np.broadcast_to(np.asarray(declared, np.float64), stated.shape)
-        declarations[name] = declared.tolist()
-        for row, (requested, played) in enumerate(zip(declared, built)):
+        declarations[name] = declared[name].tolist()
+        for row in range(n):
+            requested, played = float(declared[name][row]), float(built[row])
             if not np.isfinite(played):
-                # a row with no built pair (b = 0, no lobes) states its DECLARED timing: a stated scalar is never NaN,
-                # and a consumer that reads delta/Delta on a q = 0 row gets the declaration it was built from
-                stated[row] = requested
-                adjustments.append(dict(name=name, row=row, declared=float(requested), built=None, difference=None,
-                                        note="no built pair: declared timing stated"))
+                siblings = [r for r in range(n) if r != row and pulse[r] == pulse[row] and np.isfinite(built[r])]
+                if siblings:
+                    vals = np.array([built[r] for r in siblings])
+                    med = float(np.median(vals))
+                    pick = min(siblings, key=lambda r: (abs(built[r] - med), r))
+                    stated[row] = built[pick]
+                    adjustments.append(dict(name=name, row=row, declared=requested, built=None, difference=None,
+                                            stated=float(built[pick]), from_row=int(pick),
+                                            note="no built pair: the built timing of a row of the same declared pulse stated"))
+                else:
+                    stated[row] = requested
+                    adjustments.append(dict(name=name, row=row, declared=requested, built=None, difference=None,
+                                            stated=requested,
+                                            note="no built pair and no built row of this declared pulse: declared timing stated"))
                 continue
             difference = played - requested
             if abs(difference) > _TIMING_ATOL:
-                adjustments.append(dict(name=name, row=row, declared=float(requested), built=float(played),
-                                        difference=float(difference)))
+                adjustments.append(dict(name=name, row=row, declared=requested, built=played, difference=float(difference)))
     return dict(timing_tolerance_s=_TIMING_ATOL, declared_timings=declarations, timing_adjustments=adjustments)
 
 

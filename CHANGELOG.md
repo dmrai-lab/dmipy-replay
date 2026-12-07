@@ -3,6 +3,22 @@
 All notable changes are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.3.4] - 2026-12-07
+
+### Fixed
+
+- A row with no built pulsed pair (a b = 0 row) states the BUILT timing of the rows that share its declared pulse, so
+  every row of one declared pulse states one `delta` and one `Delta`. 0.3.3 stated the declaration there, which differs
+  from its siblings' built timing (for a 12 ms square PGSE at the default step, 12 vs 11.936937 ms). A consumer that
+  groups rows by their stated timings then moved the b = 0 shell, for example from first to last in a shell table.
+  The build record names the row the value was taken from (`from_row`). The declaration is stated only when no row of
+  that pulse was built. The played waveforms are unchanged.
+- OGSE b = 0 rows state a finite `Delta`. Since 0.3.2 an OGSE built without a declared `Delta` stated NaN there
+  (a b = 0 row has no gradient blocks to measure), and a consumer grouping rows by their timings put those rows into
+  the wrong shell. `ogse` now always declares `Delta` (the block-onset separation, gradient duration plus gap), so
+  those rows state their siblings' built value.
+- A built timing that is not finite and has no declaration is refused, naming the rows, instead of being stated.
+
 ## [0.3.3] - 2026-12-07
 
 ### Fixed
