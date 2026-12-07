@@ -330,7 +330,7 @@ def fexi(gradient_directions, delta, Delta, t_m, *, b_f, bvalues, dt, slew_rate=
     record = _state_timings(fields, delta=width, Delta=separation)
     enc = Encoding(bvalues=b_from_gradient(played, dt),
                    gradient_directions=dirs, TE=np.full(n_m, TE),
-                   delta_built=width, Delta_built=separation,
+                   delta_built=fields["delta"], Delta_built=fields["Delta"],
                    tau_perp_SE=np.full(n_m, TE - n_m_mix * dt), ramp_time=eps_, minimum_te=TE_min, te_auto=True,
                    ste_flip_angles=(a1, a2, a3), **fields)
     seq = ScannerSequence(
@@ -718,7 +718,7 @@ def from_pgste_waveform(G, dt, *, store_idx, recall_idx, gradient_directions=Non
     return ScannerSequence(
         G=G, dt=dt, rf=schedule, timing=timing, family='pgste',
         encoding=Encoding(bvalues=bvalues_num, gradient_directions=gradient_directions, TE=TE_,
-                          delta_built=width, Delta_built=separation, minimum_te=T_total,
+                          delta_built=fields["delta"], Delta_built=fields["Delta"], minimum_te=T_total,
                           te_auto=te_auto, ste_flip_angles=(a1, a2, a3), **fields),
         build_record=record,
         build_spec=('from_pgste_waveform', dict(G=G, dt=dt, store_idx=store_idx, recall_idx=recall_idx,

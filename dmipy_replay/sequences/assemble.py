@@ -624,6 +624,7 @@ def pair_timings(G_eff, dirs, dt, *, square=False, require_pair=False):
     steps. With ``square=None``, detect square pairs by their constant within-lobe amplitudes.
     Ramped lobes use linear interpolation of signed samples through each half-peak crossing.
     Rows with no pair have NaN timings. With ``require_pair``, rows with additional lobes also have NaN timings.
+    (:func:`assemble` then states such a row's DECLARED timing, never NaN; see ``_state_timings``.)
     """
     G_eff = np.asarray(G_eff, np.float64)
     n_m = G_eff.shape[0]
@@ -651,17 +652,24 @@ def _state_timings(fields, **built_timings):
     adjustments = []
     for name, built in built_timings.items():
         declared = fields.get(name)
-        fields[name] = built
+        stated = np.array(built, dtype=np.float64, copy=True)
+        fields[name] = stated
         if declared is None:
             continue
-        declared = np.broadcast_to(declared, built.shape)
+        declared = np.broadcast_to(np.asarray(declared, np.float64), stated.shape)
         declarations[name] = declared.tolist()
         for row, (requested, played) in enumerate(zip(declared, built)):
+            if not np.isfinite(played):
+                # a row with no built pair (b = 0, no lobes) states its DECLARED timing: a stated scalar is never NaN,
+                # and a consumer that reads delta/Delta on a q = 0 row gets the declaration it was built from
+                stated[row] = requested
+                adjustments.append(dict(name=name, row=row, declared=float(requested), built=None, difference=None,
+                                        note="no built pair: declared timing stated"))
+                continue
             difference = played - requested
-            if not np.isfinite(played) or abs(difference) > _TIMING_ATOL:
-                adjustments.append(dict(name=name, row=row, declared=float(requested),
-                                        built=float(played) if np.isfinite(played) else None,
-                                        difference=float(difference) if np.isfinite(played) else None))
+            if abs(difference) > _TIMING_ATOL:
+                adjustments.append(dict(name=name, row=row, declared=float(requested), built=float(played),
+                                        difference=float(difference)))
     return dict(timing_tolerance_s=_TIMING_ATOL, declared_timings=declarations, timing_adjustments=adjustments)
 
 
@@ -830,7 +838,7 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
         stored = np.asarray(G, np.float32).astype(np.float64)           # the samples the sequence holds (float32)
         width, separation = pair_timings(stored * sign, dirs, dt, square=True if square else None)
         record = _state_timings(extra, delta=width, Delta=separation)
-        extra.update(delta_built=width, Delta_built=separation)
+        extra.update(delta_built=extra["delta"], Delta_built=extra["Delta"])
     elif state_block:
         separation = _block_onset_separation(G.astype(np.float32), dirs, dt, bounds, square)
         record = _state_timings(extra, Delta=separation)

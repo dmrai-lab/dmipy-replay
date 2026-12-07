@@ -3,6 +3,16 @@
 All notable changes are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 the project follows [Semantic Versioning](https://semver.org/).
 
+## [0.3.3] - 2026-12-07
+
+### Fixed
+
+- A row with no built pulsed pair (a b = 0 row, or any row whose waveform has no two lobes along its direction) states
+  its DECLARED `delta` and `Delta` (and the same in `delta_built` / `Delta_built`), never NaN. 0.3.2 stated NaN there,
+  and a consumer that reads `delta`/`Delta` on a q = 0 row produced a non-finite signal for the whole acquisition. The
+  build record names each such row: `timing_adjustments` entries with `built: null` and
+  `note: "no built pair: declared timing stated"`. The played waveforms are unchanged.
+
 ## [0.3.2] - 2026-12-07
 
 - Pulsed encodings now state the built half-amplitude width as `Encoding.delta` and the separation between

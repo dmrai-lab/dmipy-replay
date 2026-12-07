@@ -184,15 +184,32 @@ def test_build_record_reports_off_grid_timings_by_name():
     assert on_grid.build_record["timing_adjustments"] == []
 
 
-def test_a_row_with_no_pair_states_nan():
+def test_a_row_with_no_pair_states_its_declared_timing():
+    # 0.3.2 stated NaN here and a consumer reading delta/Delta on the b = 0 row produced a non-finite signal; a row
+    # with no built pair states its DECLARED timing, finite, and the build record names it
     seq = dr.pgse(DIRS, 5e-3, 12e-3, bvalues=[0.0, 1e9], n_t=500, slew_rate=200.0)
     e = seq.encoding
-    assert np.isnan(e.delta_built[0]) and np.isnan(e.Delta_built[0])
-    assert np.isfinite(e.delta_built[1]) and np.isfinite(e.Delta_built[1])
-    assert np.isnan(e.delta[0]) and np.isnan(e.Delta[0])
+    assert e.delta[0] == 5e-3 and e.Delta[0] == 12e-3
+    assert e.delta_built[0] == e.delta[0] and e.Delta_built[0] == e.Delta[0]
+    assert np.isfinite(e.delta[1]) and np.isfinite(e.Delta[1])
+    notes = [a for a in seq.build_record["timing_adjustments"] if a["row"] == 0]
+    assert {a["name"] for a in notes} == {"delta", "Delta"}
+    assert all(a.get("note") == "no built pair: declared timing stated" and a["built"] is None for a in notes)
     simulated, _ = to_gradient_array(seq)
     assert not np.any(simulated[0])
     assert np.any(simulated[1])
+
+
+@pytest.mark.parametrize("delta, Delta", [(12e-3, 40e-3), (10e-3, 20e-3)])
+def test_no_stated_timing_is_ever_nan(delta, Delta):
+    """Every stated pulse scalar is finite, b = 0 rows included (the consumers' rows at q = 0)."""
+    seq = dr.pgse(np.tile(DIRS[:1], (4, 1)), delta, Delta, bvalues=[0.0, 0.0, 1e9, 2e9], n_t=1000)
+    e = seq.encoding
+    for name in ("delta", "Delta", "delta_built", "Delta_built", "qvalues", "bvalues"):
+        v = getattr(e, name, None)
+        if v is not None:
+            assert np.all(np.isfinite(np.asarray(v, np.float64))), name
+    assert np.all(e.delta[:2] == delta) and np.all(e.Delta[:2] == Delta)
 
 
 def test_the_built_timings_survive_the_encodings_round_trips():
