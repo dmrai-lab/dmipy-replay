@@ -20,8 +20,9 @@ classifiers = [
 requires-python = ">=3.10"
 # 2.0 is the oldest numpy the test suite passes on (np.trapezoid is new in 2.0; the suite was run on numpy 2.0.0);
 # dmipy-analytic holds the forms (the constants, the harmonic basis, the orientation forms, the extended phase graph)
-# and imports with numpy alone
-dependencies = ["numpy>=2.0", "dmipy-analytic>=3,<4"]
+# and imports with numpy alone. zstandard is the ONE zstd frame reader/writer of the bitshuffle-zstd-3/1 codec,
+# imported lazily at the first coded-block decode; no other zstd implementation is bound.
+dependencies = ["numpy>=2.0", "dmipy-analytic>=3,<4", "zstandard>=0.25"]
 
 keywords = ["diffusion MRI", "Monte Carlo", "replay pack", "Pulseq", "simulation"]
 
@@ -46,4 +47,5 @@ include = ["dmipy_replay*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--durations=25 --durations-min=1.0"
+addopts = "--durations=25 --durations-min=1.0 --strict-markers"
+markers = ["x64_exact: compares computed floating-point values to a frozen bit-exact reference"]

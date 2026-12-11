@@ -112,3 +112,23 @@ def test_reapplying_the_cap_never_raises_the_faulty_build_above_its_floor(monkey
     monkeypatch.setattr(threadpoolctl, "threadpool_limits", lambda **k: calls.append(k))
     _blas._cap_blas(8)
     assert calls == [dict(limits=_blas.SAFE_THREADS, user_api="blas")]
+
+
+def test_the_default_cap_follows_the_cpu_affinity_not_the_host(monkeypatch):
+    """A CI runner pinned to 4 CPUs on a 12-CPU host gets a default cap of 4."""
+    import os
+    from dmipy_replay import _blas
+    monkeypatch.delenv(_blas.ENV_VAR, raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: 12)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {0, 1, 2, 3}, raising=False)
+    assert _blas.usable_cpus() == 4
+    assert _blas.cpu_threads() == 4
+
+
+def test_the_default_cap_falls_back_to_the_cpu_count_without_affinity(monkeypatch):
+    import os
+    from dmipy_replay import _blas
+    monkeypatch.delenv(_blas.ENV_VAR, raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: 6)
+    monkeypatch.delattr(os, "sched_getaffinity", raising=False)
+    assert _blas.cpu_threads() == 6

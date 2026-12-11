@@ -3,8 +3,10 @@ working memory bounded by the chunk's rows, and a prefix read refused unless the
 
 Every comparison checks exact equality against the same functions applied to the whole column decoded at once.
 The stored reference values are checked in ``test_weights_parity.py`` and ``test_weights_mixtures.py``."""
+import hashlib
 import json
 import tracemalloc
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -162,10 +164,11 @@ def test_shared_node_blocks_read_in_chunks_equal_the_whole_column():
         assert np.array_equal(np.exp(whole.logv[0, 0]), m)
 
 
-def test_the_working_memory_of_a_read_is_bounded_by_its_chunks_rows():
-    """The peak (tracemalloc) of a read of the 24 000-walker column of the one-rung fixture (6 chunks of 4 096 walkers)
-    is at most ``ROW_BYTES`` per row of its largest chunk plus ``WALKER_BYTES`` per walker plus 1 MB of small objects."""
-    enc = wc.load(DATA / "sparse_trials.npz")
+def test_the_working_memory_of_a_read_is_bounded_by_its_chunks_rows(monkeypatch):
+    """Bound the incremental peak of a warmed read, and check that decoded rows are released as storage advances."""
+    path = DATA / "sparse_trials.npz"
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == "98fd433bc5648530dafb4990b844253b57dea604d162e119b5a9c3ffb3ecf5c1"
+    enc = wc.load(path)
     w = WeightsColumn(enc)
     tab = np.full((len(enc.header["band_edges"]) - 1, 1), 0.3)
     dur = float(enc.header["band_edges"][-1]) * w.step_s
@@ -173,11 +176,35 @@ def test_the_working_memory_of_a_read_is_bounded_by_its_chunks_rows():
     edges = wc.walker_chunks(w.n_walkers, enc.header["chunk_walkers"])
     rows = max(len(wc.decode_chunk(enc, level, (0,), c, int(edges[c + 1] - edges[c])).walker) for c in range(len(edges) - 1))
     w.read(tab, dur)                                                          # warm
-    tracemalloc.start()
-    w.read(tab, dur)
-    peak = tracemalloc.get_traced_memory()[1]
-    tracemalloc.stop()
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    try:
+        # A caller may already be tracing. Discard its earlier peaks and exclude the live heap at read entry.
+        baseline, _ = tracemalloc.get_traced_memory()
+        tracemalloc.reset_peak()
+        w.read(tab, dur)
+        peak = tracemalloc.get_traced_memory()[1] - baseline
+    finally:
+        if not tracing:
+            tracemalloc.stop()
     assert len(edges) - 1 == 6 and peak <= wr.ROW_BYTES * rows + wr.WALKER_BYTES * w.n_walkers + 1e6, (peak, rows)
+
+    # The byte budget also covers decoder scratch. Check decoded storage lifetimes independently of that slack.
+    decoded_modes = []
+    decode = wc.chunk_column
+
+    def track_chunk(*args):
+        # Assigning the newly decoded chunk can briefly overlap with the immediately preceding chunk.
+        assert all(modes() is None for modes in decoded_modes[:-1]), "a completed storage chunk is still held"
+        chunk = decode(*args)
+        decoded_modes.append(weakref.ref(chunk.U))
+        return chunk
+
+    monkeypatch.setattr(wc, "chunk_column", track_chunk)
+    w.read(tab, dur)
+    assert len(decoded_modes) == len(edges) - 1
+    assert all(modes() is None for modes in decoded_modes)
 
 
 def test_the_cell_terms_of_distinct_values_are_those_of_every_row():

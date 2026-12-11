@@ -57,6 +57,26 @@ def pose_rotation(pose):
     return pose.rotation
 
 
+def whole_cell_grid(meta):
+    """The declared substrate-spanning fidelity grid, if the pack has one."""
+    fidelity = meta.get("fidelity") or {}
+    grid = (fidelity.get("per_voxel") or {}).get("grid")
+    if isinstance(grid, dict) and grid.get("shape") in ([1, 1, 1], (1, 1, 1)):
+        return grid
+    return None
+
+
+def _check_voxel_resolution(pack, grid):
+    certified = whole_cell_grid(pack.meta)
+    if certified is None:
+        return
+    have = np.asarray(certified["voxel_size_m"])
+    want = np.asarray(grid.voxel_size_m)
+    if np.any(want < have):
+        raise ValueError(f"voxel_finer_than_certified: requested voxel size {grid.voxel_size_m} m; "
+                         f"the certificate covers the whole cell of size {tuple(have.tolist())} m")
+
+
 class PartitionPhantom(Phantom):
     """One walk, cut into voxels (RPH.md partition addressing). Built by :meth:`Phantom.partition`.
 
@@ -272,11 +292,16 @@ class PartitionPhantom(Phantom):
         given, and otherwise is the uniform precession through the acquisition's gate, as for a composed
         phantom. A dense volume, as :meth:`Phantom.replay`. Each substrate replays at its own declared
         :class:`~dmipy_replay.spec.tissue.Tissue`; ``scanner`` is the static field (a ScannerLimits or tesla); the pose is
-        this phantom's own (:meth:`with_pose`).
+        this phantom's own (:meth:`with_pose`). For a pack certified on one substrate-spanning voxel, a finer
+        voxel is refused as ``voxel_finer_than_certified``.
         """
         g = self._need_grid(seq)
         if getattr(seq, "prescription", None) is not None and seq.prescription.axes != g.axes:
             raise ValueError(f"the acquisition is prescribed on axes {seq.prescription.axes!r} and the grid on {g.axes!r}")
+        given = {self.index_of(k): v for k, v in (packs or {}).items()}
+        for i, s in enumerate(self.substrates):
+            if isinstance(s, PackSubstrate):
+                _check_voxel_resolution(given.get(i, s.pack), g)
         vi, walker_row, W, frac = self._weights(g)
         n = vi.shape[0]
         maps = {k: self._map_on(v, k, g, vi) for k, v in (("transmit", transmit), ("off_resonance", off_resonance),
@@ -284,7 +309,6 @@ class PartitionPhantom(Phantom):
         R = self.pose.rotation
         orientation = None if self.pose.is_identity else R
         S = None
-        given = {self.index_of(k): v for k, v in (packs or {}).items()}
         bloch = maps["transmit"] is not None
         for i, s in enumerate(self.substrates):
             if not isinstance(s, PackSubstrate):
@@ -346,7 +370,8 @@ class PartitionPhantom(Phantom):
         cell before they are binned (:func:`start_voxels`, the pose's rotation applied after the wrap on a grid in the
         bore), so a walker seeded in a lumen across the cell's face lands where its periodic image lies; a walker still
         in no voxel, a voxel with no walker or with one, and a voxel's refused plan refuse the WHOLE read by name, naming
-        every walker or voxel concerned: no partial map is served.
+        every walker or voxel concerned: no partial map is served. A read finer than a declared whole-cell
+        fidelity grid is refused as ``voxel_finer_than_certified``.
 
         The partition read is that of its one pack's walkers at the substrate's own tissue with ``kappa_target``, the
         pose's orientation, ``v_budget``, ``weights_tol``, ``strata``, ``tol``, ``K``, ``modes``, ``floor_max`` and
@@ -373,6 +398,7 @@ class PartitionPhantom(Phantom):
             raise ValueError(f"the acquisition is prescribed on axes {seq.prescription.axes!r} and the grid on {g.axes!r}")
         s = self.packs[0]
         pk = s.pack
+        _check_voxel_resolution(pk, g)
         sub = pk.meta.get("substrate")
         if sub is None:
             raise ValueError(f"{s!r}: the pack embeds no substrate, so its cell (the domain the starts wrap in) is unknown")

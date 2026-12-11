@@ -404,8 +404,10 @@ def test_served_observables_label_heavy_tails(monkeypatch, seq, khat):
             assert plan.served and stated["counts"]["khat"] == khat
             if khat >= 0.5:
                 assert stated["heavy_tail"] == plan.heavy_tail == (
-                    "the weights' tail index is >= 1/2, so the variance is not finite and the stated floor is an "
-                    "estimate, not a finite-variance SD"
+                    "the weights' tail shape k-hat is between 0.5 and 0.7, so their variance may not be finite and "
+                    "the stated floor is the sample's standard error, not a finite-variance SD; measured on 539 such "
+                    "reads of a 30-cell pack, 95 % intervals from this standard error covered a full-N reference in "
+                    "0.974 / 0.953 of sub-reads at N/4 / N/16, against nominal 0.976 / 0.957 (docs/research/psis.md)"
                 )
             else:
                 assert plan.heavy_tail is None and "heavy_tail" not in stated

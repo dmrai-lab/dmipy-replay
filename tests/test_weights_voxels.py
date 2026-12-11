@@ -88,6 +88,46 @@ def test_one_voxel_holding_every_walker_is_the_cell_read_bit_for_bit(pack, seq):
     assert v.weights.v_raw_groups[0] == c.weights.v_raw
 
 
+@pytest.fixture
+def whole_cell_pack(tmp_path):
+    from dmipy_replay.replay.container import read_safetensors, write_safetensors
+
+    arrays, header = read_safetensors(PACK)
+    meta = json.loads(header["rpk"])
+    domain = meta["substrate"]["domain"]
+    lo, hi = np.asarray(domain["box_min"]), np.asarray(domain["box_max"])
+    cell_grid = Grid(shape=(1, 1, 1), voxel_size_m=hi - lo, origin_m=(hi + lo) / 2)
+    meta["fidelity"]["per_voxel"] = dict(grid=cell_grid.to_meta(), floor_median=meta["fidelity"]["floor_max"])
+    path = tmp_path / "whole-cell.rpk"
+    write_safetensors(path, arrays, dict(header, rpk=json.dumps(meta)))
+    return dr.read_rpk(path), cell_grid
+
+
+@pytest.mark.parametrize("weighted", [False, True], ids=["plain", "weighted"])
+def test_whole_cell_fidelity_refuses_a_finer_partition_grid(whole_cell_pack, seq, weighted):
+    pk, cell_grid = whole_cell_pack
+    reader = Phantom.partition(PackSubstrate(pk, m0=1.0), cell_grid)
+    # A single requested voxel can still be finer than the certified voxel.
+    x, y, z = cell_grid.voxel_size_m
+    finer = Grid(shape=(1, 1, 1), voxel_size_m=(x / 2, y, z), origin_m=cell_grid.origin_m)
+    def read(partition):
+        if weighted:
+            return partition.replay_weighted(seq, kappa_target=KAPPA_REF, **KW).signal
+        return partition.replay(seq)
+
+    assert np.all(np.isfinite(read(reader)))
+    with pytest.raises(ValueError, match=r"^voxel_finer_than_certified:"):
+        read(reader.regrid(grid=finer))
+
+
+def test_whole_cell_fidelity_refuses_a_direct_weighted_voxel_split(whole_cell_pack, seq):
+    pk, _ = whole_cell_pack
+    whole = voxels(pk, seq, np.zeros(pk.n_walkers, dtype=int), 1, kappa=KAPPA_REF)
+    np.testing.assert_array_equal(whole.signal[0], cell(pk, seq, kappa=KAPPA_REF).signal)
+    with pytest.raises(ValueError, match=r"^voxel_finer_than_certified:"):
+        voxels(pk, seq, tiles(pk, 2), 4, kappa=KAPPA_REF)
+
+
 @pytest.mark.parametrize("n", [2, 3])
 def test_the_cell_read_is_its_voxels_combined_by_their_weight_sums(pack, seq, n):
     c = cell(pack, seq)

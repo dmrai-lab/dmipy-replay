@@ -3,3 +3,6 @@ __pycache__/
 .pytest_cache/
 build/
 dist/
+
+# worker hand-back files (the pool writes them; never committed)
+.agent/

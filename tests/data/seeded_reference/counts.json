@@ -1,0 +1,27 @@
+{
+ "rule": "a test's counts",
+ "voxels": [
+  {
+   "v": 0,
+   "ijk": [
+    0,
+    0,
+    0
+   ],
+   "n_3term": 7,
+   "n_final": 8,
+   "n_sub": 0
+  },
+  {
+   "v": 1,
+   "ijk": [
+    1,
+    0,
+    0
+   ],
+   "n_3term": 8,
+   "n_final": 9,
+   "n_sub": 0
+  }
+ ]
+}

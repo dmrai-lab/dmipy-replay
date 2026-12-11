@@ -568,7 +568,7 @@ def position_ranges(arrays, name):
     for k in arrays:
         m = re.fullmatch(re.escape(name) + _RANGE_RE, k)
         if m:
-            out.append((int(m.group(1)), int(m.group(2)) if m.group(2) else 8 * np.asarray(arrays[k]).dtype.itemsize))
+            out.append((int(m.group(1)), int(m.group(2)) if m.group(2) else 8 * arrays[k].dtype.itemsize))
     return sorted(out)
 
 
@@ -661,7 +661,14 @@ def read_position_coeffs(arrays, axes=None, dtype=np.float64, *, cached=True, ba
     ``(axes, dtype)`` and the same read-only array returned by every later call, within the pack's decode budget
     (:class:`~dmipy_replay.replay.decoded.DecodedCache`); ``cached=False`` decodes afresh into a writable array. A plain
     ``dict`` decodes on every call.
+
+    Bands stored with subtractive dither (``compression.dither``, ``host_dither/1``) carry their rows' keys
+    (:data:`~dmipy_replay.replay.host_dither.POSITION_KEY`) and decode as ``(q - u) step``, and only within a route that
+    divides its read by the dither's attenuation (``host_dither_route`` elsewhere; :mod:`~dmipy_replay.replay.host_dither`).
     """
+    from .host_dither import POSITION_KEY, require_serving
+    if POSITION_KEY in arrays:
+        require_serving("the position bands")
     n_bands = position_shape(arrays)[1] - 2
     if bands is not None and not 0 <= int(bands) <= n_bands:
         raise ValueError(f"bands = {bands} is outside the {n_bands} bands the pack stores")
@@ -694,7 +701,11 @@ def _read_position_coeffs(arrays, axes, dtype, lo=0, hi=None):
     K_b = n_c - 2
     hi = K_b if hi is None else int(hi)
     lo = int(lo)
+    from .host_dither import POSITION_KEY, POSITION_STRIDE, HostCodingRefusal, stream
     if kind == "float":
+        if POSITION_KEY in arrays:
+            raise HostCodingRefusal("host_dither_record_unknown", "a dither record on position bands stored in the float "
+                                    "container: subtractive dither is stored on an integer container")
         cols = slice(0, 2 + hi) if lo == 0 else slice(2 + lo, 2 + hi)
         return np.stack([np.asarray(arrays[POSITION_AXES[i]][:, cols], dtype) for i in want], axis=2)
     table = np.asarray(arrays["pos_band_scale"], np.float64)                       # (n_blocks, n_axes, K)
@@ -704,14 +715,15 @@ def _read_position_coeffs(arrays, axes, dtype, lo=0, hi=None):
         raise KeyError(f"pos_band_scale holds {table.shape[0]} blocks but the pack carries no band_block")
     else:
         blk = None
-    ranges = position_ranges(arrays, POSITION_AXES[present[0]])
     lead = 2 if lo == 0 else 0
+    stride = int(arrays[POSITION_STRIDE]) if POSITION_STRIDE in arrays else K_b
+    U = stream(arrays[POSITION_KEY], len(present), stride, lo, hi) if POSITION_KEY in arrays else None   # host_dither/1
     out = np.empty((n_w, lead + hi - lo, len(want)), dtype)
     for j, i in enumerate(want):
         if lo == 0:
             out[:, :2, j] = np.asarray(arrays[f"{POSITION_AXES[i]}_ends"], np.float64)
         k0 = 0
-        for r, bits in ranges:
+        for r, bits in position_ranges(arrays, POSITION_AXES[i]):
             t = arrays[range_name(POSITION_AXES[i], r, bits)]
             m = int(t.shape[1]) if (bits in NATIVE_BITS or t.dtype.kind == "i") else min(int(t.shape[1]) * 8 // bits, K_b - k0)
             a0, a1 = max(k0, lo), min(k0 + m, hi)
@@ -719,6 +731,8 @@ def _read_position_coeffs(arrays, axes, dtype, lo=0, hi=None):
                 s = table[:, i, a0:a1]
                 q = _range_values(t, bits, a1 - a0, a0 - k0)
                 q *= (s[0] if blk is None else s[blk])
+                if U is not None:                                     # (q - u) step, u from the rows' keys
+                    q -= U[:, present.index(i), a0 - lo:a1 - lo] * (s[0] if blk is None else s[blk])
                 out[:, lead + a0 - lo:lead + a1 - lo, j] = q
             k0 += m
     return out
@@ -728,7 +742,7 @@ def _per_walker(key, arrays):
     """Whether tensor ``key`` holds one row per walker: everything but the band scale tables, the field grid and a
     per-voxel certificate (``voxel_ijk`` beside ``voxel_certificate`` is the certificate's rows)."""
     base = key.split("/")[-1]
-    if base.endswith("_band_scale") or base == "susc_path_scale" or base.startswith("susc_grid_"):
+    if base.endswith("_band_scale") or base in ("susc_path_scale", "pos_dither_stride") or base.startswith("susc_grid_"):
         return False
     return not (base == "voxel_certificate" or (base == "voxel_ijk" and "voxel_certificate" in arrays))
 

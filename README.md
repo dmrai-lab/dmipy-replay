@@ -81,6 +81,19 @@ from, and the bytes read against the bytes stored. The array a replay returns ca
 decode cut at the same depth, and each tensor selection is decoded once per pack and held
 (`pack.decode_budget`, `pack.release_decoded()`).
 
+Across CPUs the decode is the same to far below the codec step, but not always to the last bit. Measured over 675
+decoded arrays of the test fixtures, across the OpenBLAS core (the host's AVX-512 kernels against the Haswell ones),
+numpy's CPU dispatch on and off, and 1 or 2 BLAS threads, `log_w` moves by at most 4.4e-16 absolute (2⁻⁵¹; at most
+4.5e-12 of the codec step `delta`) and a served value (an image, a weighted signal, a plan's value, floor or terms) by
+at most the same 4.4e-16 absolute (numpy 2.4.6 and 2.5.5): about 11 orders of magnitude below the codec step. The causes are numpy's CPU-dispatched
+`exp`, `log`, `log1p`, `expm1`, float `**` and complex `abs`, and two OpenBLAS `@` products; summation order is not
+one, and the thread count moved nothing. Bit-for-bit equality of a decode (custody) is therefore a property of one
+pinned environment, the numpy dispatch targets, the BLAS core and the thread count, which a custody record states.
+`tests/test_decode_cross_setting_band.py` holds the decode to this band, with a stated 4x margin, under
+`OPENBLAS_CORETYPE=Haswell`, numpy's AVX-512 dispatch off, and both.
+
+The local reader decodes CLASS `one_step` position bands in x, y, z order with the existing bitshuffle reader and applies the pack's `pos_step` to each axis.
+
 A pack on the Hub need not be downloaded to be replayed:
 
 ```python
@@ -131,7 +144,8 @@ field, gradient non-linearity and concomitant fields per voxel (`ScannerLimits`)
 ## Acquisitions
 
 Every acquisition is a `ScannerSequence` (replay-pack-spec ACQUISITION.md): the physical gradient, the RF schedule,
-the readout. Builders cover the families (`pgse`, `pgste`, `fexi`, `ogse`, `cpmg`, `gre`, `ste`, `pte`, `splice`), and
+the readout. Builders cover the families (`pgse`, `pgste`, `fexi`, `ogse`, `cpmg`, `gre`, `mgre`, `ste`, `pte`,
+`splice`), and
 **Pulseq files are read natively**:
 
 ```python

@@ -1,0 +1,1 @@
+{"grid": {"shape": [1, 1, 1], "voxel_size_m": [6e-06, 4.8e-05, 4.8e-05], "origin_m": [3e-06, 0.0, 0.0], "isocenter_m": [3e-06, 0.0, 0.0], "frame": "RAS", "attach": "substrate"}, "n_rows": 32, "band_groups": [8], "path_groups": [], "rows": [{"ijk": [0, 0, 0], "pool": 1, "start": 0, "end": 32}]}

@@ -17,7 +17,7 @@ from dmipy_analytic import harmonics
 
 from . import so3 as _r_so3
 from .phases import Phases, current
-from .replay import _compile_continuous, _path_field_channels
+from .replay import _compile_continuous, _path_field_channels, _stored_channel
 
 __all__ = ["PoseResponse", "pose_responses", "analytic_pose_response"]
 
@@ -1036,7 +1036,7 @@ def _field_quadratic(pack, P, waveform):
     route) scaled by ``B0``, ``chi_iso``, ``chi_aniso``. Raises, as the quadrature route does, when the pack
     cannot supply it."""
     B0, chi_iso, chi_aniso = P["B0"], P["chi_iso"], P["chi_aniso"]
-    if P["ch"].get("susc_field_basis") is None:
+    if _stored_channel(P["ch"], "susc_field_basis") is None:
         raise ValueError("the pose expansion with a field needs the pack's field channel (C3)")
     Psi, names = _path_field_channels(P, waveform)                           # the one read of C3, windows summed
     from dmipy_replay.replay.field import iso_P6
@@ -1139,7 +1139,7 @@ def _pose_coeffs(pack, P, waveform, band=None, keep=None, margin=2, n_check=256,
 
     Psi = names = i_a = None
     if B0 is not None:
-        if P["ch"].get("susc_field_basis") is None:
+        if _stored_channel(P["ch"], "susc_field_basis") is None:
             raise ValueError("the pose expansion with a field needs the pack's field channel (C3)")
         from dmipy_replay.replay.field import iso_P6
         Psi, names = _path_field_channels(P, waveform)                     # (n_w, n_ch): the one read of C3, windows summed

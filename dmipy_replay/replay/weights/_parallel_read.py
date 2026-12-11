@@ -43,11 +43,11 @@ def _init_worker(terms, table, v, variance_field, horizon_segments, errors):
     np.seterr(**errors)
 
 
-def _compute_chunk(chunk):
+def _compute_chunk(chunk, stored_log=None):
     terms, table, v, variance_field, horizon_segments = _worker_state
     ends = [int(np.searchsorted(chunk.seg, seg, side="right")) for seg in horizon_segments]
     kt = col_mod.table_at(chunk, table)
-    weights = terms.log_weight_horizons(chunk, kt, ends)
+    weights = terms.log_weight_horizons(chunk, kt, ends, stored_log=stored_log)
     if v is None:
         return weights, None
     shape = getattr(v, variance_field).shape[:-1]
@@ -58,7 +58,7 @@ def _compute_chunk(chunk):
     return weights, variance
 
 
-def read_chunks(chunks, needs, terms, table, v, outputs, workers):
+def read_chunks(chunks, needs, terms, table, v, outputs, workers, *, logs=None):
     """Keep up to ``workers`` batches in flight and report the first failure in serial order."""
     variance_field = variance = worker_v = None
     if v is not None:
@@ -66,6 +66,7 @@ def read_chunks(chunks, needs, terms, table, v, outputs, workers):
         variance = getattr(v, variance_field)
         worker_v = copy(v)
         worker_v.table = None
+        worker_v.shares = None
         setattr(worker_v, variance_field, np.empty((*variance.shape[:-1], 0)))
     initargs = terms, np.asarray(table, np.float64), worker_v, variance_field, tuple(nd.segments[-1] for nd in needs), np.geterr()
     pending = {}
@@ -83,7 +84,8 @@ def read_chunks(chunks, needs, terms, table, v, outputs, workers):
                 if batch is None:
                     break
                 first, chunk = batch
-                pending[pool.submit(_compute_chunk, chunk)] = first
+                args = (chunk,) if logs is None else (chunk, logs[:, first:first + chunk.n_walkers])
+                pending[pool.submit(_compute_chunk, *args)] = first
                 del batch, chunk
             if not pending:
                 break

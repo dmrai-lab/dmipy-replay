@@ -26,7 +26,7 @@ SHARD_SET = DATA / "shard_set" / "layout"
 WEIGHTS = DATA / "weights_columnar" / "layout"
 VOXEL_MAJOR = [DATA / "columnar_quant", DATA / "columnar_float"]       # no format: dmipy-sim's consolidate
 REFUSED = r"^columnar_format_unsupported: "
-UNKNOWN = ["12345", "shard_set/2", 12345]
+UNKNOWN = ["12345", 12345]
 ABSENT = object()
 
 
@@ -52,9 +52,9 @@ def _assert_refused(exc, where, value):
 
 # ------------------------------------------------------------------------------------------------------------ the check
 def test_the_formats_this_reader_implements():
-    assert COLUMNAR_FORMATS == frozenset({"shard_set/1"}) and isinstance(COLUMNAR_FORMATS, frozenset)
-    for manifest in ({"format": "shard_set/1", "meta": {}}, {"meta": {}}):            # known, and absent (voxel-major)
-        before = json.dumps(manifest)
+    assert COLUMNAR_FORMATS == frozenset({"shard_set/1", "shard_set/2"}) and isinstance(COLUMNAR_FORMATS, frozenset)
+    for manifest in ({"format": "shard_set/1", "meta": {}}, {"format": "shard_set/2", "meta": {}}, {"meta": {}}):
+        before = json.dumps(manifest)                       # known, and absent (voxel-major)
         refuse_unsupported_format(manifest, "x")
         assert json.dumps(manifest) == before
 
@@ -163,7 +163,8 @@ def test_a_weight_column_of_a_known_format_reads_as_before(monkeypatch):
 
 
 # ------------------------------------------------------------------------------------------------ time-segment layout
-@pytest.mark.parametrize("value", ["time_segments/1", "time_segments/3", 2, None, ABSENT], ids=repr)
+@pytest.mark.parametrize("value", ["time_segments/1", "time_segments/3", 2, None, ABSENT],
+                         ids=lambda value: "absent" if value is ABSENT else repr(value))
 def test_a_time_segment_layout_of_another_format_is_refused_by_name(tmp_path, value):
     root = shutil.copytree(DATA / "time_segments", tmp_path / "ts")
     doc = json.loads((root / "manifest.json").read_bytes())

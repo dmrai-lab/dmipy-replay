@@ -83,6 +83,9 @@ def paper_layout(tmp_path):
     fidelity["per_voxel"].update(floor_median=0.00547)
     fidelity["per_voxel"]["grid"]["shape"] = [3, 8, 1]
     meta["replay_envelope"]["acquisition"].update(band_hz=K / (2 * T), G_max=2.0)
+    # positions only (channels={}): no contact channel is stored, so the layout promises no surface relaxivity
+    meta["replay_envelope"]["tissue"]["rho2_over_D_max"] = 0.0
+    meta["replay_envelope"]["surface_relaxivity"] = False
     meta["columnar"]["band_variance_max"] = [[1e-15] * K for _ in range(3)]
     columns = {}
 

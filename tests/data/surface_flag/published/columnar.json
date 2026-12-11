@@ -1,0 +1,42 @@
+{
+  "columns": {
+    "blt_endpoint": {
+      "shape": [
+        18165760
+      ]
+    },
+    "blt_start": {
+      "shape": [
+        18165760
+      ]
+    }
+  },
+  "meta": {
+    "compression": {
+      "channels": {
+        "boundary_local_time": {
+          "K": 363,
+          "T": 0.135,
+          "channel": "boundary_local_time",
+          "container": [
+            {
+              "bands": [
+                0,
+                363
+              ],
+              "bits": 3
+            }
+          ],
+          "dtype": "bands",
+          "mode": "bridge_dst"
+        }
+      }
+    },
+    "replay_envelope": {
+      "surface_relaxivity": true,
+      "tissue": {
+        "rho2_over_D_max": 0.0
+      }
+    }
+  }
+}
