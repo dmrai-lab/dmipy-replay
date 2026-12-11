@@ -42,6 +42,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import math
+from typing import Any, TYPE_CHECKING
 
 import numpy as np
 
@@ -49,11 +50,16 @@ from .. import codec as lab
 from .. import features
 from .rung import rung_of
 
+if TYPE_CHECKING:
+    from .seeded import SeededReference
+
 #: level -> (objects resolved, bands resolved)
 LEVELS = {"walker": (False, False), "object": (True, False), "band": (False, True), "cell": (True, True)}
 
 #: the refusals of a read against the column, by name (the reader's are in :data:`~dmipy_replay.replay.weights.reader.REFUSALS`)
 REFUSALS = {
+    "design_mask_mismatch": "the stored design selection disagrees with its declaration",
+    "design_table_mismatch": "the seeded reference table or density disagrees with its declaration",
     "weights_level_too_coarse": "the target changes inside a cell of the level asked for (objects or bands it sums)",
     "weights_codec_lane_overflow": "an integer of the column does not fit the codec's 16-bit lane: a larger step or "
                                    "shorter segments",
@@ -98,6 +104,63 @@ DESIGN_FIELDS = ("walkers", "kind", "rungs", "fractions")
 #: a design's keys beside :data:`DESIGN_FIELDS`: the keyed hash rule's ``seed`` (required for K > 1) and the writer's ``rule``
 #: (required for a design per (walker, object))
 DESIGN_OPTIONAL = ("seed", "rule")
+DESIGN_A_DIGEST = "design_a_mask_sha256"
+
+
+def has_walker_sets(header):
+    reference = header.get("reference") if isinstance(header, dict) else None
+    designs = reference.get("designs") if isinstance(reference, dict) else None
+    return isinstance(designs, list) and any(isinstance(d, dict) and isinstance(d.get("walkers"), dict)
+                                             for d in designs)
+
+
+def walker_set_spans(designs, n):
+    """Validate the shard spans and return their designs in file order."""
+    groups: list[list[dict[str, Any]]] = []
+    edge = 0
+    for d in designs:
+        w = d["walkers"]
+        if not isinstance(w, dict) or set(w) != {"domain", "span", "seed", "blocks", "n", "mask_sha256", DESIGN_A_DIGEST}:
+            raise CodecRefusal("design_mask_mismatch", "each seeded design must state a walker set")
+        span, blocks = w["span"], w["blocks"]
+        digests = (w["mask_sha256"], w[DESIGN_A_DIGEST])
+        if not (w["domain"] == "reference-design/1" and isinstance(span, list) and len(span) == 2
+                and all(_is_int(x) for x in span) and 0 <= span[0] < span[1] <= n
+                and _is_int(w["n"]) and 0 < w["n"] <= span[1] - span[0]
+                and _is_int(w["seed"]) and 0 <= w["seed"] < 2 ** 64
+                and all(isinstance(digest, str) and len(digest) == 64
+                        and all(c in "0123456789abcdef" for c in digest) for digest in digests)
+                and isinstance(blocks, list) and blocks):
+            raise CodecRefusal("design_mask_mismatch", f"invalid walker set on span {span!r}")
+        for b in blocks:
+            if not (isinstance(b, dict) and set(b) == {"v", "pool", "n", "n_A", "total", "threshold"}
+                    and all(_is_int(b[k]) for k in ("v", "n", "n_A", "total", "threshold"))
+                    and isinstance(b["pool"], str) and b["pool"] and b["v"] >= 0
+                    and 0 < b["n"] <= b["total"] and 0 <= b["n_A"] <= b["total"]
+                    and 0 <= b["threshold"] <= 2 ** 64):
+                raise CodecRefusal("design_table_mismatch", f"invalid block on span {span}")
+        keys = [(b["pool"], b["v"]) for b in blocks]
+        if keys != sorted(set(keys)) or sum(b["n"] for b in blocks) != span[1] - span[0]:
+            raise CodecRefusal("design_table_mismatch", f"blocks do not partition span {span} in walk order")
+        if groups and groups[-1][0]["walkers"]["span"] == span:
+            group = groups[-1]
+            first = group[0]["walkers"]
+            if (len(group) != 1 or group[0]["kind"] != "walker" or d["kind"] != "walker_object"
+                    or any(first[k] != w[k] for k in ("seed", "blocks"))):
+                raise CodecRefusal("design_mask_mismatch", f"complementary designs disagree on span {span}")
+            group.append(d)
+        else:
+            if span[0] != edge:
+                raise CodecRefusal("design_mask_mismatch", f"walker sets do not tile the pack at {edge}")
+            groups.append([d])
+            edge = span[1]
+    if edge != n:
+        raise CodecRefusal("design_mask_mismatch", f"walker sets tile {edge} of {n} walkers")
+    for group in groups:
+        a, b = group[0]["walkers"]["span"]
+        if sum(d["walkers"]["n"] for d in group) != b - a:
+            raise CodecRefusal("design_mask_mismatch", f"walker sets do not partition span {[a, b]}")
+    return groups
 #: the ``rule`` of a design per (walker, object): exactly these keys. ``name`` ``"object_nodes/1"``: the simulator's object
 #: nodes (node ``i`` of the hash's 53-bit ``m`` is ``#{j < K - 1 : tau_j <= m}``); ``index_first`` (integer >= 0) the
 #: simulator's stable index of the design's first walker, the run's indices consecutive (walker ``w`` of the design is hashed
@@ -230,6 +293,7 @@ def check_header(h):
     ds = ref["designs"]
     if not isinstance(ds, list) or not ds:
         raise CodecRefusal("weights_header_field_invalid", "reference.designs: a non-empty list")
+    sets = has_walker_sets(h)
     edge = 0
     for i, d in enumerate(ds):
         path = f"reference.designs[{i}]"
@@ -243,13 +307,14 @@ def check_header(h):
         if "rule" in d and not isinstance(d["rule"], dict):
             raise CodecRefusal("weights_header_field_invalid", f"reference.designs[{i}].rule = {d['rule']!r}: an object")
         span = d["walkers"]
-        if not isinstance(span, (list, tuple)) or len(span) != 2 or not all(_is_int(x) for x in span):
-            raise CodecRefusal("weights_header_field_invalid", f"{path}.walkers: two integer endpoints")
-        a, b = span
-        if a != edge or b <= a:
-            raise CodecRefusal("weights_header_field_invalid",
-                               f"reference.designs[{i}].walkers: the designs must tile the walkers in order")
-        edge = b
+        if not sets:
+            if not isinstance(span, (list, tuple)) or len(span) != 2 or not all(_is_int(x) for x in span):
+                raise CodecRefusal("weights_header_field_invalid", f"{path}.walkers: two integer endpoints")
+            a, b = span
+            if a != edge or b <= a:
+                raise CodecRefusal("weights_header_field_invalid",
+                                   f"reference.designs[{i}].walkers: the designs must tile the walkers in order")
+            edge = b
         try:
             rungs = np.asarray(d["rungs"], np.float64)
         except (ValueError, TypeError, OverflowError) as error:
@@ -277,7 +342,9 @@ def check_header(h):
                                f"reference.designs[{i}].rungs: not 0 on the sealed objects {sealed}")
         if d["kind"] == "walker_object":
             check_object_node_rule(d, f"reference.designs[{i}]")
-    if edge != n:
+    if sets:
+        walker_set_spans(ds, n)
+    elif edge != n:
         raise CodecRefusal("weights_header_field_invalid", f"reference.designs: tile {edge} walkers, the pack has {n}")
     return h
 
@@ -357,6 +424,7 @@ class Encoded:
     ``(level, segment, field) -> (bits, bytes, chunk byte offsets)``."""
     header: dict
     streams: dict
+    seeded_reference: SeededReference | None = None
 
     def nbytes(self, level=None, segments=None, fields=None):
         """Bytes stored (the streams and their chunk offset tables, int64) of a level, segments and fields."""
@@ -435,6 +503,9 @@ def prefix_header(header, n):
     if not 1 <= n <= h["n_walkers"]:
         raise ValueError(f"a prefix of 1..{h['n_walkers']} walkers; got {n}")
     if n == h["n_walkers"]:
+        return h
+    if has_walker_sets(h):
+        # A prefix retains the full block mixture and its committed denominator.
         return h
     ds = [dict(d, walkers=[d["walkers"][0], min(d["walkers"][1], n)]) for d in h["reference"]["designs"] if d["walkers"][0] < n]
     return check_header(dict(h, n_walkers=n, reference=dict(h["reference"], designs=ds)))

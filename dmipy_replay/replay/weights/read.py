@@ -182,7 +182,8 @@ class WeightsColumn:
         from .pack import PackStreams
         st = self.encoded.streams
         if isinstance(st, PackStreams):
-            return WeightsColumn(Encoded(self.encoded.header, PackStreams(st.source, st.blk, n, self.encoded.header)), n_held=int(n),
+            return WeightsColumn(Encoded(self.encoded.header, PackStreams(st.source, st.blk, n, self.encoded.header),
+                                         self.encoded.seeded_reference), n_held=int(n),
                                  walkers_shuffled=self.walkers_shuffled)
         return WeightsColumn(self.encoded, n_held=int(n), walkers_shuffled=self.walkers_shuffled)
 
@@ -296,6 +297,8 @@ class WeightsColumn:
             return self.header
         ref = col_mod.check_header(reference)
         own = self.header
+        if col_mod.has_walker_sets(own) or col_mod.has_walker_sets(ref):
+            raise CodecRefusal("design_table_mismatch", "seeded denominators belong to the pack's own reference")
         other = [k for k in sorted(own) if k not in ("n_walkers", "reference", "stochastic_rounding") and not
                  _same_value(own[k], ref[k])]
         if other:
@@ -386,13 +389,16 @@ class WeightsColumn:
         h, n = ref, self.n_walkers
         whole = col_mod.check_header(self.encoded.header)
         lw, bound, qe, dl = (np.empty((len(d), n)) for _ in range(4))
-        terms = rd.ReferenceTerms(h)
+        seeded = self.encoded.seeded_reference
+        terms = rd.ReferenceTerms(h, seeded)
         terms._prepare_basis(layout, targets)
         del layout, targets
         # Collect path-integrity refusals in storage order before deciding support.
         # An impermeable reference cannot supply a variance ratio for a changed target.
         last_band = min((reached[-1] + 1) * self.bands_per_segment, self.n_bands)
-        v = None if terms.impermeable and np.any(np.asarray(table)[:last_band] > 0) else rd.VFactor(h, table, len(d), n)
+        v = (None if terms.impermeable and np.any(np.asarray(table)[:last_band] > 0)
+             else rd.VFactor(h, table, len(d), n, seeded))
+        logs = None if seeded is None else seeded.logs[[nd.segments[-1] for nd in needs], :n]
         chunks = col_mod._read_chunks(whole, self.encoded.streams, level, needs[-1].segments, n, int(chunk_walkers))
         try:
             if workers == 1:
@@ -401,14 +407,14 @@ class WeightsColumn:
                     ends = [int(np.searchsorted(chunk.seg, nd.segments[-1], side="right")) for nd in needs]
                     kt = col_mod.table_at(chunk, table)
                     lw[:, first:last], bound[:, first:last], qe[:, first:last], dl[:, first:last] = \
-                        terms.log_weight_horizons(chunk, kt, ends)
+                        terms.log_weight_horizons(chunk, kt, ends, stored_log=None if logs is None else logs[:, first:last])
                     if v is not None:
                         for i, end in enumerate(ends):
                             v.add_rows(i, first, col_mod.head(chunk, end), kt[:end])
                     del chunk
             else:
                 from ._parallel_read import read_chunks
-                read_chunks(chunks, needs, terms, table, v, (lw, bound, qe, dl), workers)
+                read_chunks(chunks, needs, terms, table, v, (lw, bound, qe, dl), workers, logs=logs)
         except (CodecRefusal, rd.WeightsRefusal):
             stored_size = whole["chunk_walkers"]
             if chunk_walkers == stored_size:
@@ -598,11 +604,13 @@ def replay_weighted(pack, waveform, *, tissue, v_budget, weights_tol, scanner=No
                                    modes=modes)
     F = (ew[:, None] * E) * (len(w) / float(np.sum(w)))                     # mean(F) = the plain replay
     plans, vals = [], []
+    tail = rd.WeightsTail(wr.log_w)                     # every measurement reads these weights: fitted once
     for m in range(F.shape[1]):
         pair = tuple(rd.read_plan(f"measurement {m} {part}", "replay signal", np.asarray(x, np.float64), wr.log_w, wr.bound,
                                   wr.v_raw, v_budget=v_budget, tol=weights_tol, n_modes=wr.n_modes,
                                   quant_exponent=wr.qexp, strata=strata, uncertified=uncertified,
-                                  floor_max=limit, floor_max_source=limit_src, certificate_limit=line_limit)
+                                  floor_max=limit, floor_max_source=limit_src, certificate_limit=line_limit,
+                                  tail=tail)
                      for part, x in (("real", F[:, m].real), ("imag", F[:, m].imag)))
         if outside:
             pair = tuple(_outside_range_advisory(p) for p in pair)
@@ -667,8 +675,18 @@ def voxel_counts_refusal(voxel, n_voxels, strata=None):
     return rd.WeightsRefusal(names[0], "; ".join([found[names[0]]] + [f"{k}: {found[k]}" for k in names[1:]]))
 
 
+def voxel_tails(log_w, voxel, n_voxels):
+    """The :class:`~dmipy_replay.replay.weights.reader.WeightsTail` of each voxel's weights (``log_w[voxel == v]``), for
+    :func:`voxel_plans`' ``tails=``: built once per read, so that each voxel's tail is fitted once however many
+    observables are read on it."""
+    vox = np.asarray(voxel, np.int64)
+    log_w = np.asarray(log_w, np.float64)
+    return tuple(rd.WeightsTail(log_w[vox == v]) for v in range(int(n_voxels)))
+
+
 def voxel_plans(F, w, log_w, bound, qexp, v_raw, voxel, n_voxels, *, v_budget, tol, n_modes, strata=None,
-                label="voxel", uncertified=None, floor_max=None, floor_max_source=None, certificate_limit=None):
+                label="voxel", uncertified=None, floor_max=None, floor_max_source=None, certificate_limit=None,
+                tails=None):
     """The :class:`~dmipy_replay.replay.weights.reader.WeightsReadPlan` of each voxel for ONE observable.
 
     Voxel ``v`` is the weighted read of its own walkers alone (``voxel == v``), self-normalised over them, with the cell
@@ -702,12 +720,18 @@ def voxel_plans(F, w, log_w, bound, qexp, v_raw, voxel, n_voxels, *, v_budget, t
     observable with ``|F| <= L``, and likelihood weights with ``E[W]=1`` and finite ``rho_v=E[W**2]``, the
     self-normalised ratio has absolute bias bounded by
     ``L * (sqrt(rho_v * (rho_v - 1)) + rho_v - 1) / n_v``. The bound assumes the ratio is defined,
-    and the plan's reported error terms do not include it."""
+    and the plan's reported error terms do not include it.
+
+    ``tails``: :func:`voxel_tails` of the same ``log_w`` and partition, shared by every observable read on these
+    weights, so that each voxel's tail is fitted once per read rather than once per observable; None (the default)
+    fits each voxel's tail in this call. The plans are the same either way, bit for bit."""
     bad = voxel_counts_refusal(voxel, n_voxels, strata)
     if bad is not None:
         raise bad
     vox = np.asarray(voxel, np.int64)
     F = np.asarray(F, np.float64)
+    if tails is not None and len(tails) != int(n_voxels):
+        raise ValueError(f"tails: one per voxel ({int(n_voxels)}); got {len(tails)}")
     out = []
     for v in range(int(n_voxels)):
         m = vox == v
@@ -717,7 +741,7 @@ def voxel_plans(F, w, log_w, bound, qexp, v_raw, voxel, n_voxels, *, v_budget, t
                                 tol=tol, n_modes=n_modes, quant_exponent=None if qexp is None else qexp[m],
                                 strata=None if strata is None else np.asarray(strata)[m], uncertified=uncertified,
                                 floor_max=floor_max, floor_max_source=floor_max_source,
-                                certificate_limit=certificate_limit))
+                                certificate_limit=certificate_limit, tail=None if tails is None else tails[v]))
     return out
 
 
@@ -745,7 +769,8 @@ def replay_weighted_voxels(pack, waveform, voxel, *, n_voxels, tissue, v_budget,
 
     ``voxel`` ``(n_walkers,)``: the voxel each walker STARTED in (``-1``: in none; :func:`~dmipy_replay.phantom.partition.start_voxels`
     bins the pack's starts wrapped into a periodic cell), ``n_voxels`` the partition's voxel count (required: stated,
-    never inferred from the labels, so a trailing empty voxel is refused like any other). The partition is refused by
+    never inferred from the labels, so a trailing empty voxel is refused like any other). A whole-cell certificate
+    permits one voxel holding every walker (``voxel_finer_than_certified`` otherwise). The partition is refused by
     name before the column is read (:func:`voxel_counts_refusal`). The column is read ONCE and the
     paths replayed ONCE (:func:`replay_weighted`'s inputs and refusals); each voxel is then the weighted read of its own
     walkers alone (:func:`voxel_plans`). A read in which ANY voxel's plan is refused at any measurement or part raises
@@ -770,6 +795,9 @@ def replay_weighted_voxels(pack, waveform, voxel, *, n_voxels, tissue, v_budget,
     G = int(n_voxels)
     if vox.max() >= G:
         raise ValueError(f"voxel labels in [0, {G}) or -1; got max {int(vox.max())}")
+    from ...phantom.partition import whole_cell_grid
+    if whole_cell_grid(pack.meta) is not None and (G > 1 or np.any(vox == -1)):
+        raise ValueError("voxel_finer_than_certified: the certificate covers one voxel containing the whole cell")
     bad = voxel_counts_refusal(vox, G, strata)               # every walker and voxel concerned, of every kind
     if bad is not None:
         raise bad
@@ -778,12 +806,13 @@ def replay_weighted_voxels(pack, waveform, voxel, *, n_voxels, tissue, v_budget,
                                    modes=modes)
     w = np.asarray(w, np.float64)
     ewE = ew[:, None] * E
-    per = [[] for _ in range(G)]
+    per: list[list[tuple[rd.WeightsReadPlan, ...]]] = [[] for _ in range(G)]
+    tails = voxel_tails(wr.log_w, vox, G)                  # each voxel's weights: fitted once for every measurement
     for m in range(ewE.shape[1]):
         parts = [voxel_plans(x, w, wr.log_w, wr.bound, wr.qexp, wr.v_raw_groups, vox, G, v_budget=v_budget,
                              tol=weights_tol, n_modes=wr.n_modes, strata=strata, label=f"measurement {m} {part}: voxel",
                              uncertified=uncertified, floor_max=limit, floor_max_source=limit_src,
-                             certificate_limit=line_limit)
+                             certificate_limit=line_limit, tails=tails)
                  for part, x in (("real", ewE[:, m].real), ("imag", ewE[:, m].imag))]
         for v in range(G):
             pair = (parts[0][v], parts[1][v])

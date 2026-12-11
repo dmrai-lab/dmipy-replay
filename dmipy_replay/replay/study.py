@@ -128,7 +128,7 @@ def walker_primitives(pack, acquisition, *, tol=PLAN_TOL, K=None, modes=None, _b
     field scale (``field_envelope``: the largest ``B0`` and ``chi``) for every replay depth, so they are the modes
     :meth:`~dmipy_replay.replay.replay.ReplayPack.replay` reads; every mode when the pack states no envelope."""
     from dmipy_replay.replay.compression import relaxation_logweight_runs
-    from dmipy_replay.replay.replay import _band_phase, _path_field_channels, _gated_contact, _has_aniso
+    from dmipy_replay.replay.replay import _band_phase, _path_field_channels, _gated_contact, _has_aniso, _stored_channel
     acq = acquisition if isinstance(acquisition, Acquisition) else Acquisition(acquisition)
     P = pack._prepare(acq.waveform, tissue=None, scanner=None, orientation=acq.orientation, compartment=None,
                       read=dict(tol=tol, K=K, modes=modes), any_field=True, _band_checked=_band_checked)
@@ -143,8 +143,7 @@ def walker_primitives(pack, acquisition, *, tol=PLAN_TOL, K=None, modes=None, _b
         bcol = next((d for d in ch["compartment"]["columns"] if d["name"] == "bound"), None)
         # exposure per pool: a unit rate in one pool and none (an infinite time) in the others
         unit = np.where(np.eye(n_ids) > 0, 1.0, np.inf); zero = [np.inf] * n_ids
-    from dmipy_replay.replay.compression import has_c2
-    pm = ch.get("susc_field_basis")
+    pm = _stored_channel(ch, "susc_field_basis")
     phi = _band_phase(P)                                        # the one band contraction, windows summed
     exposure_t2 = exposure_t1 = contact = contact_t1 = None
     chi_c, act_c = P["gate_cum"]
@@ -165,7 +164,7 @@ def walker_primitives(pack, acquisition, *, tol=PLAN_TOL, K=None, modes=None, _b
                 e1 = np.stack([expo(zero, unit[p].tolist(), inf, inf) for p in range(n_ids)] + [expo(zero, zero, inf, 1.0)], axis=1)
             exposure_t2 = e2 if exposure_t2 is None else exposure_t2 + e2
             exposure_t1 = e1 if exposure_t1 is None else exposure_t1 + e1
-        if has_c2(seg.arrays):
+        if seg.has_surface:
             c_s = np.asarray(_gated_contact(P["windows"], P["gate_wf"], j, 1.0, ch.get("boundary_local_time")),
                              np.float64)
             contact = c_s if contact is None else contact + c_s

@@ -1,0 +1,107 @@
+{
+ "figures": {
+  "codec_cap": 0.01,
+  "err_max": 0.0011167564851015882,
+  "err_truncation": 6.5e-05,
+  "floor_max": 0.0002353615118273792,
+  "n_shards": 4,
+  "n_walkers": 312,
+  "per_voxel": {
+   "floor_median": 0.2086028135036594,
+   "grid": {
+    "attach": "substrate",
+    "frame": "RAS",
+    "isocenter_m": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "origin_m": [
+     -1.1e-06,
+     -1.1e-06,
+     0.0
+    ],
+    "shape": [
+     2,
+     2,
+     1
+    ],
+    "voxel_size_m": [
+     2.2e-06,
+     2.2e-06,
+     4.4e-06
+    ]
+   }
+  },
+  "sd_limit": 0.5,
+  "terms": {
+   "quadrature": {
+    "local_time": 0.0,
+    "positions": 2.5e-08
+   },
+   "truncation": 6.5e-05,
+   "truncation_from": "band_variance"
+  },
+  "voxel": {
+   "full": {
+    "above_se": 1,
+    "bound_max": 3.411326467282623e-05,
+    "cell_bound_max": 9.890844236618803e-06,
+    "cell_floor_max": 0.0010918099131516095,
+    "cell_khat_max": 0.37617158349890834,
+    "khat_max": 0.5964744293743031,
+    "worst_floor": 0.2518988930561612,
+    "worst_sd": 0.16004860877990115
+   },
+   "prefix": {
+    "above_se": 4,
+    "bound_max": 3.759397177117232e-05,
+    "cell_bound_max": 2.7212741207640765e-06,
+    "cell_floor_max": 0.0016107507856135263,
+    "cell_khat_max": 0.3434762208240253,
+    "khat_max": 0.5691706434323069,
+    "worst_floor": 0.2826709723062091,
+    "worst_sd": 0.16311360369304698
+   }
+  }
+ },
+ "format": "certificate/1",
+ "holds": true,
+ "members": [
+  {
+   "bytes": 430,
+   "file": "partition.json",
+   "sha256": "7c22b53b6aefc99861c2eb3cbc1f580b4741ffe98751f366c0011675f1c63023"
+  },
+  {
+   "bytes": 9348,
+   "file": "voxel-bound.npz",
+   "sha256": "efdcf50068d9646eb566f6c5f87de6b40110fd50ce7941bdc6b401250ebdc776"
+  }
+ ],
+ "object_manifest_sha256": "8a9f033b1133fba20e21264c271d3805e23b24ce053ebc4b1f519b7b15f3ef22",
+ "placements": [
+  1000,
+  1001
+ ],
+ "read_groups": {
+  "full": {
+   "duration_s": 9.999999999999999e-05,
+   "read_labels": [
+    "PGSE (b=0e+09)|m0|real",
+    "PGSE (b=0e+09)|m0|imag"
+   ]
+  },
+  "prefix": {
+   "duration_s": 4.9999999999999996e-05,
+   "read_labels": [
+    "PGSE (b=0e+09)|m0|real",
+    "PGSE (b=0e+09)|m0|imag",
+    "PGSE (b=1e+09)|m0|real",
+    "PGSE (b=1e+09)|m0|imag"
+   ]
+  }
+ },
+ "rule": "voxel_se_Vv/1",
+ "shard_sums": "aggregate-only-size"
+}

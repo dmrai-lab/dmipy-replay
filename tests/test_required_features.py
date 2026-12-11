@@ -51,16 +51,27 @@ def _assert_refused(exc, where, *features_):
     assert all(f in msg for f in features_)
 
 
-def test_the_reader_implements_no_feature_today():
-    assert SUPPORTED_FEATURES == frozenset() and isinstance(SUPPORTED_FEATURES, frozenset)
+def test_the_reader_implements_the_reuse_features_on_their_route_only():
+    host = dict.fromkeys(("host_dither/1", "linked_channels/1"), (features.PACK_ROUTE, features.COLUMNAR_ROUTE))
+    assert SUPPORTED_FEATURES == frozenset({FEATURE, "myelin_water_reuse/1", *host}) and isinstance(SUPPORTED_FEATURES, frozenset)
+    assert features.ROUTE_FEATURES == {FEATURE: (features.REUSE_ROUTE,), "myelin_water_reuse/1": (features.REUSE_ROUTE,), **host}
     for header in ({}, {"requires": []}, {"other": 1}):
         before = json.dumps(header)
         refuse_unsupported_features(header, "x")
         assert json.dumps(header) == before
     with pytest.raises(FeatureRefusal, match=REFUSED) as exc:
-        refuse_unsupported_features({"requires": [FEATURE, "b/2", FEATURE]}, "x")
-    assert exc.value.features == (FEATURE, "b/2")             # each named once, in the order stated
-    assert "requires sealed_pore_reuse/1, b/2, which" in str(exc.value)
+        refuse_unsupported_features({"requires": ["a/1", "b/2", "a/1", FEATURE]}, "x")
+    assert exc.value.features == ("a/1", "b/2")               # each named once, in the order stated
+    assert "requires a/1, b/2, which" in str(exc.value)
+    with pytest.raises(FeatureRefusal, match=REFUSED) as exc:  # a route feature on another route: named, with its route
+        refuse_unsupported_features({"requires": [FEATURE, "myelin_water_reuse/1", FEATURE]}, "x")
+    assert exc.value.features == (FEATURE, "myelin_water_reuse/1")
+    assert "on other routes (sealed_pore_reuse/1 by the reuse read" in str(exc.value)
+    header = {"requires": [FEATURE, "myelin_water_reuse/1"]}
+    refuse_unsupported_features(header, "x", route=features.REUSE_ROUTE)          # its own route reads it
+    with pytest.raises(FeatureRefusal, match=REFUSED) as exc:  # an unknown feature is refused on that route too
+        refuse_unsupported_features({"requires": [FEATURE, "b/2"]}, "x", route=features.REUSE_ROUTE)
+    assert exc.value.features == ("b/2",)
 
 
 @pytest.mark.parametrize("value", MALFORMED, ids=repr)

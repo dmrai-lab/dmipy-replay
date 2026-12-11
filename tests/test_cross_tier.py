@@ -106,7 +106,11 @@ def _slab_seq(kind, TE):
 
 @pytest.fixture(scope="module")
 def plane():
-    return dr.read_rpk(DATA / "plane_linear_field.rpk", allow_uncertified=True)
+    import hashlib
+
+    original = DATA / "plane_linear_field.rpk"
+    assert hashlib.sha256(original.read_bytes()).hexdigest() == "d6528bc6fcf05eeaf4fb968c8bc4b540ff9bb38668b64b0d1b3c52f5eb3bf6c9"
+    return dr.read_rpk(original, allow_uncertified=True)
 
 
 @pytest.fixture(scope="module")

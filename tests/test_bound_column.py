@@ -15,6 +15,8 @@ Exact cases (one walker, no gradient, no off resonance, ``h = 1e-4`` s, three po
 by the propagator's model (it decays by ``exp(-R1 ell)``), the readout ``|M_xy|`` at the end.
 """
 import json
+import os
+import platform
 import re
 from pathlib import Path
 
@@ -364,48 +366,64 @@ def test_the_bound_pool_knobs_are_required_and_refused_by_name(bound_pack, spin_
 
 # ---- compatibility: a pack without the column, against the client as it was ------------------------------------------
 
-def _host_matches_golden():
-    """Whether this host's vectorised ``exp`` reproduces the one that wrote the golden values (it differs in the last bit between
-    CPU instruction sets): only then is the golden compared bit for bit, else to a relative 1e-14."""
+def _host_exponentials():
     x = np.linspace(-12.0, 0.0, 2001)
-    c = np.load(DATA / "host_canary.npz")
-    return bool(np.array_equal(np.exp(x), c["exp"]) and np.array_equal(np.exp(1j * x), c["cexp"]))
+    with np.load(DATA / "host_canary.npz") as c:
+        return (np.exp(x), c["exp"]), (np.exp(1j * x), c["cexp"])
 
 
-def _same(a, b):
+def _same(a, b, *, exact):
     a, b = np.asarray(a), np.asarray(b)
-    if _host_matches_golden():
-        assert np.array_equal(a, b)
+    if exact:
+        assert a.shape == b.shape and a.dtype == b.dtype
+        np.testing.assert_array_equal(a, b)
+        assert a.tobytes() == b.tobytes()
     else:
-        assert a.shape == b.shape and np.allclose(a, b, rtol=1e-14, atol=0.0)
+        assert a.shape == b.shape
+        np.testing.assert_allclose(a, b, rtol=1e-14, atol=0.0)
 
 
 def _with_event_in(pack, t_hi):
     return np.array([any(0.0 < t <= t_hi for t, _ in ev[1:]) for ev in _comp_events(pack)])
 
 
+def test_bound_host_canary(spin_echo):
+    """Check both exponential kernels and the scalar, study and Bloch reads on the actual regression inputs."""
+    for actual, expected in _host_exponentials():
+        _same(actual, expected, exact=False)
+    _assert_bound_regression(spin_echo, exact=False)
+
+
+@pytest.mark.x64_exact
 def test_a_pack_without_the_bound_column_reads_as_it_did(spin_echo):
-    """(i) The scalar route is bit for bit what it was (on a host whose ``exp`` is the golden's; else to 1e-14). (ii) The Bloch route is bit for bit what it was for every walker whose
-    ``comp`` holds no event in ``(0, TE]`` and agrees with the exact scalar route for every walker that has one (the golden
-    value of 1758 of them was more than 1e-9 off)."""
+    """The exact CI job requires byte equality. Local runs can use the portable check on other NumPy builds."""
+    forced = os.environ.get("DMIPY_REPLAY_REQUIRE_EXACT") == "1"
+    native = platform.machine().lower() in {"x86_64", "amd64"} and all(
+        np.array_equal(a, b) for a, b in _host_exponentials()
+    )
+    _assert_bound_regression(spin_echo, exact=forced or native)
+
+
+def _assert_bound_regression(spin_echo, *, exact):
+    """Preserve the scalar and study reads and the Bloch read for walkers without an event in ``(0, TE]``."""
     g = np.load(DATA / "bound_regression_golden.npz")
     pack = dr.read_rpk(DATA / "slab_exchange.rpk", allow_uncertified=True)
     w, ew, E = pack.walker_signals(spin_echo, tissue=TISSUE, tol=None)
     assert np.array_equal(np.asarray(w), g["scalar_w"])
-    _same(ew, g["scalar_ew"])
-    _same(E, g["scalar_E"])
-    _same(pack.replay(spin_echo, tissue=TISSUE, complex_signal=True, tol=None), g["scalar_mean"])
+    _same(ew, g["scalar_ew"], exact=exact)
+    _same(E, g["scalar_E"], exact=exact)
+    _same(pack.replay(spin_echo, tissue=TISSUE, complex_signal=True, tol=None), g["scalar_mean"], exact=exact)
     prim = pack.walker_primitives(spin_echo, tol=None)
     assert not prim.has_bound and prim.exposure_t2.shape[1] == 2
-    w2, ew2, E2 = prim.signals(TISSUE)
-    _same(ew2, g["study_ew"])
-    _same(E2, g["study_E"])
-    _same(prim.signal(TISSUE, complex_signal=True), g["study_mean"])
+    _, ew2, E2 = prim.signals(TISSUE)
+    _same(ew2, g["study_ew"], exact=exact)
+    _same(E2, g["study_E"], exact=exact)
+    _same(prim.signal(TISSUE, complex_signal=True), g["study_mean"], exact=exact)
 
     has = _with_event_in(pack, TE)
     assert np.array_equal(has, g["has_event"])                                   # the recomputed set on (0, TE]
     bl = np.asarray(pack.replay_bloch(spin_echo, tissue=TISSUE, per_walker=True, complex_signal=True))
-    exact = np.abs(np.asarray(ew) * np.asarray(E)[:, 0] / np.asarray(w))
+    scalar_magnitude = np.abs(np.asarray(ew) * np.asarray(E)[:, 0] / np.asarray(w))
     old = g["bloch_walker"]
     scalar_old = np.abs(g["scalar_ew"] * g["scalar_E"][:, 0] / g["scalar_w"])
     changed_old = np.abs(np.abs(old[:, 0]) - scalar_old) > 1e-9                 # the unmodified client's departure from the exact runs
@@ -413,8 +431,8 @@ def test_a_pack_without_the_bound_column_reads_as_it_did(spin_echo):
                   new_differs_from_golden=int((np.abs(np.abs(bl[:, 0]) - np.abs(old[:, 0])) > 1e-9).sum()))
     print(counts)
     assert counts == dict(no_event=6234, with_event=1766, old_off_by_more_than_1e9=1758, new_differs_from_golden=1758)
-    _same(bl[~has], old[~has])                                                   # the protected set: bit for bit
-    assert np.abs(np.abs(bl[has, 0]) - exact[has]).max() < 1e-12                 # the others: the exact runs
+    _same(bl[~has], old[~has], exact=exact)
+    assert np.abs(np.abs(bl[has, 0]) - scalar_magnitude[has]).max() < 1e-12       # the others: the exact runs
 
 
 # ---- no parameter is silently ignored; no route reads relaxation without the bound pool's ------------------------------

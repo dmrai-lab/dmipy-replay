@@ -2,6 +2,7 @@
 per-axis amplitude, the field channel's refocusing depth and the field strength, each refused by name, on every route
 that takes a waveform; the views are held to their moved envelopes by the same check. A header that states a scanner
 class is read as an envelope by the stated rule."""
+import hashlib
 import re
 import sys
 from pathlib import Path
@@ -76,6 +77,45 @@ def test_a_waveform_inside_the_envelope_passes():
     p = pack_of("cylinder")
     assert np.all(np.isfinite(p.replay(pgse(0.1))))
     assert np.all(np.isfinite(p.replay(pgse(0.3))))                      # at G_max
+
+
+@pytest.fixture(scope="module")
+def contact_pack():
+    assert hashlib.sha256((DATA / "cylinder.rpk").read_bytes()).hexdigest() == (
+        "c7370ac806261324db3601d6e4622eb87b78a7761f5581ae50446a344f4508a4"
+    )
+    pack = pack_of("cylinder")
+    assert pack.has_surface
+    return pack
+
+
+@pytest.mark.parametrize("rate", ["rho2", "rho1"])
+def test_missing_c2_is_reported_before_zero_contact_envelope(contact_pack, rate):
+    meta = {**contact_pack.meta}
+    envelope = meta["replay_envelope"]
+    meta["replay_envelope"] = {**envelope, "surface_relaxivity": False,
+                               "tissue": {**envelope["tissue"], "rho2_over_D_max": 0.0}}
+    compression = meta["compression"]
+    meta["compression"] = {**compression, "channels": {
+        key: value for key, value in compression["channels"].items() if key != "boundary_local_time"
+    }}
+    arrays = {key: value for key, value in contact_pack.arrays.items() if not key.startswith("blt_")}
+    pack = dr.ReplayPack(arrays, meta)
+    assert not pack.has_surface
+    assert pack.rho2_over_D_max == 0.0
+    with pytest.raises(ValueError, match="this pack carries no C2 channel"):
+        pack.replay(pgse(), tissue=dr.Tissue(**{rate: 2e-5}))
+
+
+@pytest.mark.parametrize("rate", ["rho2", "rho1"])
+def test_stored_c2_obeys_its_contact_envelope(contact_pack, rate):
+    waveform = dr.pgste([[1.0, 0.0, 0.0]], 0.004, 0.020, gradient_strengths=0.0)
+    limit = contact_pack.rho2_over_D_max * contact_pack.diffusivity
+    assert limit > 0.0
+    with pytest.raises(ValueError, match="beyond this pack's contact envelope"):
+        contact_pack.replay(waveform, tissue=dr.Tissue(**{rate: 2.0 * limit}))
+    signal = contact_pack.replay(waveform, tissue=dr.Tissue(**{rate: 0.5 * limit}))
+    assert np.all((0.0 < signal) & (signal < contact_pack.replay(waveform)))
 
 
 def test_a_gradient_beyond_g_max_is_refused_by_name():

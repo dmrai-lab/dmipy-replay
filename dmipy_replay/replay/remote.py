@@ -27,9 +27,9 @@ from . import codec as _codec
 from .container import DTYPES, parse_header
 from .hub import _coalesce, parse_uri
 from .planning import PLAN_TOL, planned
-from .replay import ReplayPack
+from .replay import ReplayPack, _stored_channel
 
-from .weights.pack import check_column_declaration, is_column_tensor
+from .weights.pack import check_column_declaration, has_seeded_column, is_column_tensor
 
 
 _POS_RANGE = re.compile(r"pos_[xyz]_b(\d+)(?:u\d+)?$")
@@ -76,7 +76,8 @@ class RemotePack:
         if not path.endswith(".rpk"):
             raise ValueError(f"{uri}: a pack on the Hub is a .rpk file; a columnar layout is opened by its prefix "
                              "(ReplayPack.open reads either)")
-        if url is None:
+        hub_source = url is None
+        if hub_source:
             revision = hub.revision_of(repo, revision or "main")
             url = hub._resolve_url(repo, path, revision)
         self.url, self.revision = url, revision
@@ -106,6 +107,10 @@ class RemotePack:
         self._skeleton = _Skeleton(stubs, self.meta, source=uri)
         self._skeleton.remote = self
         self._skeleton.susceptibility_field                          # refuses a header whose declared field and channels disagree
+        if has_seeded_column(self.meta):
+            from .weights.seeded import manifest_row
+            self._seeded_manifest = manifest_row(hub.manifest(repo, revision=revision), path) if hub_source else None
+            _ = self.weights
 
     # ---- the ranges stored under a codec
     def _coded_ranges(self, header):
@@ -176,7 +181,7 @@ class RemotePack:
         from .hub import fetch
         from .replay import _read_rpk
         return _read_rpk(fetch(self.uri, revision=self.revision or "main"), self.uri,
-                         allow_uncertified=self._allow_uncertified)
+                         allow_uncertified=self._allow_uncertified, manifest=getattr(self, "_seeded_manifest", None))
 
     # ---- the plan
     def plan(self, waveform, *, tissue=None, scanner=None, orientation=None, tol=PLAN_TOL, K=None, modes=None):
@@ -276,7 +281,7 @@ class RemotePack:
         for n in arrays:
             if n.split("/")[-1] == "pos_band_scale":
                 arrays[n] = np.ascontiguousarray(arrays[n][..., :K_read])
-        pmeta = (cx.get("channels") or {}).get("susc_field_basis")
+        pmeta = _stored_channel(cx.get("channels") or {}, "susc_field_basis")
         if M_read:
             pmeta["K"] = M_read
             if pmeta.get("container"):
@@ -313,7 +318,7 @@ class RemotePack:
         cx = self.meta["compression"]
         b_starts = [int(r["bands"][0]) for r in cx.get("container") or []]
         b_ends = [int(r["bands"][1]) for r in cx.get("container") or []]
-        pmeta = (cx.get("channels") or {}).get("susc_field_basis") or {}
+        pmeta = _stored_channel(cx.get("channels") or {}, "susc_field_basis") or {}
         m_starts = [int(r["modes"][0]) for r in pmeta.get("container") or []]
         m_ends = [int(r["modes"][1]) for r in pmeta.get("container") or []]
         names, K_read, M_read = [], 0, 0
@@ -353,6 +358,9 @@ class RemotePack:
         """:meth:`ReplayPack.replay` on the tensors the plan reads, fetched by byte range: the same signal, bit for bit, as the
         pack downloaded whole and read at the same ``K`` and ``modes``. The array returned carries the plan
         (``S.plan``), of the whole pack; :attr:`bytes_fetched` is what the file cost so far."""
+        if compartment is not None:
+            from .columnar import refuse_per_pool_read
+            refuse_per_pool_read(self.meta)
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
         plan = self.plan(waveform, tissue=tissue, scanner=scanner, orientation=orientation, tol=tol, K=K, modes=modes)
         contact = tissue is not None and (getattr(tissue, "rho2", None) is not None or getattr(tissue, "rho1", None) is not None)
@@ -375,14 +383,16 @@ class RemotePack:
             block = column_block(self.meta, self._table)
             if block is not None and block["header"]["n_walkers"] != self.n_walkers:
                 raise CodecRefusal("weights_column_inconsistent", "the trial record and path walker counts differ")
-            self._weights = None if block is None else pack_column(self.meta, _RangeSource(self))
+            self._weights = (None if block is None else
+                             pack_column(self.meta, _RangeSource(self), manifest=getattr(self, "_seeded_manifest", None)))
             self._columns = [] if self._weights is None else [self._weights]
         return self._weights
 
     @property
     def weights_bytes(self):
-        """The column's bytes fetched so far: its rung tables (``wref_rungs_d<i>``, fetched whole once, when the column opens) and,
-        over every walker prefix read, its chunk tables and stream prefixes. Every one of them is also in :attr:`bytes_fetched`."""
+        """Bytes fetched for rung tables, any seeded reference tensors, chunk tables and stream prefixes.
+
+        These bytes are also counted in :attr:`bytes_fetched`."""
         self.weights
         return self._rung_bytes + sum(c.bytes_pulled for c in self._columns)
 

@@ -1,0 +1,33 @@
+{
+ "threads": "2",
+ "results": {
+  "5800": {
+   "khat_ms": 0.31621,
+   "psis_smooth_ms": 0.61705,
+   "raw_read_40obs_ms": 4.7007,
+   "psis_read_40obs_ms": 5.3823,
+   "extra_over_today_ms": 0.36537
+  },
+  "23000": {
+   "khat_ms": 1.5902,
+   "psis_smooth_ms": 2.4393,
+   "raw_read_40obs_ms": 6.8726,
+   "psis_read_40obs_ms": 10.397,
+   "extra_over_today_ms": 1.9344
+  },
+  "93000": {
+   "khat_ms": 5.8017,
+   "psis_smooth_ms": 12.034,
+   "raw_read_40obs_ms": 79.702,
+   "psis_read_40obs_ms": 95.117,
+   "extra_over_today_ms": 9.6131
+  },
+  "200000": {
+   "khat_ms": 11.793,
+   "psis_smooth_ms": 30.166,
+   "raw_read_40obs_ms": 85.911,
+   "psis_read_40obs_ms": 122.44,
+   "extra_over_today_ms": 24.735
+  }
+ }
+}

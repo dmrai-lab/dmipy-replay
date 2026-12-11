@@ -96,6 +96,7 @@ def baseline_build():
     return json.loads((DATA / "waveform-build-sha256.json").read_text())
 
 
+@pytest.mark.x64_exact
 def test_build_unchanged(baseline_build):
     checked = set()
     for name, sequence in _waveform_cases():
@@ -104,11 +105,11 @@ def test_build_unchanged(baseline_build):
     assert checked == baseline_build.keys()
 
 
-def test_build_unchanged_detects_a_moved_sample(baseline_build):
+def test_build_unchanged_detects_a_moved_sample():
     name = "pgse-off-grid-inf"
     arrays = _played_arrays(next(seq for case, seq in _waveform_cases() if case == name))
     G = arrays["G"].copy()
     onset = np.flatnonzero(G[0, :, 2])[0]
     G[0, [onset - 1, onset], 2] = G[0, [onset, onset - 1], 2]
     with pytest.raises(AssertionError, match=f"{name}: waveform bytes changed"):
-        _assert_matches(name, dict(arrays, G=G), baseline_build)
+        _assert_matches(name, dict(arrays, G=G), {name: _fingerprint(arrays)})

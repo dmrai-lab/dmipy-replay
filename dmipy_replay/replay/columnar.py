@@ -29,9 +29,11 @@ import urllib.request
 import numpy as np
 
 from . import hub
+from .features import COLUMNAR_ROUTE
 from ..phantom.grid import Grid
 
-__all__ = ["ColumnarPack", "open_columnar", "ColumnSource", "ColumnFileMissing", "COLUMNAR_FORMATS"]
+__all__ = ["ColumnarPack", "open_columnar", "ColumnSource", "ColumnFileMissing", "COLUMNAR_FORMATS", "COLUMN_LAYOUTS",
+           "SHARD_SET_FORMAT", "SHARD_SET_2_FORMAT", "refuse_unsupported_format", "refuse_unsupported_column_codecs"]
 _UNCERTIFIED = "uncertified pack"
 
 POOL_KEY = "comp_static"
@@ -91,6 +93,13 @@ def _certificate_limit_of(src, uri, manifest_sha256):
     return CertificateLimit(float(value), where)
 
 
+def refuse_per_pool_read(meta):
+    """Refuse a pool selection when the fidelity row covers all pools pooled."""
+    summary = (meta.get("fidelity") or {}).get("per_voxel") or {}
+    if summary.get("scope") == "whole_cell":
+        raise ValueError("per_pool_read_of_whole_cell: fidelity.per_voxel covers all pools pooled")
+
+
 def _valid_certificate_number(value, *, positive=False):
     if type(value) not in (int, float):
         return False
@@ -135,10 +144,17 @@ def refuse_fidelity_absent(meta, where):
 
 #: the shard-set layout's format id (``manifest.json`` ``format``), written by dmipy-sim's ``consolidate_shard_set``
 SHARD_SET_FORMAT = "shard_set/1"
+#: the shard-set layout whose band columns (positions, field, contact) are stored as per-voxel coded blocks
+#: (``columns/<name>.z.bin``), every other column as in ``shard_set/1``; the weight column stays as it is
+SHARD_SET_2_FORMAT = "shard_set/2"
 #: the columnar formats this reader implements: a ``manifest.json`` whose ``format`` is any other value is refused by name
 #: (``columnar_format_unsupported``). The voxel-major layout dmipy-sim's ``consolidate`` writes states no ``format``; a
 #: manifest without the key is that layout and is read as before.
-COLUMNAR_FORMATS = frozenset({SHARD_SET_FORMAT})
+COLUMNAR_FORMATS = frozenset({SHARD_SET_FORMAT, SHARD_SET_2_FORMAT})
+
+#: the layouts a coded column (one whose descriptor names a ``codec``) may be stored in: ``"voxel_blocks"``, one block per
+#: voxel, its chunks counted from the voxel's first row
+COLUMN_LAYOUTS = frozenset({"voxel_blocks"})
 
 
 def refuse_unsupported_format(manifest, where):
@@ -158,9 +174,98 @@ def refuse_unsupported_format(manifest, where):
                      "a layout of an unknown format is not read; read it with a reader that implements its format")
 
 
+class _BandsMismatch(ValueError):
+    """The descriptor's band count disagrees with the declared range."""
+
+
+def _packed_band_count(name, column, meta):
+    """Resolve the number of integers in a packed row, excluding its byte padding."""
+    from . import codec
+
+    match = re.fullmatch(r"(pos_[xyz]|blt|susc_path_dct)_b(\d+)u\d+", name)
+    declared = None
+    if match and meta is not None:
+        try:
+            _, _, declared = codec._range_entry(meta, match[1], int(match[2]))
+        except ValueError:
+            pass
+
+    width, bits = column["shape"][-1], column["bits"]
+    bands = column.get("bands", declared)
+    if "bands" not in column and declared is None and width * 8 % bits == 0:
+        bands = width * 8 // bits
+    if declared is not None and (type(bands) is not int or bands != declared):
+        raise _BandsMismatch(f"bands {bands!r} disagrees with the metadata range of {declared} bands")
+    if type(bands) is not int or bands < 1 or (bands * bits + 7) // 8 != width:
+        raise ValueError(f"bands {bands!r} must describe {width} packed bytes at {bits} bits per band")
+    return bands
+
+
+def refuse_unsupported_column_codecs(columns, where, *, meta=None):
+    """Refuse, by name, a coded column of a layout's ``columns`` (``manifest.json``) whose ``codec`` or ``layout`` this
+    reader does not implement: ``columnar_column_codec_unsupported`` names the codec and the codecs implemented;
+    ``columnar_column_layout_unsupported`` names the layout and the layouts implemented. A coded column must also be a
+    per-row band column whose ``bits`` agree with its ``dtype``, with a power-of-two ``chunk_walkers`` and a per-block
+    index (``blocks``) of ``{voxel, rows, offset, length, sha256, chunks_offset, chunks_length}`` records; anything else
+    is refused by name (``columnar_column_codec_unsupported``) rather than read as another form. Packed rows may
+    declare ``bands``. When supplied, ``meta`` can provide the range's count and check any explicit declaration.
+    Columns without a ``codec`` are the fixed-width columns of ``shard_set/1`` and pass."""
+    from . import codec
+    for name, c in columns.items():
+        if not isinstance(c, dict) or "codec" not in c:
+            continue
+        cid = c["codec"]
+        if cid not in codec.CODECS:
+            raise ValueError(f"columnar_column_codec_unsupported: {where}: column {name!r} states codec {cid!r}, which "
+                             f"this reader does not implement (it implements: {', '.join(codec.CODECS)}); a coded column "
+                             "of an unknown codec is not read")
+        layout = c.get("layout")
+        if layout not in COLUMN_LAYOUTS:
+            raise ValueError(f"columnar_column_layout_unsupported: {where}: column {name!r} states layout {layout!r}, "
+                             f"which this reader does not implement (it implements: {', '.join(sorted(COLUMN_LAYOUTS))}); "
+                             "a coded column of an unknown layout is not read")
+        cw = c.get("chunk_walkers")
+        if not isinstance(cw, int) or cw < 1 or cw & (cw - 1):
+            raise ValueError(f"columnar_column_codec_unsupported: {where}: column {name!r} states chunk_walkers {cw!r}, "
+                             "which must be a power of two")
+        bits = c.get("bits")
+        dt = np.dtype(c.get("dtype", "uint8"))
+        if not isinstance(bits, int) or bits < 1 or bits > codec.MAX_BITS:
+            raise ValueError(f"columnar_column_codec_unsupported: {where}: column {name!r} states bits {bits!r}")
+        if c.get("per_row") is not True or not isinstance(c.get("shape"), list) or len(c["shape"]) < 2:
+            raise ValueError(f"columnar_column_codec_unsupported: {where}: column {name!r} is not a per-row band column")
+        if dt == np.dtype("uint8"):
+            try:
+                _packed_band_count(name, c, meta)
+            except _BandsMismatch as exc:
+                raise ValueError(f"columnar_bands_mismatch: {where}: column {name!r}: {exc}") from exc
+            except ValueError as exc:
+                raise ValueError(f"columnar_column_codec_unsupported: {where}: column {name!r}: {exc}") from exc
+        elif dt.kind != "i" or bits != 8 * dt.itemsize:
+            raise ValueError(f"columnar_column_codec_unsupported: {where}: column {name!r} states dtype {c.get('dtype')!r} "
+                             f"with bits {bits!r}: a whole-byte lane holds its own bits")
+        for key in ("file", "chunks_file"):
+            if not isinstance(c.get(key), str) or not c[key]:
+                raise ValueError(f"columnar_column_codec_unsupported: {where}: column {name!r} states no {key}")
+        blocks = c.get("blocks")
+        if not isinstance(blocks, list) or not blocks:
+            raise ValueError(f"columnar_column_codec_unsupported: {where}: column {name!r} states no blocks index")
+        integers = ("offset", "length", "chunks_offset", "chunks_length")
+        for b in blocks:
+            # every stated integer must be PRESENT and non-negative: a missing key is refused, never filled in
+            if (not isinstance(b, dict) or not isinstance(b.get("voxel"), list) or len(b["voxel"]) != 3
+                    or not isinstance(b.get("rows"), list) or len(b["rows"]) != 2
+                    or not all(key in b for key in integers)
+                    or not all(isinstance(x, int) and not isinstance(x, bool) and x >= 0
+                               for x in b["rows"] + [b[key] for key in integers])
+                    or not isinstance(b.get("sha256"), str) or len(b["sha256"]) != 64):
+                raise ValueError(f"columnar_column_codec_unsupported: {where}: column {name!r} has an invalid block record "
+                                 f"{b!r}: expected voxel, rows, offset, length, sha256, chunks_offset, chunks_length")
+
+
 def _admit_object_fidelity(meta, where, layout):
     refuse_fidelity_absent(meta, where)
-    if layout == SHARD_SET_FORMAT:
+    if layout in COLUMNAR_FORMATS:
         for field in ("err_max", "floor_max"):
             if not _valid_certificate_number(meta["fidelity"].get(field)):
                 raise ValueError(f"columnar_fidelity_absent: {where}: invalid or missing fidelity.{field}")
@@ -285,6 +390,8 @@ class ColumnSource:
 def _numpy_voxel_sums(phi, ew, starts):
     """``(n_seg, n_meas)`` complex: ``sum_rows ew exp(i phi)`` over each run of rows that begins at ``starts``, the
     exponential formed a slab of rows at a time so a row group never holds ``rows x n_meas`` complex numbers."""
+    if np.iscomplexobj(phi):                     # a corrected signal from ReplayPack.walker_signals
+        return np.add.reduceat(phi * ew[:, None], starts, axis=0)
     n, n_m = phi.shape
     out = np.zeros((len(starts), n_m), complex)
     ends = np.r_[starts, n]
@@ -318,7 +425,8 @@ def _jax_voxel_sums():
 
     @functools.partial(jax.jit, static_argnums=3)
     def voxel_sums(phi, ew, seg, n_seg):
-        return jax.ops.segment_sum(jnp.exp(1j * phi) * ew[:, None], seg, num_segments=n_seg)
+        signal = phi if jnp.iscomplexobj(phi) else jnp.exp(1j * phi)
+        return jax.ops.segment_sum(signal * ew[:, None], seg, num_segments=n_seg)
 
     def sums(phi, ew, starts):
         was_x64 = bool(jax.config.read("jax_enable_x64"))
@@ -328,7 +436,7 @@ def _jax_voxel_sums():
             seg = np.repeat(np.arange(n_seg), np.diff(np.r_[starts, n]))
             n_pad = -(-n // _ROWS) * _ROWS; s_pad = -(-(n_seg + 1) // _SEGS) * _SEGS   # a spare segment takes the padding
             seg_p = np.full(n_pad, n_seg, np.int32); seg_p[:n] = seg
-            p = np.zeros((n_pad, phi.shape[1])); p[:n] = phi
+            p = np.zeros((n_pad, phi.shape[1]), phi.dtype); p[:n] = phi
             e = np.zeros(n_pad); e[:n] = ew
             return np.asarray(voxel_sums(jnp.asarray(p), jnp.asarray(e), jnp.asarray(seg_p), s_pad))[:n_seg]
         finally:
@@ -347,12 +455,14 @@ class ColumnarPack:
 
     IMAGE_BACKENDS = {"numpy": lambda: _numpy_voxel_sums, "jax": _jax_voxel_sums}
 
-    def __init__(self, uri, *, revision="main", workers=8, src=None, allow_uncertified=False, _weights_checked=False):
+    def __init__(self, uri, *, revision="main", workers=8, src=None, allow_uncertified=False, _weights_checked=False,
+                 route=COLUMNAR_ROUTE):
         """Open the layout at ``uri`` (its bytes from ``src`` where given, else a :class:`ColumnSource`). A header that
         states no certified per-voxel floor on its grid is refused by name (:func:`refuse_fidelity_absent`,
         ``columnar_fidelity_absent``) unless ``allow_uncertified`` is stated: the layout is then read, :attr:`certified`
         is False, and every plan and view it gives is labelled ``uncertified = "uncertified pack"``; its floor follows
-        :attr:`floor_absent` (planning needs ``floor=``)."""
+        :attr:`floor_absent` (planning needs ``floor=``). ``route`` names the opening route for a header's route
+        features (:data:`~dmipy_replay.replay.features.ROUTE_FEATURES`; None on every route but the one that reads them)."""
         from .features import refuse_unsupported_features
         from .replay import _refuse_predating
         self.uri = uri; self.src = ColumnSource(uri, revision=revision, workers=workers) if src is None else src
@@ -360,7 +470,7 @@ class ColumnarPack:
         m = json.loads(manifest)
         refuse_unsupported_format(m, uri)                       # before the meta, and outside allow_uncertified's try
         self.meta = m["meta"]
-        refuse_unsupported_features(self.meta, uri)
+        refuse_unsupported_features(self.meta, uri, route=route)
         self._manifest_sha256 = hashlib.sha256(manifest.encode("utf-8")).hexdigest()
         try:                                                    # certified: the header passes the refusal itself
             _admit_object_fidelity(self.meta, uri, m.get("format"))
@@ -381,19 +491,20 @@ class ColumnarPack:
         from . import codec
         from .replay import refuse_class_route
         refuse_class_route(self.meta, "columnar")
-        weighted = m.get("format") == SHARD_SET_FORMAT and _weights_checked
-        if m.get("format") == SHARD_SET_FORMAT and not _weights_checked:
+        weighted = m.get("format") in COLUMNAR_FORMATS and _weights_checked
+        if m.get("format") in COLUMNAR_FORMATS and not _weights_checked:
             from .weights.columnar import check_weight_declaration
 
             if check_weight_declaration(self.src, self.meta):
                 if not self.certified:                                  # a certified layout reads it just below
                     self.src.require_file("certificate.json")
                 weighted = True
+        refuse_unsupported_column_codecs(self.columns, uri, meta=self.meta)
         # the per-voxel limit the certificate promises a weighted read, read at open as the floor is: only a certified
         # layout that carries a weight column has one to state (any other's weighted reads are refused for the column)
         self.certificate_limit = (_certificate_limit_of(self.src, uri, self._manifest_sha256)
                                   if self.certified and weighted else None)
-        _refuse_predating(self.meta, uri, tensors=list(self.columns))
+        _refuse_predating(self.meta, uri, tensors=list(self.columns), columnar=True)
         codec.refuse_unknown(self.meta)
         if any("codec" in r for _, ranges in codec.container_ranges(self.meta) for r in ranges):
             raise NotImplementedError(f"{uri}: the columnar layout reads fixed-width band ranges only; this pack stores a range "
@@ -402,6 +513,8 @@ class ColumnarPack:
         self.n_rows = int(self.index["n_rows"]); self.band_groups = list(self.index["band_groups"]); self.path_groups = list(self.index.get("path_groups", []))
         self.K = int(self.meta["compression"]["K"])
         self.susceptibility_field
+        from .columnar_origins import ColumnarOrigins
+        self._origins = ColumnarOrigins.open(self)
 
     @property
     def pack_license(self):
@@ -495,6 +608,11 @@ class ColumnarPack:
         """:meth:`truncation_budget_for` with no floor stated by the caller."""
         return self.truncation_budget_for()
 
+    def _planning_windows(self):
+        T = self.T_window
+        n = int(self.meta["walk_params"]["windows"]["n"])
+        return [(T, None)] if n == 1 else [(T, i * T) for i in range(n)]
+
     # ---- the plan: what an acquisition needs, before any byte moves
     def bands_for(self, seq, tol=0.25, *, floor=None):
         """``(K', error)``: the stored band group covering both the error-budget plan and the waveform's need.
@@ -517,7 +635,9 @@ class ColumnarPack:
         pack_floor = fidelity.get("floor_max")
         if fidelity.get("target_floor") is None and pack_floor and pack_floor < budget["budget"]:
             budget = truncation_budget(self.meta, floor=pack_floor, floor_source="fidelity.floor_max")
-        need, beyond = waveform_band_need(G, float(seq.dt), T, K, float(D), budget["budget"])
+        windows = self._planning_windows()
+        need, beyond = waveform_band_need(G, float(seq.dt), T, K, float(D), budget["budget"],
+                                           windows=windows if len(windows) > 1 else None)
         if need > K:
             if budget["budget"] == 0.0:
                 raise ValueError(zero_budget_message(budget))
@@ -527,7 +647,7 @@ class ColumnarPack:
                              f"of the signal in unstored phase against a budget of {budget['budget']:.2e} "
                              f"from {budget['cap_source']}")
         var, _ = stored_band_variance(self.meta, K)
-        tail = (band_tail(G, seq.dt, [(T, None)], var) + beyond[:, None]).max(axis=0)
+        tail = (band_tail(G, seq.dt, windows, var) + beyond[:, None]).max(axis=0)
         return fewest(tail, [g for g in self.band_groups if need <= g <= K] or [K], tol * fl)
 
     def bands_for_envelope(self, envelope):
@@ -562,7 +682,7 @@ class ColumnarPack:
             raise ValueError("this pair has a field term and the layout stores no field modes (C3 path channel)")
         gate = seq.effective_gate if seq.gate is None else seq.gate
         var = np.asarray(self.meta["columnar"]["path_mode_variance"], np.float64).sum(axis=0)
-        tail = mode_tail(gate, seq.dt, [(self.T_window, None)], self.path_groups[-1], var, f.B0, abs(f.chi_iso) + abs(f.chi_aniso))
+        tail = mode_tail(gate, seq.dt, self._planning_windows(), self.path_groups[-1], var, f.B0, abs(f.chi_iso) + abs(f.chi_aniso))
         return fewest(tail, self.path_groups, tol * self.planning_floor(floor)[0])
 
     def _tiers_of(self, tissue):
@@ -578,11 +698,18 @@ class ColumnarPack:
         ``events_bytes_source`` says so."""
         ranges = self.rows_of(voxels); rows = sum(e - s for s, e in ranges)
         names = self._names(K, M, contact, relax)
-        per_row = sum(self._rowbytes(n) for n in names)
+        per_row = sum(self._rowbytes(n) for n in names if "codec" not in self.columns[n])
+        coded = sum(self._coded_bytes(n, ranges) for n in names)          # a coded column's blocks, read whole
         streams = self._event_streams()
         out = dict(K=K, band_error=eK, modes=M, mode_error=eM, contact=contact, relaxation=relax, rows=rows,
-                   bytes=per_row * rows, bytes_per_row=per_row,
+                   bytes=per_row * rows + coded, bytes_per_row=per_row,
                    columns=names + [r for recs in streams.values() for r in recs])
+        if M and self._origins is not None and self._origins.field:
+            names, field_rowbytes = self._origins.field_storage(M)
+            out["columns"] += names
+            out["bytes"] += field_rowbytes * rows
+            out["bytes_per_row"] += field_rowbytes
+            out["origin_field_bytes_source"] = "per-row upper estimate from the widest source field codec"
         if not self.certified:
             out.update(uncertified=_UNCERTIFIED)
         if streams:                                                    # a layout of no events stream reads no records
@@ -597,6 +724,16 @@ class ColumnarPack:
     def _rowbytes(self, name):
         c = self.columns[name]
         return int(np.prod(c["shape"][1:], dtype=np.int64)) * np.dtype(c["dtype"]).itemsize
+
+    def _coded_bytes(self, name, ranges):
+        """The bytes a coded column's read of ``ranges`` takes: the whole byte range of every voxel block intersecting
+        them (the block's compressed stream) plus its chunk table (8 bytes an entry), as they are read (0 for an
+        ordinary column)."""
+        c = self.columns[name]
+        if "codec" not in c:
+            return 0
+        return sum(int(b["length"]) + 8 * int(b["chunks_length"]) for b in c["blocks"]
+                   if any(b["rows"][0] < hi and b["rows"][1] > lo for lo, hi in ranges))
 
     def plan(self, seq, *, tissue=None, scanner=None, tol=0.25, voxels=None, floor=None):
         """What a replay of ``seq`` reads: bands, field modes, tiers, rows and bytes -- before any byte moves -- and the
@@ -640,18 +777,19 @@ class ColumnarPack:
         for n, c in self.columns.items():
             if not c["per_row"]:
                 continue
-            mb = re.fullmatch(r"pos_[xyz]_b(\d+)(?:u\d+)?", n)
-            mp = re.fullmatch(r"susc_path_dct_b(\d+)(?:u\d+)?", n)
+            _, _, base = n.rpartition("/")
+            mb = re.fullmatch(r"pos_[xyz]_b(\d+)(?:u\d+)?", base)
+            mp = re.fullmatch(r"susc_path_dct_b(\d+)(?:u\d+)?", base)
             if mb:
                 if int(mb.group(1)) >= n_b:
                     continue
             elif mp:
                 if int(mp.group(1)) >= n_m:
                     continue
-            elif n.startswith("susc_path_m"):
-                if int(n[len("susc_path_m"):]) >= n_m:
+            elif base.startswith("susc_path_m"):
+                if int(base[len("susc_path_m"):]) >= n_m:
                     continue
-            elif n.startswith("blt_") and not contact:
+            elif (base.startswith("blt_") and not contact) or (base == "susc_path_dct" and not M):
                 continue
             names.append(n)
         return names
@@ -660,6 +798,8 @@ class ColumnarPack:
     def _index_rows(self, voxels=None, pools=None):
         """The index rows of the voxels (ijk triples; all when None) and pools asked for. A row that states no ``pool``
         (a voxel's rows of every pool, as a shard-set layout indexes them) is taken whenever its voxel is."""
+        if pools is not None:
+            refuse_per_pool_read(self.meta)
         want = None if voxels is None else {tuple(int(x) for x in v) for v in voxels}
         pools = None if pools is None else {int(p) for p in pools}
         return [r for r in self.index["rows"]
@@ -676,8 +816,36 @@ class ColumnarPack:
             return c["parts"]
         return [{"file": c["file"], "rows": ([0, c["shape"][0]] if c["per_row"] else None), "data_offset": c["data_offset"], "nbytes": c["nbytes"]}]
 
+    def _coded_tail(self, name, c):
+        """The integers' tail shape of a coded column: its ``shape[1:]`` for a whole-byte lane (int8 / int16), else the
+        band count behind the leading channel axis if any."""
+        if np.dtype(c["dtype"]) == np.dtype("uint8"):
+            return tuple(c["shape"][1:-1]) + (_packed_band_count(name, c, self.meta),)
+        return tuple(c["shape"][1:])
+
+    def _coded_jobs(self, name, ranges):
+        """A coded column's read of ``ranges``: one byte range per voxel block intersecting them (the block's whole
+        compressed stream) plus its chunk table, as ``[(file, start, length), ...]`` with the block records in the same
+        order, two jobs per block (stream, then table). A sub-range of a voxel reads only the blocks it touches, never
+        another voxel's."""
+        c = self.columns[name]
+        jobs, blocks = [], []
+        for b in c["blocks"]:
+            a, e = int(b["rows"][0]), int(b["rows"][1])
+            if any(a < hi and e > lo for lo, hi in ranges):
+                jobs.append((c["file"], int(b["offset"]), int(b["length"])))
+                jobs.append((c["chunks_file"], 8 * int(b["chunks_offset"]), 8 * int(b["chunks_length"])))
+                blocks.append(b)
+        return jobs, None, c["shape"], blocks
+
     def _jobs(self, name, ranges):
-        c = self.columns[name]; dt = np.dtype(c["dtype"]); shape = c["shape"]; parts = self._parts(c)
+        c = self.columns[name]
+        if "codec" in c:
+            return self._coded_jobs(name, ranges)
+        return self._plain_jobs(c, ranges)
+
+    def _plain_jobs(self, c, ranges):
+        dt = np.dtype(c["dtype"]); shape = c["shape"]; parts = self._parts(c)
         if not c["per_row"]:
             p = parts[0]
             return [(p["file"], p["data_offset"], p["nbytes"])], dt, shape, [None]
@@ -690,19 +858,73 @@ class ColumnarPack:
                     jobs.append((p["file"], p["data_offset"] + (lo - ps) * rowbytes, (hi - lo) * rowbytes)); rs.append((lo, hi))
         return jobs, dt, shape, rs
 
+    def _decode_coded(self, name, ranges, blocks, raws):
+        """A coded column over ``ranges``, decoded from the fetched blocks: each block's compressed bytes are held to
+        the sha256 its ``blocks`` record states (``columnar_block_digest_mismatch``), then read as a
+        range of the block's own walkers -- its chunks counted from the voxel's
+        first row, the block's start -- so a row slice decodes only the chunks that hold it. The result is the
+        fixed-width tensor (``codec.pack_fixed``), value for value the ``shard_set/1`` column's."""
+        from . import codec
+        c = self.columns[name]
+        bits, cw = int(c["bits"]), int(c["chunk_walkers"])
+        tail = self._coded_tail(name, c)
+        check_padding = np.dtype(c["dtype"]) == np.dtype("uint8")
+        ranges_of = []
+        for b in blocks:
+            stream = next(raws); table = np.frombuffer(next(raws), "<i8").astype(np.int64)
+            digest = hashlib.sha256(stream).hexdigest()
+            if digest != b["sha256"]:
+                raise ValueError(f"columnar_block_digest_mismatch: {self.uri}: column {name!r} block of voxel "
+                                 f"{b['voxel']} rows {b['rows']}: its compressed bytes hash to {digest}, the manifest's "
+                                 f"blocks index states {b['sha256']}")
+            a, e = int(b["rows"][0]), int(b["rows"][1])
+            ranges_of.append((a, e, stream, table))
+        pieces = []
+        for lo, hi in ranges:
+            if hi <= lo:
+                pieces.append(np.empty((0,) + tail, codec.lane_dtype(bits)))
+                continue
+            parts = []
+            for a, e, stream, table in ranges_of:
+                if a < hi and e > lo:
+                    try:
+                        parts.append(codec.decode_chunks(stream, table, bits, cw, e - a, tail,
+                                                         max(lo, a) - a, min(hi, e) - a, codec=c["codec"],
+                                                         check_padding=check_padding))
+                    except codec.NonzeroPadding as exc:
+                        raise ValueError(f"columnar_padding_nonzero: {self.uri}: column {name!r} block rows "
+                                         f"[{a}, {e}): {exc}") from exc
+            if not parts:
+                raise ValueError(f"columnar_column_block_absent: {self.uri}: column {name!r} has no block covering rows "
+                                 f"[{lo}, {hi})")
+            pieces.append(np.concatenate(parts, axis=0) if len(parts) > 1 else parts[0])
+        q = np.concatenate(pieces, axis=0) if len(pieces) > 1 else pieces[0]
+        return codec.pack_fixed(q, bits).reshape((q.shape[0],) + tuple(c["shape"][1:]))
+
     def columns_over(self, names, ranges):
-        """The columns as arrays over ``ranges``, every byte range of every column fetched concurrently."""
+        """The columns as arrays over ``ranges``, every byte range of every column fetched concurrently. A coded
+        column (a ``shard_set/2`` band column) is fetched as one byte range per voxel block plus its chunk table and
+        decoded lazily per chunk, so a sub-voxel read decodes only the chunks it touches."""
         plan = {n: self._jobs(n, ranges) for n in names}
         jobs = [j for n in names for j in plan[n][0]]
         raws = iter(self.src.read_many(jobs)); out = {}
         for n in names:
             js, dt, shape, rs = plan[n]
-            parts = []
-            for j, r in zip(js, rs):
-                raw = next(raws)
-                parts.append(np.frombuffer(raw, dt).reshape(shape if r is None else (r[1] - r[0],) + tuple(shape[1:])))
-            out[n] = np.concatenate(parts, axis=0) if len(parts) > 1 else parts[0]
+            if "codec" in self.columns[n]:
+                out[n] = self._decode_coded(n, ranges, rs, raws)
+                continue
+            out[n] = self._decode_plain(js, dt, shape, rs, raws)
         return out
+
+    @staticmethod
+    def _decode_plain(jobs, dtype, shape, ranges, raws):
+        parts = []
+        for _, r in zip(jobs, ranges):
+            dims = shape if r is None else (r[1] - r[0], *shape[1:])
+            parts.append(np.frombuffer(next(raws), dtype).reshape(dims))
+        if not parts:
+            return np.empty((0, *shape[1:]), dtype)
+        return np.concatenate(parts, axis=0) if len(parts) > 1 else parts[0]
 
     # ---- events streams: ``<c>_events_count`` per row, the records ``<c>_events_*`` in row order, the index's offsets
     def _event_streams(self):
@@ -807,46 +1029,72 @@ class ColumnarPack:
         ``pools`` keeps those pools' rows: by the index where its rows state a pool, else by the per-row
         ``comp_static`` column over the voxels' rows (every row of the voxels is then read). Every events stream
         (RPK.md 9.5.7) is the records of the rows read and their ``<c>_events_offsets`` from 0, as a pack holds them."""
+        if pools is not None and ranges is not None:
+            refuse_per_pool_read(self.meta)
         ranges_given = ranges
         ranges = self.rows_of(voxels, pools) if ranges is None else ranges
         K = self.K if K is None else int(K)
         K_read = next((g for g in self.band_groups if g >= K), self.band_groups[-1])
         M_read = 0 if not modes else next((g for g in self.path_groups if g >= modes), self.path_groups[-1])
         tables = [n for n, c in self.columns.items() if not c["per_row"] and "count" not in c
-                  and (contact or not n.startswith("blt_")) and (M_read or n != "susc_path_scale")]
+                  and (contact or not n.rsplit("/", 1)[-1].startswith("blt_"))
+                  and (M_read or n.rsplit("/", 1)[-1] != "susc_path_scale")
+                  and (self._origins is None or n != self._origins.name)]
         per_row = self._names(K_read, M_read, contact, relaxation)
         keep_pools = None
         if pools is not None and ranges_given is None and any("pool" not in r for r in self._index_rows(voxels, pools)):
-            if POOL_KEY not in self.columns:                        # the index does not split these voxels by pool
+            if POOL_KEY not in self.columns:
                 raise ValueError(f"pools={sorted(pools)}: the index states no pool for these voxels and the layout has no "
                                  f"{POOL_KEY!r} column to select the pools' rows by")
             keep_pools = sorted(int(p) for p in pools)
         arrays = self.columns_over(per_row + tables, ranges)
-        self._attach_events(arrays, ranges, keep_pools, [n for n in per_row if n in arrays])
-        if "pos_band_scale" in arrays:
-            arrays["pos_band_scale"] = np.ascontiguousarray(arrays["pos_band_scale"][..., :K_read])
-        else:                                                              # the float coefficients: the ends and the groups as one array
-            n_b = len([g for g in self.band_groups if g <= K_read])
-            for a in "xyz":
-                arrays[f"pos_{a}"] = np.concatenate([arrays.pop(f"pos_{a}_ends")] + [arrays.pop(f"pos_{a}_b{i}") for i in range(n_b)], axis=1)
-        meta = json.loads(json.dumps(self.meta)); meta["compression"]["K"] = int(K_read)
-        if meta["compression"].get("container"):                           # the ranges read: a prefix of the container
-            meta["compression"]["container"] = meta["compression"]["container"][:len([g for g in self.band_groups if g <= K_read])]
-        pmeta = meta["compression"]["channels"].get("susc_field_basis") or {}
-        if M_read:
-            n_m = len([g for g in self.path_groups if g <= M_read])
-            if pmeta.get("container"):                                      # the container's ranges, kept as stored: a prefix of them
-                pmeta["container"] = pmeta["container"][:n_m]
+        meta = json.loads(json.dumps(self.meta))
+        comp = meta["compression"]
+        comp["K"] = K_read
+        n_b = sum(g <= K_read for g in self.band_groups)
+        if comp.get("container"):
+            comp["container"] = comp["container"][:n_b]
+        pmeta = comp["channels"].get("susc_field_basis") or {}
+        n_m = sum(g <= M_read for g in self.path_groups)
+        prefixes = [""] + sorted({name.split("/")[0] + "/" for name in arrays
+                                  if re.fullmatch(r"s\d+/pos_x(?:_ends)?", name)})
+        if self._origins is not None:
+            per_row += self._origins.attach(self, arrays, comp, ranges, prefixes, M_read)
+        self._attach_events(arrays, ranges, keep_pools, per_row)
+        for prefix in prefixes:
+            step = prefix + "pos_band_scale"
+            if step in arrays:
+                arrays[step] = np.ascontiguousarray(arrays[step][..., :K_read])
             else:
-                arrays["susc_path_dct"] = np.concatenate([arrays.pop(f"susc_path_m{i}") for i in range(n_m)], axis=2)
-            arrays["susc_path_scale"] = np.ascontiguousarray(arrays["susc_path_scale"][..., :M_read])
-            meta["compression"]["channels"]["susc_field_basis"]["K"] = int(M_read)
+                for a in "xyz":
+                    name = prefix + f"pos_{a}"
+                    if name in arrays:
+                        arrays[name] = arrays[name][:, :K_read + 2]
+                    else:
+                        arrays[name] = np.concatenate([arrays.pop(name + "_ends")] +
+                                                      [arrays.pop(f"{name}_b{i}") for i in range(n_b)], axis=1)
+            if M_read and self._origins is None:
+                field = prefix + "susc_path_dct"
+                if pmeta.get("container") is None:
+                    if field in arrays:
+                        arrays[field] = arrays[field][..., :M_read]
+                    else:
+                        arrays[field] = np.concatenate([arrays.pop(prefix + f"susc_path_m{i}")
+                                                        for i in range(n_m)], axis=2)
+                step = prefix + "susc_path_scale"
+                if step in arrays:
+                    arrays[step] = np.ascontiguousarray(arrays[step][..., :M_read])
+        if M_read:
+            if pmeta.get("container"):
+                pmeta["container"] = pmeta["container"][:n_m]
+            pmeta["K"] = M_read
         else:
-            meta["compression"]["channels"].pop("susc_field_basis", None); meta["compression"]["channels"].pop("susceptibility_grid", None)
+            comp["channels"].pop("susc_field_basis", None)
+            comp["channels"].pop("susceptibility_grid", None)
             if self.path_groups:
-                meta["view"] = dict(field="unread")                    # the layout holds C3; this view reads none of it
+                meta["view"] = dict(field="unread")
         if not contact:
-            meta["compression"]["channels"].pop("boundary_local_time", None)
+            comp["channels"].pop("boundary_local_time", None)
         if not self.certified:                                             # the view's header says so, as a plan does
             meta["uncertified"] = _UNCERTIFIED
         from .replay import ReplayPack
@@ -975,6 +1223,12 @@ class ColumnarPack:
         # relaxation and field terms, pool/half indices and complex reduction terms.
         replay = 8 * (2 * (3 * (K + 2) + modes * field_channels + contact_bands)
                       + 24 + 6 * max_meas + 6 * pools)
+        if self._origins is not None:
+            windows = len(self._planning_windows())
+            replay += 8 * (windows * (2 + 3 * (K + 2) + modes * field_channels) + 2 * max_meas)
+            if modes and self._origins.field:
+                _, field_rowbytes = self._origins.field_storage(modes)
+                replay += 6 * field_rowbytes
         per_row += replay
         if backend == "jax":
             # Padded device inputs and intermediate arrays may coexist with their host copies.
@@ -1050,6 +1304,7 @@ class ColumnarPack:
         Raise ``memory_budget_bytes`` to read larger groups or set ``chunk_rows`` to override the budget.
         A single voxel/pool run (a whole voxel when indexed without pools) is read even if it exceeds the budget."""
         from .study import Study
+        from .host_dither import has_dither
         if isinstance(seq, Study):
             return self.image_study(seq, tol=tol, chunk_rows=chunk_rows, memory_budget_bytes=memory_budget_bytes,
                                     backend=backend, progress=progress, floor=floor)
@@ -1068,13 +1323,14 @@ class ColumnarPack:
                                                           plan=plan, n_meas=n_meas, max_meas=max_meas, backend=backend):
             starts, order = self._image_runs(pk, unit)
             voxel = np.ravel_multi_index(unit[0]["ijk"], self.grid.shape)
+            walker_read = pk.walker_signals if has_dither(pk.meta) else pk.walker_phases
             for si, (t_, B_) in enumerate(settings):
                 col = 0
                 for s in seqs:
-                    w, ew, p = pk.walker_phases(s, tissue=t_, scanner=B_, tol=None, _band_checked=True)
+                    w, ew, p = walker_read(s, tissue=t_, scanner=B_, tol=None, _band_checked=True)
                     if order is not None:
                         ew, p = ew[order], p[order]
-                    sums = sums_of(np.asarray(p, np.float64), np.asarray(ew, np.float64), starts)
+                    sums = sums_of(np.asarray(p), np.asarray(ew, np.float64), starts)
                     end = col + p.shape[1]
                     for partial in sums:
                         num[si, voxel, col:end] += partial
@@ -1108,6 +1364,7 @@ class ColumnarPack:
         (the ``jax`` extra, in double precision on its default device), where it is stated. ``floor`` is :meth:`plan`'s.
         Fetch groups use the same estimated 2 GB budget and ``chunk_rows`` override as :meth:`image`."""
         import functools
+        from .host_dither import has_dither
         if backend not in ("numpy", "jax"):
             raise ValueError(f"backend is 'numpy' or 'jax', got {backend!r}")
         if backend == "jax":
@@ -1171,6 +1428,19 @@ class ColumnarPack:
                 seg2 = np.full(n_pad, 2 * n_seg, np.int32); seg2[:n] = 2 * seg + half
                 w_all = None
                 for a, sl in zip(study.protocol, study.protocol.slices):
+                    if has_dither(pk.meta):
+                        for k, (t_, s_) in enumerate(pairs):
+                            w_all, ew, E = pk.walker_signals(a.waveform, tissue=t_, scanner=s_, tol=None, _band_checked=True)
+                            terms = E * ew[:, None]
+                            if order is not None:
+                                terms = terms[order]
+                            if backend == "jax":
+                                sums = np.asarray(jax.ops.segment_sum(put(terms), put(seg2[:n]), num_segments=2 * n_seg))
+                            else:
+                                sums = np.zeros((2 * n_seg, terms.shape[1]), complex)
+                                np.add.at(sums, seg2[:n], terms)
+                            num[k, :, voxel, sl] += sums.reshape(n_seg, 2, -1).sum(axis=0)
+                        continue
                     prim = pk.walker_primitives(a, tol=None, _band_checked=True); w_all = prim.w
                     prim.refuse_bound_pool([t_ for t_, _ in pairs], "image_study")
                     def pad(x, shape):
@@ -1210,10 +1480,11 @@ class ColumnarPack:
                 jax.config.update("jax_enable_x64", was_x64)
 
 
-def open_columnar(uri, *, revision="main", workers=8, allow_uncertified=False):
+def open_columnar(uri, *, revision="main", workers=8, allow_uncertified=False, route=COLUMNAR_ROUTE):
     """The columnar layout at ``uri`` (a directory, or ``hf://owner/name/prefix``) as a :class:`ColumnarPack`; a header
-    without a certified per-voxel floor is refused unless ``allow_uncertified`` (:class:`ColumnarPack`)."""
-    return ColumnarPack(uri, revision=revision, workers=workers, allow_uncertified=allow_uncertified)
+    without a certified per-voxel floor is refused unless ``allow_uncertified`` (:class:`ColumnarPack`). ``route``: the
+    opening route's name, for a header's route features (None but on the route that reads them)."""
+    return ColumnarPack(uri, revision=revision, workers=workers, allow_uncertified=allow_uncertified, route=route)
 
 
 def __getattr__(name):

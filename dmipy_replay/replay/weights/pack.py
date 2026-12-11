@@ -37,7 +37,8 @@ from collections.abc import Mapping
 import numpy as np
 
 from .column import (CodecRefusal, DESIGN_OPTIONAL, Encoded, LEVELS, _is_int, _no_other_keys, check_header,
-                     check_lane, reject_epoch_design, walker_chunks)
+                     check_lane, has_walker_sets, reject_epoch_design, walker_chunks)
+from .seeded import BETA_TABLE, DESIGN_A_MASK, checked_reference, density_name
 
 CHANNEL = "permeability_weights"
 METHOD = "weight_column"
@@ -113,7 +114,7 @@ def rungs_name(i):
 
 def is_column_tensor(name):
     """Whether tensor ``name`` is one of the weight column's (a stream, a chunk table or a rung table)."""
-    return str(name).startswith(PREFIX) or str(name).startswith(RUNGS_PREFIX)
+    return name == BETA_TABLE or str(name).startswith(PREFIX) or str(name).startswith(RUNGS_PREFIX)
 
 
 def rungs_sha256(table):
@@ -214,6 +215,12 @@ def column_declaration(meta):
     return channels[CHANNEL]
 
 
+def has_seeded_column(meta):
+    channels = (meta.get("compression") or {}).get("channels") or {}
+    block = channels.get(CHANNEL)
+    return isinstance(block, dict) and has_walker_sets(block.get("header"))
+
+
 def check_column_declaration(meta, tensors):
     """Check C5 agreement using the flag, block type and presence of reserved tensor names."""
     block = column_declaration(meta)
@@ -261,6 +268,13 @@ def column_block(meta, tensors):
         if not isinstance(blk[key], dict) or blk[key].keys() != h["levels"].keys():
             raise CodecRefusal("weights_column_inconsistent", f"{key}: one member per level")
     want = set(rungs)
+    if has_walker_sets(h):
+        if DESIGN_A_MASK not in names:
+            raise CodecRefusal("design_mask_mismatch", f"missing mask tensor {DESIGN_A_MASK}")
+        aux_tables = {BETA_TABLE} | {density_name(s) for s in range(h["n_segments"])}
+        if aux_tables - names:
+            raise CodecRefusal("design_table_mismatch", f"missing reference tensors {sorted(aux_tables - names)}")
+        want |= {DESIGN_A_MASK} | aux_tables
     for level in h["levels"]:
         expected = fields(level, h["n_modes"])
         if blk["fields"][level] != expected:
@@ -392,19 +406,27 @@ class PackStreams(Mapping):
         return self._held[key]
 
 
-def pack_column(meta, source, n_walkers=None):
+def pack_column(meta, source, n_walkers=None, *, manifest=None, certificate=None):
     """The :class:`~dmipy_replay.replay.weights.read.WeightsColumn` of the column a pack's metadata ``meta`` declares,
     its streams pulled lazily from ``source`` for the first ``n_walkers`` walkers (all by default); the block is taken as
     :func:`column_block` returned it. The column carries the pack's own declaration that its walkers are in random order
     (``compression.precision_tiers.walkers_shuffled``; None where the pack states none): a prefix of fewer walkers than
     the column's is refused by name (``weights_prefix_not_fair``) unless it is ``True``. The header is the stored one with
-    its designs' rung tables taken from ``source`` (:func:`resolve_header`)."""
+    its designs' rung tables taken from ``source`` (:func:`resolve_header`). Seeded references verify the packed
+    design selection, beta table and segment denominators when the column opens."""
     from .read import WeightsColumn
     blk = ((meta.get("compression") or {}).get("channels") or {})[CHANNEL]
     h = resolve_header(blk["header"], source)
     n = h["n_walkers"] if n_walkers is None else int(n_walkers)
     shuffled = ((meta.get("compression") or {}).get("precision_tiers") or {}).get("walkers_shuffled")
-    return WeightsColumn(Encoded(h, PackStreams(source, blk, n, h)), n_held=n,
+    seeded = None
+    streams = PackStreams(source, blk, n, h)
+    if has_walker_sets(h):
+        from .reader import check_stored_mixture
+        seeded = checked_reference(h, meta, source, manifest=manifest, certificate=certificate)
+        full = streams if n == h["n_walkers"] else PackStreams(source, blk, h["n_walkers"], h)
+        check_stored_mixture(h, full, seeded)
+    return WeightsColumn(Encoded(h, streams, seeded), n_held=n,
                          walkers_shuffled=None if shuffled is None else bool(shuffled))
 
 

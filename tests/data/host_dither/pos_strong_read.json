@@ -1,0 +1,17 @@
+{
+ "pgse": {
+  "Delta": 0.00055,
+  "delta": 0.0004,
+  "directions": [
+   [
+    1.0,
+    0.0,
+    0.0
+   ]
+  ],
+  "gradient_strengths": [
+   11.88
+  ],
+  "slew_rate": 100000.0
+ }
+}

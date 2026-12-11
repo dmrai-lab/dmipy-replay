@@ -33,16 +33,19 @@ magnetisation is stored along B0, e.g. a stimulated echo's mixing time): the ful
 contraction summed -- no new channel, no new walk (dmipy-sim#574).
 """
 
+import functools
 import json
 
 from dataclasses import dataclass
 
 from functools import cached_property
+from typing import Any
 
 import numpy as np
 
 from .compression import c2_bands_K as _cx_bands_K
 from .decoded import PackArrays
+import dmipy_replay.replay.host_dither as _host_dither
 from .planning import CONTINUOUS_BAND_CAP, PLAN_TOL, ReadPlan, planned, waveform_band_need
 
 from dmipy_analytic.constants import GAMMA
@@ -69,22 +72,31 @@ def read_rpk(path, *, allow_uncertified=False):
     The pack's substrate spec and its declared and stored channels must still agree."""
     return _read_rpk(path, path, allow_uncertified=allow_uncertified)
 
-def _read_rpk(path, source, *, allow_uncertified):
+def _read_rpk(path, source, *, allow_uncertified, manifest=None):
     from .container import read_safetensors
-    from .features import refuse_unsupported_features
-    from .weights.pack import check_column_declaration
+    from .features import PACK_ROUTE, refuse_unsupported_features
+    from .weights.pack import check_column_declaration, has_seeded_column
 
     def admit_header(header, descriptors):
         nonlocal meta
         meta = json.loads(header.get("rpk") or header.get("json") or "{}")
-        refuse_unsupported_features(meta, source)
+        refuse_unsupported_features(meta, source, route=PACK_ROUTE)        # the pack read: host_dither/1, linked_channels/1
+        _host_dither.refuse_absent_field_requirement(meta, source)
         meta = _admit_fidelity(meta, source, allow_uncertified=allow_uncertified)
         check_column_declaration(meta, descriptors)
         _refuse_predating(meta, source, tensors=descriptors)
 
     meta = None
     arrays, _ = read_safetensors(path, validate_header=admit_header)
+    # Writers can serialize the in-memory keys from before their windows were
+    # joined. Derive the keys from the file's dither descriptors and window indices.
+    arrays = {name: tensor for name, tensor in arrays.items()
+              if name.rsplit("/", 1)[-1] not in (_host_dither.POSITION_KEY, _host_dither.FIELD_KEY)}
     pack = ReplayPack(arrays, meta, source=str(source))
+    if has_seeded_column(meta):
+        from .weights.seeded import local_documents
+        pack._seeded_documents = local_documents(path, manifest)
+        _ = pack.weights
     pack.susceptibility_field
     return pack
 
@@ -102,7 +114,73 @@ REFUSED_TENSORS = ("positions", "compartment", "boundary_local_time", "susc_fiel
 REFUSED_TENSOR_INFIX = "_rle_"
 
 
-def _refuse_predating(meta, where, tensors=()):
+def _channel_declared_absent(block):
+    return isinstance(block, dict) and block.get("declared") == "absent"
+
+
+def _stored_channel(channels, name):
+    """Return a channel's metadata, including legacy blocks with no declaration."""
+    block = channels.get(name)
+    return None if _channel_declared_absent(block) else block
+
+
+def _refuse_channel_mismatch(meta, where, channels, tensors, *, columnar):
+    field = channels.get("susc_field_basis") or {}
+    flag = (meta.get("replay_envelope") or {}).get("field")
+    if flag is True and _channel_declared_absent(field):
+        raise ValueError(f"{where}: field_flag_mismatch: replay_envelope.field is true but "
+                         "compression.channels.susc_field_basis is declared absent")
+    for channel, prefixes in (("susc_field_basis", ("susc_path_", "susc_grid_")),
+                              ("boundary_local_time", ("blt_",))):
+        tensor = next((name for name in tensors if str(name).rsplit("/", 1)[-1].startswith(prefixes)), None)
+        if tensor is not None and _channel_declared_absent(channels.get(channel)):
+            raise ValueError(f"{where}: channel_storage_mismatch: compression.channels.{channel} "
+                             f"is declared absent but tensor {tensor} is stored")
+        # Older columnar layouts use the flag for playback availability and can store unserved field rows.
+        stored_field = field.get("declared") == "present" or (tensor is not None and not columnar)
+        if channel == "susc_field_basis" and flag is False and stored_field:
+            raise ValueError(f"{where}: field_flag_mismatch: replay_envelope.field is false but "
+                             "compression.channels.susc_field_basis is present")
+
+
+def _refuse_surface_envelope(meta, where, tensors):
+    """Admit a surface envelope according to its relaxivity bound.
+
+    A positive bound with a false flag raises ``surface_flag_mismatch``.
+    A positive bound with a true flag requires stored contact columns, else
+    admission raises ``surface_promise_without_channel``.
+    A zero bound admits either boolean flag. Older packs used true for stored,
+    unserved contact, and the zero bound already refuses positive relaxivity reads.
+    """
+    env = meta.get("replay_envelope") or {}
+    flag = env.get("surface_relaxivity")
+    tissue = env.get("tissue") or {}
+    bound = tissue.get("rho2_over_D_max")
+    path = "replay_envelope.tissue.rho2_over_D_max"
+    channels = (meta.get("compression") or {}).get("channels") or {}
+    contact = channels.get("boundary_local_time") or {}
+    has_endpoints = {"blt_start", "blt_endpoint"}.issubset(tensors)
+    if ("rho2_over_D_max" not in tissue and (flag is None or flag is False)
+            and contact.get("declared") != "present" and not has_endpoints):
+        return
+    if (not isinstance(bound, (int, float)) or isinstance(bound, bool)
+            or not np.isfinite(bound) or bound < 0):
+        raise ValueError(f"surface_flag_mismatch: {where}: {path} must be a finite nonnegative number, got {bound!r}")
+    served = bound > 0
+    if not isinstance(flag, bool) or (served and flag is False):
+        raise ValueError(f"surface_flag_mismatch: {where}: replay_envelope.surface_relaxivity is {flag!r} "
+                         f"with {path} = {bound!r}; expected {'True' if served else 'a boolean'}")
+    if served:
+        declared_absent = "declared" in contact and contact["declared"] != "present"
+        if declared_absent or not has_endpoints:
+            raise ValueError(f"surface_promise_without_channel: {where}: {path} is positive and "
+                             "compression.channels.boundary_local_time is not stored")
+    if flag is True and _channel_declared_absent(contact):
+        raise ValueError(f"surface_flag_mismatch: {where}: replay_envelope.surface_relaxivity is true but "
+                         "compression.channels.boundary_local_time is declared absent")
+
+
+def _refuse_predating(meta, where, tensors=(), *, columnar=False):
     """Refuse, by name, a pack this revision does not read (RPK.md 9.5.1): a header with ``n_t`` or ``dt_traj`` (in
     ``walk_params``, its window table or ``compression``), ``compression.basis``, ``walk_params.cell_size``, the
     channel ``susceptibility_path``, a field channel carrying ``iso_P_zz`` (the thirteenth component is never stored), the codec ``identity``, no ``walk_params.block``, or a field channel without
@@ -115,8 +193,10 @@ def _refuse_predating(meta, where, tensors=()):
     found = [f"{a}.{b}" for a, b in REFUSED_KEYS if b in (wp if a == "walk_params" else cx)]
     found += [f"walk_params.windows.{k}" for k in ("n_t", "dt_traj") if k in (wp.get("windows") or {})]
     chans = cx.get("channels") or {}
-    found += [f"compression.channels.{k}" for k in REFUSED_CHANNEL_KEYS if k in chans]
-    sfb = chans.get("susc_field_basis") or {}
+    found += [f"compression.channels.{k}" for k in REFUSED_CHANNEL_KEYS
+              if k in chans and not _channel_declared_absent(chans[k])]
+    field = _stored_channel(chans, "susc_field_basis")
+    sfb = field or {}
     found += [f"compression.channels.susc_field_basis.{k}" for k in ("n_t", "dt") if k in sfb]
     if sfb.get("iso_P_zz") == "stored" or "iso_P_zz" in (sfb.get("channels") or []):       # RPK.md 5.3: iso_P_zz is never stored
         found.append("compression.channels.susc_field_basis carrying iso_P_zz")
@@ -131,12 +211,14 @@ def _refuse_predating(meta, where, tensors=()):
             found.append(f"the tensor {key}")
     if not found and "block" not in wp:
         found.append("no walk_params.block")
-    if not found and "susc_field_basis" in chans and "field_increments" not in (wp.get("qv") or {}):
+    if not found and field is not None and "field_increments" not in (wp.get("qv") or {}):
         found.append("no walk_params.qv.field_increments")
     if found:
         raise ValueError(f"{where}: This pack carries `{found[0]}`, which this revision does not read; re-walk the pack "
                          "with a conformant producer. A pack is never converted."
                          + (f" (Also: {', '.join(found[1:])}.)" if found[1:] else ""))
+    _refuse_surface_envelope(meta, where, tensors)
+    _refuse_channel_mismatch(meta, where, chans, tensors, columnar=columnar)
 
 
 @dataclass(frozen=True)
@@ -180,9 +262,16 @@ def declared_susceptibility_field(meta, *, has_field):
     """The susceptibility field (``"present"`` / ``"absent"``) a pack's (or a layout's) metadata ``meta`` declares
     through its embedded substrate spec's pools, with ``has_field`` whether it stores the field channel (C3):
     :func:`~dmipy_replay.spec.substrate.susceptibility_field_of`, which refuses a pack without an embedded spec and
-    every disagreement between magnetic pools, the ``"field"`` tier and the stored channel."""
+    every disagreement between magnetic pools, the ``"field"`` tier and the stored channel.
+    A CLASS pack can explicitly omit field playback for a magnetic substrate."""
     from ..spec.substrate import susceptibility_field_of
-    return susceptibility_field_of(meta.get("substrate"), stores_field=has_field, name=meta.get("id"))
+    from .envelope import AcquisitionClass
+    channels = (meta.get("compression") or {}).get("channels") or {}
+    class_absent = (not has_field and _channel_declared_absent(channels.get("susc_field_basis"))
+                    and AcquisitionClass.from_header(meta) is not None)
+    field = susceptibility_field_of(meta.get("substrate"), stores_field=None if class_absent else has_field,
+                                    name=meta.get("id"))
+    return "absent" if class_absent else field
 
 
 @dataclass(frozen=True)
@@ -210,7 +299,7 @@ def field_term(declared, tissue, scanner, envelope=None):
     :meth:`~dmipy_replay.replay.study.Primitives.reduction_terms` for those that apply it to contracted primitives (the
     study, the columnar image, the time-segment layout) -- so the rule holds on all of them:
 
-    * ``"absent"``: nothing in the substrate is magnetic and its field is identically zero. A non-zero tissue
+    * ``"absent"``: susceptibility playback is unavailable. A non-zero tissue
       ``chi_iso`` or ``chi_aniso`` is refused by name; any ``B0``, of any strength along any axis, is accepted
       and has no effect.
     * ``"present"``: a non-zero tissue chi needs a field to act in, so one given with ``scanner=None`` is refused.
@@ -228,10 +317,9 @@ def field_term(declared, tissue, scanner, envelope=None):
     if declared == "absent":
         if given:
             raise ValueError(
-                f"the tissue gives {', '.join(f'{k} = {v:.4g}' for k, v in given.items())}, and this substrate "
-                "declares its susceptibility field absent: nothing in it is magnetic, so there is no source for a "
-                "susceptibility to act on. Replay it with a tissue without chi_iso / chi_aniso (a B0 is accepted and "
-                "has no effect)")
+                f"the tissue gives {', '.join(f'{k} = {v:.4g}' for k, v in given.items())}, and this replay "
+                "declares its susceptibility field absent. Replay it with a tissue without chi_iso / chi_aniso "
+                "(a B0 is accepted and has no effect)")
         return FieldTerm(axis=f.axis)
     if not given:
         return FieldTerm(axis=f.axis)
@@ -429,6 +517,9 @@ class ReplayPack:
     consume path, :meth:`replay`. Accessors mirror the walk parameters (``n_t``, ``dt``, ``K``,
     ``n_walkers``) and the tiers carried (``has_relaxation``, ``has_surface``, ``has_field``)."""
 
+    _seeded_documents: dict[str, Any]
+    _column_prefix: int | tuple[str, int]
+
     @staticmethod
     def open(uri, workers=8, *, allow_uncertified=False):
         """A pack open by reference. ``hf://owner/name/path.rpk`` is a single pack on the Hub, a
@@ -445,7 +536,7 @@ class ReplayPack:
             from .remote import RemotePack
             return RemotePack(uri, allow_uncertified=allow_uncertified)
         from .columnar import open_columnar
-        return open_columnar(uri, workers=workers, allow_uncertified=allow_uncertified)
+        return open_columnar(uri, workers=workers, allow_uncertified=allow_uncertified, route=None)
 
     #: the per-voxel limit the certificate PROMISES for this pack's weighted reads
     #: (:class:`~dmipy_replay.replay.weights.reader.CertificateLimit`): a view of a certified columnar object carries
@@ -473,16 +564,19 @@ class ReplayPack:
     def arrays(self):
         """The pack's tensors by name, a :class:`~dmipy_replay.replay.decoded.PackArrays`: assigning a mapping gives the
         pack its tensors with an empty decoded cache. The weight column has independent storage and is read by
-        :attr:`weights`."""
+        :attr:`weights`. A pack whose positions or field are stored with subtractive dither gets its rows' dither keys
+        here (:func:`~dmipy_replay.replay.host_dither.attach_keys`), its header's records checked first."""
         return self._arrays
 
     @arrays.setter
     def arrays(self, arrays):
         from .codec import expand
+        from .host_dither import attach_keys
         from .weights.pack import is_column_tensor
         self._column_tensors = {k: v for k, v in arrays.items() if is_column_tensor(k)}
         self._column = None
-        self._arrays = PackArrays(expand({k: v for k, v in arrays.items() if not is_column_tensor(k)}, self.meta))
+        self._arrays = PackArrays(attach_keys(expand({k: v for k, v in arrays.items() if not is_column_tensor(k)}, self.meta),
+                                              self.meta, str(self.source or self.meta.get("id"))))
 
     @property
     def weights(self):
@@ -505,7 +599,8 @@ class ReplayPack:
             if n != self.n_walkers:
                 raise CodecRefusal("weights_column_inconsistent", f"the column reads {n} walkers, the replay pack holds "
                                    f"{self.n_walkers}")
-            self._column = pack_column(self.meta, ArraySource(self._column_tensors), n)
+            self._column = pack_column(self.meta, ArraySource(self._column_tensors), n,
+                                       **getattr(self, "_seeded_documents", {}))
         return self._column
 
     @property
@@ -551,8 +646,8 @@ class ReplayPack:
                                  f"{path!r} is not an hf:// URI")
             def check_header(meta, names):
                 from .codec import refuse_unknown
-                from .features import refuse_unsupported_features
-                refuse_unsupported_features(meta, path)
+                from .features import PACK_ROUTE, refuse_unsupported_features
+                refuse_unsupported_features(meta, path, route=PACK_ROUTE)
                 _refuse_predating(meta, path, tensors=names)
                 refuse_unknown(meta)
                 _admit_fidelity(meta, path, allow_uncertified=allow_uncertified)
@@ -562,7 +657,12 @@ class ReplayPack:
         if kw:
             raise TypeError(f"load() takes {sorted(kw)} only together with windows=")
         if is_hub_uri(path):
-            return _read_rpk(fetch(path), path, allow_uncertified=allow_uncertified)
+            from .hub import manifest, parse_uri, revision_of
+            from .weights.seeded import manifest_row
+            repo, member = parse_uri(path)
+            revision = revision_of(repo, "main")
+            return _read_rpk(fetch(path, revision=revision), path, allow_uncertified=allow_uncertified,
+                             manifest=lambda: manifest_row(manifest(repo, revision=revision), member))
         return read_rpk(path, allow_uncertified=allow_uncertified)
 
     @property
@@ -617,7 +717,7 @@ class ReplayPack:
             raise IndexError(f"window {i} of a pack that stores {n}")
         if n == 1:
             return self
-        meta = copy.deepcopy(self.meta)
+        meta = copy.deepcopy(self.meta, _host_dither.shared_records(self.meta))   # the read-only dither records shared
         wp = meta["walk_params"]
         T_seg = float(seg["T"])
         walk = next((w for w in seg.get("walks") or [] if int(w["first"]) <= i <= int(w["last"])), None)
@@ -627,7 +727,8 @@ class ReplayPack:
         per = fid.pop("windows", None)
         meta["fidelity"] = dict(per[i]) if per else fid
         meta.setdefault("provenance", {})["window"] = dict(index=i, of=n, parent_id=self.meta.get("id"))
-        out = type(self)(self._window_arrays(i), meta, source=self.source)
+        with _host_dither.window_of_checked():                    # this pack's header was checked when it was opened
+            out = type(self)(self._window_arrays(i), meta, source=self.source)
         out.arrays.decoded = self.arrays.decoded                  # one budget, and a window decoded once, for all of them
         out.certificate_limit = self.certificate_limit
         return out
@@ -716,19 +817,20 @@ class ReplayPack:
     def has_surface(self):
         """C2: the boundary local time in the bridge form."""
         from .compression import has_c2
-        return has_c2(self.arrays)
+        ch = (self.meta.get("compression") or {}).get("channels") or {}
+        return not _channel_declared_absent(ch.get("boundary_local_time")) and has_c2(self.arrays)
 
     @property
     def has_field(self):
         """C3: the field channel (the field's modes along the path)."""
-        ch = (self.meta.get("compression", {}).get("channels", {}) or {})
-        return ch.get("susc_field_basis") is not None
+        ch = (self.meta.get("compression") or {}).get("channels") or {}
+        return _stored_channel(ch, "susc_field_basis") is not None
 
     @property
     def susceptibility_field(self):
         """The pack's susceptibility field: ``"present"`` -- some pool of its embedded spec is magnetic, the spec
-        lists the ``"field"`` tier and the pack carries the field channel (C3) -- or ``"absent"`` -- nothing in its
-        substrate is magnetic and the field is identically zero. Read through :func:`declared_susceptibility_field`,
+        lists the ``"field"`` tier and the pack carries the field channel (C3) -- or ``"absent"`` -- the substrate has
+        no magnetic pool or the CLASS pack explicitly omits field playback. Read through :func:`declared_susceptibility_field`,
         which refuses a pack without an embedded spec and every disagreement; it is the first thing every replay
         route reads. A view of a layout (:meth:`~dmipy_replay.replay.columnar.ColumnarPack.view`) that leaves the
         layout's field rows unread holds the channel all the same (``meta["view"]["field"] == "unread"``); a
@@ -844,7 +946,7 @@ class ReplayPack:
         tis = env.get("tissue") or {}
         if tis.get("chi_max") is not None and a < 1.0:       # B0 chi on the view is B0 chi / a on the walk: a slower view
             tis["chi_max"] = float(tis["chi_max"]) * a       # holds a times the walk's scale, a faster one keeps the walk's
-        pm = (cx.get("channels") or {}).get("susc_field_basis")
+        pm = _stored_channel(cx.get("channels") or {}, "susc_field_basis")
         if pm is not None:
             pm["T"] = float(pm["T"]) / a                     # the field's modes are read over the shorter window
             if pm.get("read_interval") is not None:
@@ -883,7 +985,7 @@ class ReplayPack:
         from .compression import rescale_bands
         # the bands are normalised by sqrt(2 / T): read over T / a they are the stored ones / sqrt(a)
         arrays = rescale_bands(self.arrays, 1.0 / np.sqrt(a))
-        c2 = (cx.get("channels") or {}).get("boundary_local_time")
+        c2 = _stored_channel(cx.get("channels") or {}, "boundary_local_time")
         if c2 is not None and c2.get("T") is not None:
             c2["T"] = float(c2["T"]) / a
         # the events' instants on the shorter clock
@@ -1140,9 +1242,10 @@ class ReplayPack:
                                  "to a replay at one pose")
             S = self.pose_response(waveform, tissue=tissue, scanner=scanner, compartment=compartment).compose(dist)
             return planned(S if complex_signal else np.abs(S), self._full_plan("the pose expansion reads every band and mode"))
-        P = self._prepare(waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
-                          read=dict(tol=tol, K=K, modes=modes), T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b)
-        E = _signal_factor(self._walker_phases(P, waveform), P["voxel"])
+        with _host_dither.serving("ReplayPack.replay"):
+            P = self._prepare(waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
+                              read=dict(tol=tol, K=K, modes=modes), T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b)
+            E = _dither_corrected_signal(self._walker_phases(P, waveform), P, waveform)
         S = (P["pathway"] * P["ew"][:, None] * E).sum(0) / P["norm"]
         return planned(S if complex_signal else np.abs(S), P["plan"])
 
@@ -1181,9 +1284,38 @@ class ReplayPack:
                                       complex_signal=complex_signal, strata=strata, tol=tol, K=K, modes=modes,
                                       floor_max=floor_max, allow_uncertified=allow_uncertified)
 
+    def replay_g_law_voxels(self, waveform, voxel, *, n_voxels, cell, tissue, scanner, orientation=None):
+        """The g-ratio read of the certificate's ``cell`` (``"<gate> | <chi> | <law>"``) per voxel of the walk, off the
+        released g-channel layout of the pack's weighted field: per walker the law's moment lead and the salted sketch's
+        Gaussian read with its Jensen term, per voxel the two-level mean over every walker and the ``g-subset/1``
+        walkers with its standard error. ``waveform`` is the gate (one measurement, no gradient), ``voxel``
+        ``(n_walkers,)`` each walker's start voxel (:func:`~dmipy_replay.phantom.partition.start_voxels`), ``n_voxels``
+        the walk's voxel count, ``tissue`` the susceptibility alone. A voxel the pack's ``g_promise`` does not serve the
+        cell in is refused by name and never computed. Returns a :class:`~dmipy_replay.replay.g_read.GLawVoxels`. See
+        :mod:`~dmipy_replay.replay.g_read`."""
+        from .g_read import replay_g_law_voxels
+        return replay_g_law_voxels(self, waveform, voxel, n_voxels=n_voxels, cell=cell, tissue=tissue, scanner=scanner,
+                                   orientation=orientation)
+
+    def replay_g_menu_voxels(self, waveform, voxel, *, n_voxels, request, tissue, scanner, orientation=None,
+                             accept_nearest=False, pools=None, D_lumen=None, D_water=None):
+        """The g-ratio MENU read of a position-free ``request`` per voxel of the walk, off the released grouped
+        g-channel layout of the pack's weighted field: per walker the request's Legendre lead and the four quartile
+        sketches' Gaussian read with their Jensen term, per voxel the two-level mean with its standard error, one per
+        echo. ``request`` is a :class:`~dmipy_replay.replay.g_menu.GRequest` (per outer-radius quartile a histogram of
+        g, an optional drift) or a per-cylinder table, read only as its quartiles' histograms. The request is judged
+        at the level of the pack's ``g_promise`` its dephasing selects; outside a limit it is refused by name with the
+        nearest valid request, which ``accept_nearest=True`` serves and records. Returns a
+        :class:`~dmipy_replay.replay.g_menu.GMenuVoxels`. With ``pools`` and both diffusivities, the result also
+        carries the lumen and myelin-water reads and the total voxel signal with its standard error."""
+        from .g_menu import replay_g_menu_voxels
+        return replay_g_menu_voxels(self, waveform, voxel, n_voxels=n_voxels, request=request, tissue=tissue,
+                                    scanner=scanner, orientation=orientation, accept_nearest=accept_nearest,
+                                    pools=pools, D_lumen=D_lumen, D_water=D_water)
+
     def walker_signals(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None,
                        b1_scale=None, off_resonance_T=None, tol=PLAN_TOL, K=None, modes=None,
-                       T2_b=None, T1_b=None, delta_omega_b=None):
+                       T2_b=None, T1_b=None, delta_omega_b=None, _band_checked=False):
         """The replay **before the ensemble mean**: ``(w, ew, E)`` with ``w`` the walkers' statistical weights
         ``(n_w,)``, ``ew`` those weights with the relaxation and surface terms applied, and ``E`` the complex
         signal factor of every walker at every measurement, ``(n_w, n_meas)``.
@@ -1205,12 +1337,14 @@ class ReplayPack:
         if view is not self:
             return view.walker_signals(waveform, tissue=tissue, scanner=scanner, orientation=orientation,
                                        compartment=compartment, b1_scale=b1_scale, off_resonance_T=off_resonance_T,
-                                       tol=tol, K=K, modes=modes, T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b)
+                                       tol=tol, K=K, modes=modes, T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b, _band_checked=_band_checked)
         if b1_scale is None and off_resonance_T is None:
-            P = self._prepare(waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
-                              read=dict(tol=tol, K=K, modes=modes), T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b)
+            with _host_dither.serving("ReplayPack.walker_signals"):
+                P = self._prepare(waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
+                                  read=dict(tol=tol, K=K, modes=modes), T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b, _band_checked=_band_checked)
+                E = _dither_corrected_signal(self._walker_phases(P, waveform), P, waveform)
             w = np.asarray(self.spin_weights, np.float64)
-            return w, P["pathway"] * P["ew"], planned(_signal_factor(self._walker_phases(P, waveform), P["voxel"]), P["plan"])
+            return w, P["pathway"] * P["ew"], planned(E, P["plan"])
         E = self.replay_bloch(waveform, b1_scale=b1_scale, off_resonance_T=off_resonance_T, tissue=tissue, scanner=scanner,
                               orientation=orientation, compartment=compartment, complex_signal=True, per_walker=True,
                               T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b)
@@ -1230,6 +1364,11 @@ class ReplayPack:
         here: its voxel factor is an amplitude per measurement, which a phase cannot carry, and a consumer
         that formed its own sums would silently omit it -- :meth:`walker_signals` carries it in ``E``."""
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
+        if _host_dither.has_dither(self.meta):
+            raise _host_dither.HostCodingRefusal(
+                "host_dither_route", "ReplayPack.walker_phases: a phase cannot carry the division by the dither's "
+                "attenuation, and a consumer forming its own sums from it would omit it; use walker_signals, whose E "
+                "carries it, or replay")
         view = self._at_tissue(tissue)
         if view is not self:
             return view.walker_phases(waveform, tissue=tissue, scanner=scanner, orientation=orientation,
@@ -1302,7 +1441,7 @@ class ReplayPack:
         ch, b0_dir, B0, chi_aniso = P["ch"], P["b0_dir"], P["B0"], P["chi_aniso"]
         gm = ch.get("susceptibility_grid")
         chi_i = float(P["chi_iso"])
-        if ch.get("susc_field_basis") is None:
+        if _stored_channel(ch, "susc_field_basis") is None:
             raise ValueError("this replay has a field term and the pack carries no field channel (C3)")
         from .field import contract# the field route: every term a contraction
         Psi, names = _path_field_channels(P, waveform)
@@ -1589,16 +1728,16 @@ class ReplayPack:
     def _field_along_walk(self, P, n_s):
         """The susceptibility off-resonance each walker sees on this window's ``n_s`` block ends, the field's stored
         modes read there (sample 0 the field at the window's start, sample ``j`` its mean over block ``j``)."""
-        from .field import susc_path_decode, susc_path_field
+        from .field import _susc_path_expanded_names, susc_path_decode, susc_path_field
         if P["B0"] is None:
             return np.zeros((P["n_w"], int(n_s)))                                     # a field term of zero (field_term)
         gm = P["ch"].get("susceptibility_grid")
-        pm = P["ch"].get("susc_field_basis")
+        pm = _stored_channel(P["ch"], "susc_field_basis")
         if pm is None:
             raise ValueError("this replay has a field term and the pack carries no field channel (C3)")
         b, _ = susc_path_decode(self.arrays, pm, n_t=int(n_s), n_w=P["n_w"])
         return susc_path_field(b, P["b0_dir"], B0=float(P["B0"]), chi_iso=float(P["chi_iso"]),
-                               chi_aniso=P["chi_aniso"], has_aniso=_has_aniso(gm, pm.get("channels")))
+                               chi_aniso=P["chi_aniso"], has_aniso=_has_aniso(gm, _susc_path_expanded_names(pm)))
 
     def _prepare(self, waveform, *, tissue, scanner, orientation, compartment, relaxation=True, surface=True,
                  pathway=True, read=None, any_field=False, T2_b=None, T1_b=None, delta_omega_b=None,
@@ -1625,6 +1764,9 @@ class ReplayPack:
         readout no SINGLE amplitude describes -- a train at any flip but 180 -- is refused by
         :func:`~dmipy_replay.acquisition.epg.pathway_weight`, and the vector route is precisely the one that
         does not need one, since it carries every pathway itself."""
+        if compartment is not None:
+            from .columnar import refuse_per_pool_read
+            refuse_per_pool_read(self.meta)
         from .compression import require_position_method, CumulativeGate
         require_position_method(self.method)
         # two gradients: the PHYSICAL one (``G``, for the vector-Bloch route, which applies the pulses itself)
@@ -1633,7 +1775,11 @@ class ReplayPack:
         if not isinstance(waveform, ScannerSequence):
             raise TypeError(f"a replay takes a ScannerSequence (a bare gradient array says nothing about its pulses); "
                             f"got {type(waveform).__name__}")
-        if not _band_checked:                             # columnar images have checked the stored layout before fetching a prefix
+        R = self.pose_rotation(orientation) if orientation is not None else None
+        if bound_route == "pose_series":
+            refuse_class_route(self.meta, bound_route)
+        certified_class = check_class(self.meta, waveform, rotation=R, every_pose=bound_route == "pose_responses")
+        if not certified_class and not _band_checked:
             self._check_band(waveform)
         G = np.asarray(waveform.G, np.float64)
         G_eff = np.asarray(waveform.G_eff, np.float64)
@@ -1652,15 +1798,15 @@ class ReplayPack:
                              "plain replay has no weights to read it with and would silently return the reference's signal")
         T2, T1, rho2, rho1, D = t.T2, t.T1, t.rho2, t.rho1, t.D
         field = field_term(self.susceptibility_field, tissue, scanner, self.field_envelope)   # the one rule of tissue chi x pack field x B0
-        self._check_envelope(waveform, field)
+        if not certified_class:
+            self._check_envelope(waveform, field)
         if field.active and not self.has_field:
             raise ValueError(f"pack {self.meta.get('id')!r} declares its susceptibility field present and this replay "
                              "has a field term, but the pack holds no field channel (C3) here: read it with its field "
                              "modes (ColumnarPack.view(modes=...)) or replay the pack whole")
         B0, b0_dir = field.B0, field.axis                            # the MACHINE's field; the pose turns it
         chi_iso, chi_aniso = field.chi_iso, field.chi_aniso
-        if orientation is not None:
-            R = self.pose_rotation(orientation)
+        if R is not None:
             G, G_eff = G @ R, G_eff @ R                                   # R^T g per sample: stored coordinates
             b0_dir = tuple(np.asarray(R, float).T @ np.asarray(b0_dir, float))
         # the windows of the walk (RPK.md 4.3): every tier is a sum over them, each window reading the acquisition
@@ -1704,15 +1850,19 @@ class ReplayPack:
             for seg, t0, T_s in windows:                                   # on the runs between events, never a track
                 logw = logw + relaxation_logweight_runs(seg.arrays, col, T2v, T1v, gate_cum[0], gate_cum[1], t0=t0, t1=t0 + T_s,
                                                         bound_column=bcol, T2_b=T2_b, T1_b=T1_b)
-        if rho2 is not None and float(rho2) != 0.0 and surface:
+        reads_rho2 = surface and rho2 is not None and float(rho2) != 0.0
+        reads_rho1 = surface and rho1 is not None and float(rho1) != 0.0
+        if (reads_rho2 or reads_rho1) and any(not seg.has_surface for seg, _, _ in windows):
+            raise ValueError("surface relaxivity was requested but this pack carries no C2 channel")
+        if surface and rho2 is not None and float(rho2) != 0.0:
             D_walk = self.diffusivity if D is None else D
             if D_walk is None:
                 raise ValueError("rho2 needs the walk's diffusivity: the pack did not record it, pass D=")
             self._check_rho2(float(rho2) / float(D_walk))
             for j in range(len(windows)):
                 logw = logw + _gated_contact(windows, gate_wf, j, float(rho2) / float(D_walk),
-                                             ch.get("boundary_local_time"))                # raises without C2
-        if rho1 is not None and float(rho1) != 0.0 and surface:
+                                             ch.get("boundary_local_time"))
+        if surface and rho1 is not None and float(rho1) != 0.0:
             # the SAME bridge contraction (surface_logweight), gated by the complement chi_parallel = active - chi:
             # the contact channel is one series, and the C2 gate rho2 * chi + rho1 * chi_parallel is linear in it, so
             # the longitudinal term is a second call summed in rather than a second channel (dmipy-sim#574).
@@ -1722,7 +1872,7 @@ class ReplayPack:
             self._check_rho2(float(rho1) / float(D_walk))
             for j in range(len(windows)):
                 logw = logw + _gated_contact(windows, gate_wf, j, float(rho1) / float(D_walk),
-                                             ch.get("boundary_local_time"), parallel=True)    # raises without C2
+                                             ch.get("boundary_local_time"), parallel=True)
         ew = w * np.exp(logw)
         norm = w.sum()
         ew, norm = self._select(compartment, ew, norm, w, ch, n_w)
@@ -1793,22 +1943,26 @@ class ReplayPack:
         if view is not self:
             return view.plan(waveform, tissue=tissue, scanner=scanner, orientation=orientation, tol=tol, K=K, modes=modes)
         if self._as_distribution(orientation) is not None:
+            check_class(self.meta, waveform, every_pose=True)
             return self._full_plan("a pose distribution is the pose expansion's, which reads every band and mode")
         G_eff = np.asarray(waveform.G_eff, np.float64)
-        if orientation is not None:
-            G_eff = G_eff @ self.pose_rotation(orientation)
+        R = self.pose_rotation(orientation) if orientation is not None else None
+        if R is not None:
+            G_eff = G_eff @ R
         T_acq = _duration(waveform)
         self._assert_windows_reach(T_acq)
         windows = self._windows()[:self._span(T_acq)[1]]
         field = field_term(self.susceptibility_field, tissue, scanner, self.field_envelope)
-        self._check_envelope(waveform, field)
+        if not check_class(self.meta, waveform, rotation=R):
+            self._check_envelope(waveform, field)
         gate = waveform.effective_gate if waveform.gate is None else waveform.gate
-        return self._read_plan(G_eff, float(waveform.dt), gate, windows, field, tol=tol, K=K, modes=modes)
+        with _host_dither.serving("ReplayPack.plan"):                 # a pilot's mode variance: a decode, no signal
+            return self._read_plan(G_eff, float(waveform.dt), gate, windows, field, tol=tol, K=K, modes=modes)
 
     def _full_plan(self, why):
         """The plan of a read of every stored band and mode, an error of zero against the stored pack; ``why`` is its source."""
         K_st = self.K
-        pm = ((self.meta.get("compression") or {}).get("channels") or {}).get("susc_field_basis")
+        pm = _stored_channel((self.meta.get("compression") or {}).get("channels") or {}, "susc_field_basis")
         M_st = self._mode_count(pm) if pm is not None else 0
         return self._make_plan(self._windows(), K_st, 0.0, why, "full", M_st, M_st, 0.0, why if M_st else "no field channel", "full",
                                PLAN_TOL, float("nan"))
@@ -1843,7 +1997,7 @@ class ReplayPack:
         no envelope is planned at the term's own scale; for primitives, which have none, every mode is read."""
         from .planning import band_tail, mode_tail, band_variance, fewest, floor_of
         K_st = self.K
-        pm = ((self.meta.get("compression") or {}).get("channels") or {}).get("susc_field_basis")
+        pm = _stored_channel((self.meta.get("compression") or {}).get("channels") or {}, "susc_field_basis")
         M_st = self._mode_count(pm) if pm is not None else 0
         if tol is None and K is None and modes is None:
             return self._full_plan("a full read: every stored band and mode (tol=None)")
@@ -1911,8 +2065,9 @@ class ReplayPack:
             return stored
         n_p, why = pilot_size(self.meta, self.n_walkers)
 
-        def measure():
-            return _measured_mode_variance(walker_rows(seg.arrays, 0, n_p), pm)
+        def measure():                                    # the walker rows: a sparse weighted group holds selected rows
+            from .weighted_field import ordinary_tensors
+            return _measured_mode_variance(walker_rows(ordinary_tensors(seg.arrays), 0, n_p), pm)
         cache = self.arrays.decoded
         tensors = {k: v for k, v in seg.arrays.items() if k.startswith("susc_path")}
         return cache.get("mode_variance", (n_p, json.dumps(pm, sort_keys=True, default=str)), tensors, measure), why
@@ -2137,6 +2292,9 @@ class ReplayPack:
     @property
     def boundary_local_time(self):
         """The C2 channel's exact cumulative total per walker, or None if the pack has no C2."""
+        ch = (self.meta.get("compression") or {}).get("channels") or {}
+        if _channel_declared_absent(ch.get("boundary_local_time")):
+            return None
         return self.arrays.get("blt_endpoint")
 
     def contact(self):
@@ -2146,8 +2304,8 @@ class ReplayPack:
         (:func:`~dmipy_replay.replay.compression.local_time_at`), and the windows are joined on their shared instant. Its
         ``cumsum`` along the block ends is the boundary local time ``L(t)`` a surface relaxivity weights, ``S(t) =
         <exp((rho2/D) L(t))>``. ``None`` when the pack carries no C2 channel."""
-        from .compression import local_time_at, has_c2
-        if not has_c2(self.arrays):
+        from .compression import local_time_at
+        if not self.has_surface:
             return None
         cm = dict((self.meta["compression"].get("channels") or {})["boundary_local_time"])
         parts = []
@@ -2200,6 +2358,11 @@ class ReplayPack:
         if self._column_tensors:                                       # a walker prefix carries the column's prefix
             out._column_tensors = self._column_tensors
             out._column_prefix = position_shape(arrays)[0] if int(start) <= 0 else ("rows", int(start))
+            if self._column is not None and self._column.encoded.seeded_reference is not None and int(start) <= 0:
+                # The verified mixture still describes the full block. Keep it
+                # when the paths are cut to a prefix.
+                if self._column.walkers_shuffled is True or out._column_prefix == self.n_walkers:
+                    out._column = self._column.prefix(out._column_prefix)
         return out
 
     @property
@@ -2360,7 +2523,7 @@ def _band_phase(P, W=None):
     coefficient. With a plan (``P["K_use"]``) only the lowest ``K_use`` bands of each window are decoded and projected:
     bit for bit the contraction of the full decode cut at ``K_use``.
     """
-    from .compression import read_position_coeffs, band_projection
+    from .compression import read_position_coeffs
     n_w = P["n_w"]
     if W is None and not np.any(P["G_eff_wf"]):
         return np.zeros((n_w, P["G_eff_wf"].shape[0]))            # no gradient: every walker's phase is zero, no band is read
@@ -2372,12 +2535,24 @@ def _band_phase(P, W=None):
             C = read_position_coeffs(seg.arrays, dtype=np.float64)
         else:
             K_s = seg.K if K_use is None else K_use
-            Wp = band_projection(P["G_eff_wf"], P["dt_wf"], T_s, K_s, t0=t0)
+            Wp = _band_projection(P, T_s, K_s, t0)
             W_s = (GAMMA * Wp).reshape(Wp.shape[0], -1).T
             C = read_position_coeffs(seg.arrays, dtype=np.float64, bands=K_use)           # the planned prefix: K_use + 2 entries
         phi_s = C.reshape(n_w, C.shape[1] * 3) @ W_s
         phi = phi_s if phi is None else phi + phi_s
     return phi
+
+
+def _band_projection(P, T_s, K_s, t0):
+    """The prepared read ``P``'s waveform projected on a window's lowest ``K_s`` bands
+    (:func:`~dmipy_replay.replay.compression.band_projection`), computed once per read: held in ``P["projections"]``, so
+    that the band contraction and the dither's attenuation read one projection."""
+    from .compression import band_projection
+    memo = P.setdefault("projections", {})
+    key = ("band", float(T_s), int(K_s), float(t0))
+    if key not in memo:
+        memo[key] = band_projection(P["G_eff_wf"], P["dt_wf"], T_s, K_s, t0=t0)
+    return memo[key]
 
 
 def _path_field_channels(P, waveform):
@@ -2389,7 +2564,8 @@ def _path_field_channels(P, waveform):
     pm = P["ch"]["susc_field_basis"]
     Psi = names = None
     for seg, t0, T_s in P["windows"]:
-        Psi_s, names = path_field_integral(seg.arrays, pm, waveform, T_s, t0=t0, n_w=P["n_w"], modes=P.get("M_use"))
+        Psi_s, names = path_field_integral(seg.arrays, pm, waveform, T_s, t0=t0, n_w=P["n_w"], modes=P.get("M_use"),
+                                           projections=P.setdefault("projections", {}))
         Psi = Psi_s if Psi is None else Psi + Psi_s
     return Psi, names
 
@@ -2407,6 +2583,80 @@ def _signal_factor(phi, voxel):
     the spoiler for an unbalanced one, dmipy-sim#375). Every per-walker route forms ``E`` here, so the weighted
     ensemble mean of any of them is :meth:`ReplayPack.replay`."""
     return np.exp(1j * np.asarray(phi)) * np.asarray(voxel, np.float64)[None, :]
+
+
+@functools.lru_cache(maxsize=64)
+def _channel_weights(n_names, b0_dir, B0, chi_iso, chi_aniso):
+    """``(n_names,)`` read-only: the weight (T per unit coefficient) of each decoded field channel in ``dB`` at one field
+    direction, strength and susceptibility (:func:`~dmipy_replay.replay.field.contract` of the unit channels), once per
+    configuration."""
+    from .field import contract
+    W = contract(np.eye(n_names), np.asarray(b0_dir, np.float64), B0=B0, chi_iso=chi_iso, chi_aniso=chi_aniso)
+    W.flags.writeable = False
+    return W
+
+
+def _dither_attenuation(P, waveform):
+    """``A`` ``(n_w, n_meas)``, or ``(1, n_meas)`` where every walker is in one block: the attenuation of the prepared
+    read ``P`` by the subtractive dither of the host positions and field it decodes
+    (:mod:`~dmipy_replay.replay.host_dither`), or None when it decodes no dithered value. Per window, the position bands
+    :func:`_band_phase` contracts, each at its weight ``gamma`` times the band projection, and the field modes
+    :func:`_path_field_channels` contracts, each stored channel at its effective weight in ``dB`` (the contraction's
+    weight of each channel, a linked channel's folded onto its source). The projections are the read's own
+    (``P["projections"]``); each attenuation is the pack's form read once per block
+    (:func:`~dmipy_replay.replay.dither.attenuation`), the windows' factors multiplied per block and each walker given
+    its block's product once."""
+    from .field import _susc_path_expanded_names, gate_projection, path_mode_count
+    factors = []                                                       # (A_b (n_blocks, n_meas or 1), blocks or None)
+    if P.get("W") is None and np.any(P["G_eff_wf"]):                               # the bands _band_phase reads
+        for seg, t0, T_s in P["windows"]:
+            if _host_dither.POSITION_KEY not in seg.arrays:
+                continue
+            K_s = seg.K if P.get("K_use") is None else P["K_use"]
+            factors.append(_host_dither.position_block_attenuation(seg.arrays, GAMMA * _band_projection(P, T_s, K_s, t0)))
+    pm = _stored_channel(P["ch"], "susc_field_basis")
+    if P["B0"] is not None and P["M_use"] != 0 and pm is not None and (pm.get("dither") or pm.get("origin_dither")):
+        names = _susc_path_expanded_names(pm)
+        aniso = P["chi_aniso"] if (_has_aniso(P["ch"].get("susceptibility_grid"), names) and P["chi_aniso"]) else 0.0
+        W = _channel_weights(len(names), tuple(np.asarray(P["b0_dir"], np.float64).reshape(-1)), float(P["B0"]),
+                             float(P["chi_iso"]), float(aniso))
+        for seg, t0, T_s in P["windows"]:
+            M = path_mode_count(seg.arrays, pm) if P.get("M_use") is None else int(P["M_use"])
+            g = gate_projection(P.setdefault("projections", {}), waveform, T_s, M, t0=t0)
+            if pm.get("origin_dither"):
+                a = _host_dither.origin_field_attenuation(seg.arrays, pm["origin_dither"], g, W, names)
+                factors.append((a[:, None], None))
+            else:
+                a, blocks = _host_dither.field_block_attenuation(seg.arrays, pm, g, W, names)
+                factors.append((a[:, None], blocks))
+    if not factors:
+        return None
+    groups: dict[int | None, tuple[np.ndarray, np.ndarray | None]] = {}
+    for a, blocks in factors:
+        key = None if blocks is None else id(blocks)
+        held = groups.get(key)
+        groups[key] = (a, blocks) if held is None else (held[0] * a, blocks)
+    A = None
+    for a, blocks in groups.values():
+        a = a if blocks is None else a[blocks]                         # one block: (1, n_meas), broadcast over walkers
+        A = a if A is None else A * a
+    return A
+
+
+def _dither_corrected_signal(phi, P, waveform):
+    """``E`` ``(n_w, n_meas)`` of the walkers' phases ``phi`` under the prepared read ``P`` (:func:`_signal_factor`)
+    divided by its attenuation by the host dither (:func:`_dither_attenuation`; ``E`` itself without one), refused by
+    name where it is below the floor (``dither_attenuation_too_strong``,
+    :func:`~dmipy_replay.replay.dither.check_floor`). Where every walker is in one block the division is the voxel
+    factor's, per measurement, rather than a pass over the walkers."""
+    A = _dither_attenuation(P, waveform)
+    if A is None:
+        return _signal_factor(phi, P["voxel"])
+    from .dither import check_floor
+    A = check_floor(A, what="the read of the positions and field stored with subtractive dither")
+    if A.shape[0] == 1:
+        return _signal_factor(phi, np.asarray(P["voxel"], np.float64) / A[0])
+    return _signal_factor(phi, P["voxel"]) / A
 
 
 def _gated_contact(windows, gate_wf, j, rho_over_D, chan_meta, *, parallel=False):
@@ -2433,7 +2683,7 @@ def surface_logweight(arrays, rho2_over_D, chan_meta=None, gate=None, dt_gate=No
     signature that accepted just the coefficient block invited passing the wrong one.
     """
     from .compression import surface_logweight_bridge, has_c2
-    if not has_c2(arrays):
+    if _channel_declared_absent(chan_meta) or not has_c2(arrays):
         raise ValueError(
             "surface relaxivity was requested but this pack carries no C2 channel "
             "(no 'blt_bridge_dst'). Returning the signal without the requested attenuation would be a "

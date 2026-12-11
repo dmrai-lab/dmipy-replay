@@ -13,10 +13,11 @@ own vocabulary, an optional ``TE`` (the grid runs from t = 0 to TE; the smallest
 The families: :func:`pgse`, :func:`pgste` (the 3-pulse stimulated echo), :func:`fexi` (filter-exchange imaging: a
 bipolar filter, the magnetisation stored over a mixing time, a bipolar detection; :func:`fexi_protocol` its standard
 protocol, :func:`fexi_bvalues` the filter and detection b-values read off a built sequence), :func:`ogse` (cosine or
-trapezoidal trains), :func:`cpmg` (a refocusing train at constant or alternating polarity), :func:`gre`, :func:`ste` and
-:func:`pte` (b-tensor encodings), and the readers of a played gradient :func:`from_waveform`,
-:func:`from_btensor_waveform`, :func:`from_pgste_waveform`. :func:`instantaneous` is a sequence's square limit,
-:func:`to_gradient_array` the square PGSE an analytical layer integrates.
+trapezoidal trains), :func:`cpmg` (a refocusing train at constant or alternating polarity), :func:`gre`,
+:func:`mgre` (one excitation read at several echo times), :func:`ste` and :func:`pte` (b-tensor encodings), and the
+readers of a played gradient :func:`from_waveform`, :func:`from_btensor_waveform`, :func:`from_pgste_waveform`.
+:func:`instantaneous` is a sequence's square limit, :func:`to_gradient_array` the square PGSE an analytical layer
+integrates.
 """
 from __future__ import annotations
 
@@ -34,8 +35,8 @@ from .assemble import (PreparedEchoTrain, EchoTrain, GradientEcho, SpinEcho, Sti
                        pair_timings, ramp_of, trapezoid, trapezoid_train, _B_ITER, _B_RTOL, _first_step_at,
                        _state_timings, _steps_before)
 
-__all__ = ["pgse", "pgste", "fexi", "fexi_protocol", "fexi_bvalues", "gre", "cpmg", "ogse", "ste", "pte", "from_waveform",
-           "from_btensor_waveform", "from_pgste_waveform", "instantaneous", "to_gradient_array"]
+__all__ = ["pgse", "pgste", "fexi", "fexi_protocol", "fexi_bvalues", "gre", "mgre", "cpmg", "ogse", "ste", "pte",
+           "from_waveform", "from_btensor_waveform", "from_pgste_waveform", "instantaneous", "to_gradient_array"]
 
 _INT_TOL = 1e-6
 
@@ -424,6 +425,41 @@ def gre(TE, *, gradient_directions=None, bvalues=None, gradient_strengths=None, 
         build_spec=('gre', dict(TE=TE, gradient_directions=gradient_directions, bvalues=bvalues,
                                 gradient_strengths=gradient_strengths,
                                 delta=delta, Delta=Delta, n_t=n_t, slew_rate=slew_rate, timing=timing)))
+
+
+def mgre(echo_times, *, gradient_directions=None, bvalues=None, gradient_strengths=None, delta=None, Delta=None,
+         n_t=1000, slew_rate=DEFAULT_SLEW_RATE, timing=None):
+    """Multi-echo gradient echo: one excitation, no refocusing pulse, a readout at each of ``echo_times`` (s,
+    increasing) -- :func:`gre` at the longest echo, read at every echo.
+
+    The grid runs from t = 0 to the last echo on ``n_t`` samples and every echo must fall on a sample of it (an echo
+    between samples is refused, not rounded: choose ``n_t`` so each echo time is a whole number of steps). A
+    diffusion-weighted pair (``bvalues`` / ``gradient_strengths`` with ``delta`` and ``Delta``) must end by the first
+    echo, so every echo reads the same encoding; with neither the gradient is zero (a multi-echo FID). One echo is
+    :func:`gre` at that TE, read where it reads.
+    """
+    te = np.asarray(echo_times, dtype=np.float64).reshape(-1)
+    if te.size < 1 or not np.all(np.isfinite(te)) or te[0] <= 0 or np.any(np.diff(te) <= 0):
+        raise ValueError(f"mgre: echo_times are one or more increasing positive times (s); got {echo_times!r}")
+    seq = gre(float(te[-1]), gradient_directions=gradient_directions, bvalues=bvalues,
+              gradient_strengths=gradient_strengths, delta=delta, Delta=Delta, n_t=n_t, slew_rate=slew_rate,
+              timing=timing)
+    steps = te / seq.dt
+    idx = np.rint(steps).astype(int)
+    off = np.abs(steps - idx) > _INT_TOL
+    if np.any(off):
+        late = [round(float(t) * 1e3, 6) for t in te[off]]
+        raise ValueError(f"mgre: the echoes at {late} ms fall between samples of the "
+                         f"grid (dt = {seq.dt * 1e6:.4f} us, {int(n_t)} samples to {te[-1] * 1e3:.4f} ms); choose n_t "
+                         f"so every echo is a whole number of steps")
+    if np.any(seq.G[:, idx[0]:, :] != 0):
+        raise ValueError(f"mgre: the encoding runs past the first echo at {te[0] * 1e3:.4f} ms; every echo must read "
+                         "the same encoding")
+    return replace(seq, readout=tuple(int(i) for i in idx), family='mgre',
+                   build_spec=('mgre', dict(echo_times=tuple(float(t) for t in te),
+                                            gradient_directions=gradient_directions, bvalues=bvalues,
+                                            gradient_strengths=gradient_strengths, delta=delta, Delta=Delta, n_t=n_t,
+                                            slew_rate=slew_rate, timing=timing)))
 
 
 def ste(gradient_duration, *, bvalues=None, gradient_strengths=None, TE=None, n_t=1000, slew_rate=DEFAULT_SLEW_RATE,

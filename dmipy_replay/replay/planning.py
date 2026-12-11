@@ -107,18 +107,27 @@ def band_tail(G_eff, dt_wf, windows, var):
     return out
 
 
-def waveform_band_need(G, dt, T, stored, diffusivity, tolerance):
+def waveform_band_need(G, dt, T, stored, diffusivity, tolerance, *, windows=None):
     """Return the fewest bands within tolerance and the per-measurement signal error at the stored count.
 
     The free bridge's closed-form variance includes the tail to infinity. Search beyond storage for a
     diagnostic count, up to CONTINUOUS_BAND_CAP times the stored count, then report an infinite need.
+    With multiple storage windows, sum their phase variances at each band depth.
     """
     from .compression import band_phase_variances
 
     count = stored
     cap = CONTINUOUS_BAND_CAP * max(stored, 1)
     while True:
-        per_band, total = band_phase_variances(G, dt, T, count, diffusivity)
+        if windows is None:
+            per_band, total = band_phase_variances(G, dt, T, count, diffusivity)
+        else:
+            per_band = np.zeros((len(G), count))
+            total = np.zeros(len(G))
+            for duration, start in windows:
+                bands, variance = band_phase_variances(G, dt, duration, count, diffusivity, t0=start)
+                per_band += bands
+                total += variance
         kept = np.concatenate([np.zeros((per_band.shape[0], 1)), np.cumsum(per_band, axis=1)], axis=1)
         error = 0.5 * np.clip(total[:, None] - kept, 0.0, None)
         enough = np.flatnonzero(error.max(axis=0) <= tolerance)
@@ -244,22 +253,36 @@ def planned_bytes(table, meta, K, modes):
     read whole when it holds a band or mode of the prefix; a tensor of one piece (the float container's ``pos_x``, an
     unbanded field tensor) is read whole."""
     import re
+    from .replay import _stored_channel
+
     cx = meta.get("compression") or {}
-    band_starts = [int(r["bands"][0]) for r in cx.get("container") or []]
-    mode_starts = [int(r["modes"][0]) for r in ((cx.get("channels") or {}).get("susc_field_basis") or {}).get("container") or []]
+    container = cx.get("container")
+    one_step = isinstance(container, dict)
+    band_ranges = dict(zip(("pos_x", "pos_y", "pos_z"), container["ranges"])) if isinstance(container, dict) else {}
+    band_starts = [] if one_step else [int(r["bands"][0]) for r in container or []]
+    field = _stored_channel(cx.get("channels") or {}, "susc_field_basis") or {}
+    mode_starts = [int(r["modes"][0]) for r in field.get("container") or []]
     read = stored = 0
     for name, (shape, itemsize) in table.items():
         base = name.split("/")[-1]
         n = int(np.prod(shape, dtype=np.int64)) * int(itemsize)
         m = re.search(_RANGE, base)
         if base.startswith("pos_") and base != "pos_band_scale":
-            keep = True if not m else int(m.group(1)) < len(band_starts) and band_starts[int(m.group(1))] < K
+            if m and one_step:
+                band = band_ranges[base[:m.start()]][int(m.group(1))]
+                if band["bits"] == 0:
+                    continue
+                keep = band["bands"][0] < K
+            else:
+                keep = True if not m else int(m.group(1)) < len(band_starts) and band_starts[int(m.group(1))] < K
         elif base.startswith("susc_path_dct"):
             keep = True if not m else int(m.group(1)) < len(mode_starts) and mode_starts[int(m.group(1))] < modes
             if modes == 0:
                 keep = False
         elif base in ("pos_band_scale", "susc_path_scale"):
             keep = base == "pos_band_scale" or modes > 0
+            if one_step and base == "pos_band_scale":
+                n = np.dtype(np.float64).itemsize  # the shared step stored in the file
         else:
             continue
         stored += n

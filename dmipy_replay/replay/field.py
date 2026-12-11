@@ -121,8 +121,22 @@ def susc_path_coeffs(arrays, meta, modes=None):
     :func:`~dmipy_replay.replay.compression.read_position_coeffs`' bands are).
 
     Of a pack's ``arrays`` (:class:`~dmipy_replay.replay.decoded.PackArrays`) the result is decoded once per descriptor
-    and returned read-only, with a fresh ``names`` list (:func:`~dmipy_replay.replay.compression.read_position_coeffs`)."""
+    and returned read-only, with a fresh ``names`` list (:func:`~dmipy_replay.replay.compression.read_position_coeffs`).
+
+    A descriptor whose modes are stored with subtractive dither (``dither``, ``host_dither/1``) is decoded as ``(q - u)
+    step``, ``u`` regenerated from the rows' keys (:mod:`~dmipy_replay.replay.host_dither`), and only within a route that
+    divides its read by the dither's attenuation (``host_dither_route`` elsewhere). A channel the descriptor declares
+    ``linked`` (``linked_channels/1``) is its factor times its decoded source, after the source's dither is subtracted."""
     import json
+    from . import host_dither as _hd
+    if meta.get("dither") is not None:
+        if _hd.FIELD_KEY not in arrays:
+            raise _hd.HostCodingRefusal("host_dither_runs_invalid", "the field modes are stored with subtractive dither and "
+                                        "these tensors carry no row key: read them from a ReplayPack, whose walkers and "
+                                        "windows carry their rows' keys")
+        _hd.require_serving("the field modes")
+    if meta.get("origin_dither"):
+        _hd.require_serving("the field modes")
     K_f = path_mode_count(arrays, meta)
     if modes is not None and not 1 <= int(modes) <= K_f:
         raise ValueError(f"modes = {modes} is outside 1 .. {K_f}, the field modes the pack stores (no modes is no read)")
@@ -155,10 +169,12 @@ def _susc_path_names(meta):
 
 
 def _susc_path_expanded_names(meta):
-    """The channel names of the decoded array: the canonical twelve or six when the pack stores a subset of them."""
+    """The channel names of the decoded array: the canonical twelve or six when the pack stores a subset of them (the
+    twelve when a stored or a linked channel is anisotropic)."""
+    from .host_dither import expanded_names, linked_pairs
     names = _susc_path_names(meta)
     if names and all(n in CHANNEL_NAMES for n in names):
-        return list(CHANNEL_NAMES if any(n.startswith("aniso_G") for n in names) else ISO_CHANNEL_NAMES)
+        return expanded_names(names, linked_pairs(meta), CHANNEL_NAMES, ISO_CHANNEL_NAMES)
     return names
 
 
@@ -179,6 +195,11 @@ def _susc_path_coeffs(arrays, meta, lo=0, hi=None):
         C = np.concatenate(parts, axis=2)
     else:
         C = np.asarray(arrays["susc_path_dct"], np.float64)[:, :, lo:hi]
+    from . import host_dither as _hd
+    dithered = meta.get("dither") is not None
+    if dithered and "susc_path_scale" not in arrays:
+        raise _hd.HostCodingRefusal("host_dither_record_unknown", "a dither record on a field stored without a step table "
+                                    "(the float container): subtractive dither is stored on an integer container")
     if "susc_path_scale" in arrays:
         S = np.asarray(arrays["susc_path_scale"], np.float64)[..., lo:hi]
         if S.ndim == 3:                                            # a merged pack: one scale table per shard, walkers by block
@@ -187,12 +208,19 @@ def _susc_path_coeffs(arrays, meta, lo=0, hi=None):
                 C[blk == b] *= S[b][None]
         else:
             C = C * S[None]
+        if dithered:                                               # host_dither/1: (q - u) step, u from the rows' keys
+            T = np.asarray(arrays["susc_path_scale"], np.float64)
+            _hd.subtract(C, arrays[_hd.FIELD_KEY], T if T.ndim == 3 else T[None], blk if S.ndim == 3 else None,
+                         C.shape[1], K_f, lo, range(C.shape[1]))
     names = _susc_path_names(meta)
+    pairs = _hd.linked_pairs(meta)
     if names and all(n in CHANNEL_NAMES for n in names):
-        full = list(CHANNEL_NAMES if any(n.startswith("aniso_G") for n in names) else ISO_CHANNEL_NAMES)
+        full = _hd.expanded_names(names, pairs, CHANNEL_NAMES, ISO_CHANNEL_NAMES)
         if names != full:
             out = np.zeros((C.shape[0], len(full), C.shape[2]), C.dtype)
             out[:, [full.index(n) for n in names]] = C
+            for c, s, f in pairs:                                  # linked_channels/1: f times the DECODED source
+                out[:, full.index(c)] = f * out[:, full.index(s)]
             C, names = out, full
     return C, names
 
@@ -244,19 +272,39 @@ def susc_path_decode(arrays, meta, *, n_t, n_w=None, n_cut=None, start=0, edges=
     return C @ D, names
 
 
-def path_field_integral(arrays, meta, waveform, T, *, t0=None, n_w=None, modes=None):
+def path_field_integral(arrays, meta, waveform, T, *, t0=None, n_w=None, modes=None, projections=None):
     """The gated path integral of every field channel per walker, ``(Psi (n_w, n_ch), names)``: ``Psi = gamma int
     gate(t) b(t) dt = gamma sum_k g_k c_k`` with ``g_k`` the gate's cosine projection on the window ``[t0, t0 + T]``
     (:func:`~dmipy_replay.replay.compression.cosine_projection`; Parseval, RPK.md 9.5.4) and ``c_k`` the stored modes.
     The names are in the canonical order, what dmipy-sim's ``fields.hollow_cylinder.field_terms`` reads. ``modes``
-    sums the lowest ``modes`` field modes only (the plan's, :meth:`~dmipy_replay.replay.replay.ReplayPack.plan`)."""
+    sums the lowest ``modes`` field modes only (the plan's, :meth:`~dmipy_replay.replay.replay.ReplayPack.plan`).
+    ``projections`` (a read's own dict, or None) holds the gate's projection for the rest of the read
+    (:func:`gate_projection`)."""
     from dmipy_analytic.constants import GAMMA
     Cs, names = susc_path_coeffs(arrays, meta, modes)
     if tuple(names) not in (tuple(CHANNEL_NAMES), tuple(ISO_CHANNEL_NAMES)):
         raise ValueError(f"the path channels are stored as {names}, not in the canonical order {tuple(CHANNEL_NAMES)}")
     if n_w is not None:
         Cs = Cs[:n_w]
+    g = gate_projection(projections, waveform, T, Cs.shape[2], t0=t0)
+    return GAMMA * np.einsum("k,wck->wc", g, Cs), names
+
+
+def gate_projection(projections, waveform, T, K, *, t0=None):
+    """:func:`path_gate_projection`, computed once per read: held in ``projections`` (the read's own dict; None holds
+    nothing) under the window and mode count, so that the read's contraction and its dither's attenuation read one
+    projection."""
+    if projections is None:
+        return path_gate_projection(waveform, T, K, t0=t0)
+    key = ("gate", float(T), int(K), None if t0 is None else float(t0))
+    if key not in projections:
+        projections[key] = path_gate_projection(waveform, T, K, t0=t0)
+    return projections[key]
+
+
+def path_gate_projection(waveform, T, K, *, t0=None):
+    """``(K,)``: the cosine projection (s^1/2) of a waveform's gate on the lowest ``K`` field modes of the window ``[t0,
+    t0 + T]``, what :func:`path_field_integral` contracts the stored modes with."""
     gate = waveform.effective_gate if waveform.gate is None else waveform.gate
     gate = np.asarray(gate, np.float64).reshape(-1)[:-1]                       # the readout sample is held over nothing (#225)
-    g = _cx.cosine_projection(gate.reshape(1, -1, 1), float(waveform.dt), float(T), Cs.shape[2], t0=t0)[0, :, 0]
-    return GAMMA * np.einsum("k,wck->wc", g, Cs), names
+    return _cx.cosine_projection(gate.reshape(1, -1, 1), float(waveform.dt), float(T), int(K), t0=t0)[0, :, 0]

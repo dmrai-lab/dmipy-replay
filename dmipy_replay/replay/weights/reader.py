@@ -48,7 +48,7 @@ from functools import lru_cache
 import numpy as np
 
 from . import basis as wb
-from .column import CodecRefusal, cell_kappa, check_header, head, row_objects
+from .column import CodecRefusal, _read_chunks, cell_kappa, check_header, has_walker_sets, head, row_objects
 
 #: the refusals by name: the read is not served
 REFUSALS = {
@@ -97,7 +97,8 @@ FLAGS = {
     "weights_beta_in_sample": "the control variate's coefficient is fitted in sample: an O(1/N) bias, statistical "
                               "(cross-fit it for an exact estimator)",
     "weights_tail_heavy": "the generalized-Pareto shape k-hat of the read's largest weights exceeds KHAT_FLAG: the "
-                          "weights' variance may not be finite, the standard error converges slowly",
+                          "weights' variance may not be finite, the standard error converges slowly (a served read's "
+                          "heavy_tail states the coverage measured in this band: docs/research/psis.md)",
     "weights_tail_not_fitted": "the read's M + 1 largest weights are equal: the tail has no spread, no generalized-Pareto "
                                "shape is fitted (k-hat None) and the largest weight is the (M+1)-th largest",
 }
@@ -136,6 +137,14 @@ KHAT_MIN_SAMPLE = 10
 #: Zhang-Stephens estimate (PSIS, Appendix G): ``k = (M k_raw + 10 x 0.5) / (M + 10)``
 KHAT_PRIOR_WEIGHT = 10
 KHAT_PRIOR_CENTRE = 0.5
+
+
+#: :attr:`WeightsReadPlan.heavy_tail`: the floor qualification of a served read with ``KHAT_FLAG <= k-hat <
+#: KHAT_REFUSE``, with the measured coverage behind it (``docs/research/psis.md``, Sec. 3)
+HEAVY_TAIL = ("the weights' tail shape k-hat is between 0.5 and 0.7, so their variance may not be finite and the stated "
+              "floor is the sample's standard error, not a finite-variance SD; measured on 539 such reads of a 30-cell "
+              "pack, 95 % intervals from this standard error covered a full-N reference in 0.974 / 0.953 of sub-reads "
+              "at N/4 / N/16, against nominal 0.976 / 0.957 (docs/research/psis.md)")
 
 
 class WeightsRefusal(ValueError):
@@ -1122,6 +1131,12 @@ def gpd_shape_zhang_stephens(x):
     exponential member: ``k(0) = 0`` and the profile log likelihood is its limit ``n (-log mean x - 1)`` (``k(theta) =
     theta mean x + O(theta^2)``), where the formula reads ``0 / 0``. Every candidate's log likelihood is finite; a
     non-finite one raises."""
+    return _zhang_stephens(x)[0]
+
+
+def _zhang_stephens(x):
+    """:func:`gpd_shape_zhang_stephens`, returning ``(k_raw, theta)``: the raw shape and the posterior-mean ``theta``
+    from which the scale is ``sigma = -k_raw / theta`` (:func:`pareto_smooth`)."""
     x = np.sort(np.asarray(x, np.float64))
     n = len(x)
     if n < 1 or not np.all(np.isfinite(x)) or np.any(x <= 0):
@@ -1139,7 +1154,8 @@ def gpd_shape_zhang_stephens(x):
         w = 1.0 / np.sum(np.exp(ll[None, :] - ll[:, None]), axis=1)
     keep = w >= 10 * np.finfo(np.float64).eps
     w, theta = w[keep] / np.sum(w[keep]), theta[keep]
-    return float(np.mean(np.log1p(-np.sum(theta * w) * x)))
+    th = np.sum(theta * w)
+    return float(np.mean(np.log1p(-th * x))), float(th)
 
 
 def pareto_khat_fit(W):
@@ -1173,6 +1189,110 @@ def pareto_khat(W):
     with zero spread (nothing fitted). ``k > 1/2``: the raw ratios' variance is infinite (:data:`KHAT_FLAG`); ``k`` above
     :func:`khat_threshold` of ``S``: the read is not trustworthy."""
     return pareto_khat_fit(W)[1]
+
+
+def _gpd_quantile(q, k, sigma):
+    """The inverse CDF of the generalized Pareto law ``P(X > x) = (1 + k x / sigma)^(-1/k)`` at ``q``."""
+    if abs(k) < 1e-12:
+        return -sigma * np.log1p(-q)
+    return sigma / k * np.expm1(-k * np.log1p(-q))
+
+
+def pareto_smooth(W):
+    """Pareto-smoothed weights (PSIS, Sec. 3; the paper cited at :func:`pareto_khat_fit`), for the SENSITIVITY
+    diagnostic of a heavy read only (:func:`read_plan`'s ``psis_sensitivity``): never served, never in a refusal rule.
+
+    The ``M`` largest weights (:func:`pareto_tail_size`, in a stable sort's order) are replaced, in rank order, by
+    ``u + F^-1((z - 1/2) / M)``, ``z = 1..M``, of the generalized Pareto law fitted to their positive exceedances over
+    ``u`` (the (M+1)-th largest): the Zhang-Stephens fit of :func:`pareto_khat_fit`, with its regularised shape ``k``
+    (the gate's k-hat) and the scale ``sigma = -k_raw / theta`` (``theta = 0``: the exponential member, ``sigma`` the
+    mean exceedance), each capped at the largest raw weight (the PSIS reference implementations' truncation). This is
+    the estimator of the method note ``docs/research/psis.md`` (Sec. 1.2) and its script
+    ``tools/research/psis_validate.py`` (``psis``), bit for bit.
+
+    Returns ``(W_s, info)``: ``info`` holds ``S``, ``M``, ``u``, ``k``, ``k_raw``, ``sigma``; a tail with zero spread is
+    returned unsmoothed (a copy) with ``k``, ``k_raw`` and ``sigma`` None. Needs ``S >= KHAT_MIN_SAMPLE``."""
+    W = np.asarray(W, np.float64)
+    if W.ndim != 1 or not np.all(np.isfinite(W)) or np.any(W < 0):
+        raise ValueError("W: (n,) finite and non-negative")
+    S = W.size
+    M = pareto_tail_size(S)
+    order = np.argsort(W, kind="stable")
+    tail = order[-M:]
+    u = W[order[-M - 1]]
+    ex = W[tail] - u
+    pos = ex[ex > 0]
+    info = dict(S=S, M=M, u=float(u), k=None, k_raw=None, sigma=None)
+    if not pos.size:
+        return W.copy(), info
+    k_raw, th = _zhang_stephens(pos)
+    sigma = -k_raw / th if th != 0.0 else float(np.mean(pos))
+    m = pos.size
+    k = (m * k_raw + KHAT_PRIOR_WEIGHT * KHAT_PRIOR_CENTRE) / (m + KHAT_PRIOR_WEIGHT)
+    q = (np.arange(1, M + 1) - 0.5) / M
+    Ws = W.copy()
+    Ws[tail] = np.minimum(u + _gpd_quantile(q, k, sigma), W.max())    # the tail ascending, as the quantiles are
+    info.update(k=float(k), k_raw=float(k_raw), sigma=float(sigma))
+    return Ws, info
+
+
+def self_normalised(F, W):
+    """``sum W F / sum W``: the self-normalised estimate (the control variate's value, algebraically)."""
+    return float((F @ W) / W.sum())
+
+
+class WeightsTail:
+    """The tail diagnostic of ONE weight vector, fitted once and shared by every observable read on it.
+
+    Every observable of a read group (each measurement's real and imaginary part, at one duration) is read on the same
+    weights ``W = exp(log_w)``; the tail fit (:func:`pareto_khat_fit`, a sort and a Zhang-Stephens fit: about 6 ms at
+    ``S = 93 k``) depends on ``W`` alone. A caller that reads several observables on one weight vector builds one
+    ``WeightsTail(log_w)`` and passes it as :func:`read_plan`'s ``tail=``; the fit then runs once, on the first read
+    that needs it, and its result (or its error) is reused by every later read.
+
+    The fit is LAZY: it runs exactly where :func:`read_plan` would have run it (after the budget, all-zero and
+    small-sample checks), so a plan read with a shared tail is the plan read without one, bit for bit, refusals and
+    errors included. ``weights`` is ``exp(log_w)``, computed as :func:`read_plan` computes it; :func:`read_plan` checks
+    that its own ``exp(log_w)`` equals it element for element and refuses a tail of other weights (ValueError)."""
+
+    __slots__ = ("weights", "_fit", "_smooth")
+
+    def __init__(self, log_w):
+        self.weights = np.exp(np.asarray(log_w, np.float64))
+        self.weights.setflags(write=False)
+        self._fit = self._smooth = None
+
+    @classmethod
+    def _of_weights(cls, W):
+        """A tail of weights ``W`` already formed (a single read's own: no second ``exp``)."""
+        t = cls.__new__(cls)
+        t.weights, t._fit, t._smooth = W, None, None
+        return t
+
+    def fit(self):
+        """``(k_raw, k, M)`` of :func:`pareto_khat_fit` on :attr:`weights`, fitted on the first call; an error of the fit
+        is kept and raised again, as a fresh ValueError with the same message, on every later call."""
+        if self._fit is None:
+            try:
+                self._fit = (True, pareto_khat_fit(self.weights))
+            except ValueError as e:
+                self._fit = (False, e.args)
+        ok, value = self._fit
+        if not ok:
+            raise ValueError(*value)
+        return value
+
+    def smoothed(self):
+        """``(W_s, info)``: :func:`pareto_smooth` of :attr:`weights`, smoothed on the first call (only a heavy read asks:
+        the sensitivity diagnostic) and reused by every later read on these weights."""
+        if self._smooth is None:
+            Ws, info = pareto_smooth(self.weights)
+            self._smooth = (Ws, info)
+        return self._smooth
+
+    def matches(self, W):
+        """Whether ``W`` are this tail's weights, element for element (same shape, equal values)."""
+        return W.shape == self.weights.shape and bool(np.array_equal(W, self.weights))
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1226,6 +1346,10 @@ class WeightsReadPlan:
     #: read's ``V`` was held to ``V_SAFETY x v_raw <= v_budget`` (a ``.rpk`` or an uncertified pack)
     v_line: float | None = None
     v_line_source: str | None = None
+    #: a served read with ``KHAT_FLAG <= k-hat < KHAT_REFUSE`` (:attr:`heavy_tail`): how far the value would move if its
+    #: few largest weights were Pareto-smoothed (:func:`read_plan`). A DIAGNOSTIC: not in :attr:`value`, not in any term
+    #: or refusal. None (absent from :meth:`as_dict`) on every other read
+    psis_sensitivity: dict | None = None
 
     @property
     def bias(self):
@@ -1252,11 +1376,18 @@ class WeightsReadPlan:
 
     @property
     def heavy_tail(self):
-        """The floor qualification for a served observable with a heavy weight tail, if present."""
+        """The floor qualification of a served observable whose weights' tail shape is ``KHAT_FLAG <= k-hat <
+        KHAT_REFUSE`` (:data:`HEAVY_TAIL`), else None.
+
+        In that band the weights' variance may not be finite, so the stated floor is the sample's standard error and
+        not a finite-variance SD. What the qualification states beside that is measured, not assumed (the method note
+        ``docs/research/psis.md``, Sec. 3): on 539 such reads of a 30-cell pack, 95 % intervals from the raw standard
+        error covered a full-N reference of the same cell in 0.974 / 0.953 of stratified disjoint sub-reads at N/4 /
+        N/16, against nominal 0.976 / 0.957 (the nominal corrected for the reference containing each sub-read). The
+        read's :attr:`psis_sensitivity` states how far its own value would move under Pareto smoothing."""
         khat = self.counts.get("khat")
         if self.served and khat is not None and KHAT_FLAG <= khat < KHAT_REFUSE:
-            return ("the weights' tail index is >= 1/2, so the variance is not finite and the stated floor is an "
-                    "estimate, not a finite-variance SD")
+            return HEAVY_TAIL
         return None
 
     @property
@@ -1284,7 +1415,7 @@ class WeightsReadPlan:
 
     def as_dict(self):
         d = asdict(self)
-        for k in ("uncertified", "floor_max", "floor_max_source", "v_line", "v_line_source"):
+        for k in ("uncertified", "floor_max", "floor_max_source", "v_line", "v_line_source", "psis_sensitivity"):
             if d[k] is None:
                 del d[k]
         d.update(bias=self.bias, limit=self.limit, refusals=list(self.refusals), served=self.served,
@@ -1367,8 +1498,23 @@ def certificate_v_line(certificate_limit, n):
 
 
 def read_plan(observable, cls, F, log_w, bound, v_raw, *, v_budget, tol, n_modes, quant_exponent, strata=None,
-              uncertified=None, floor_max=None, floor_max_source=None, certificate_limit=None):
+              uncertified=None, floor_max=None, floor_max_source=None, certificate_limit=None, tail=None,
+              psis_sensitivity=True):
     """The :class:`WeightsReadPlan` of one observable.
+
+    ``tail``: the :class:`WeightsTail` of ``log_w``, shared by every observable a caller reads on the same weights so
+    that the tail is fitted once per weight vector, not once per observable; None (the default, for a single read) fits
+    it here. A tail whose weights are not this read's ``exp(log_w)`` is refused (ValueError). The plan is the same
+    either way, bit for bit.
+
+    ``psis_sensitivity`` (default True): a SERVED read with ``KHAT_FLAG <= k-hat < KHAT_REFUSE`` (the reads that carry
+    :attr:`WeightsReadPlan.heavy_tail`) states :attr:`WeightsReadPlan.psis_sensitivity`: ``psis_shift`` the
+    Pareto-smoothed self-normalised estimate (:func:`pareto_smooth`, once per weight vector through ``tail``) minus the
+    raw one (``sum W F / sum W``, the served value algebraically), ``psis_shift_over_se`` that shift over the read's
+    stated standard error (its floor; None where it is 0) and ``psis_sigma`` the fitted generalized-Pareto scale. It is
+    a diagnostic of how much the value rests on the few largest weights (``docs/research/psis.md``): the served value,
+    every term, flag, count and refusal are the same with it and without it (False), bit for bit. Every other read
+    states none.
 
     ``F`` (N,) per-walker values on the stored paths; ``log_w``, ``bound`` (N,) from :func:`log_weight` or
     :func:`mixture_log_weight`; ``v_raw`` from :func:`predicted_v` / :func:`predicted_v_blocks` /
@@ -1419,6 +1565,10 @@ def read_plan(observable, cls, F, log_w, bound, v_raw, *, v_budget, tol, n_modes
     if log_w.shape != (n,):
         raise ValueError(f"{observable}: {log_w.shape[0]} weights for {n} paths")
     W = np.exp(log_w)
+    if tail is None:
+        tail = WeightsTail._of_weights(W)               # a single read: its own tail, fitted below if it is needed
+    elif not isinstance(tail, WeightsTail) or not tail.matches(W):
+        raise ValueError(f"{observable}: tail= is not the WeightsTail of this read's log_w")
     if quant_exponent is None:
         qe, v_q = None, 1.0
     else:
@@ -1457,7 +1607,7 @@ def read_plan(observable, cls, F, log_w, bound, v_raw, *, v_budget, tol, n_modes
     trunc = truncation_term(F, W, beta, bound)
     ess = float(W.sum() ** 2 / np.sum(W * W))
     if n >= KHAT_MIN_SAMPLE:
-        khat_raw, khat, khat_tail = pareto_khat_fit(W)
+        khat_raw, khat, khat_tail = tail.fit()          # once per weight vector (WeightsTail), not per observable
         khat_thr = khat_threshold(n)
     else:
         khat_raw = khat = khat_tail = khat_thr = None
@@ -1505,6 +1655,13 @@ def read_plan(observable, cls, F, log_w, bound, v_raw, *, v_budget, tol, n_modes
         flags.append("weights_tail_heavy")
     if n >= KHAT_MIN_SAMPLE and khat is None:
         flags.append("weights_tail_not_fitted")
+    sensitivity = None
+    if psis_sensitivity and stat.value is not None and khat is not None and KHAT_FLAG <= khat < KHAT_REFUSE:
+        # a diagnostic beside heavy_tail, computed on copies: nothing below reads it back into the served read
+        Ws, smooth = tail.smoothed()
+        shift = self_normalised(F, Ws) - self_normalised(F, W)
+        sensitivity = dict(psis_shift=shift, psis_shift_over_se=shift / se if se > 0 else None,
+                           psis_sigma=smooth["sigma"])
     return WeightsReadPlan(observable=observable, cls=cls, value=est, n_paths=n, statistical=stat, terms=terms,
                            floor=se, floor_source="the read's own statistical error", tol=float(tol),
                            flags=tuple(flags), v_raw=float(v_raw), v_predicted=float(v_pred),
@@ -1518,7 +1675,8 @@ def read_plan(observable, cls, F, log_w, bound, v_raw, *, v_budget, tol, n_modes
                                        bound_max=float(np.max(bound)),
                                        v_quant_factor=v_q,
                                        quant_exponent_max=None if qe is None else float(np.max(qe)),
-                                       zero_weight_paths=int(np.sum(W == 0))))
+                                       zero_weight_paths=int(np.sum(W == 0))),
+                           psis_sensitivity=sensitivity)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1564,8 +1722,12 @@ def check_resolves(col, header, kappa_table):
     for i, d in enumerate(h["reference"]["designs"]):
         if d["kind"] == "walker_object" and col.obj is None:
             raise CodecRefusal("weights_level_too_coarse", f"{col.level}: design {i} draws a rung per (walker, object)")
-    for d in distinct_designs(h):                         # identical designs' rung tables are checked once
-        check_rungs_resolve(col, d.rungs, nb)
+    if has_walker_sets(h):
+        for d in h["reference"]["designs"]:
+            check_rungs_resolve(col, d["rungs"], nb)
+    else:
+        for d in distinct_designs(h):                     # identical designs' rung tables are checked once
+            check_rungs_resolve(col, d.rungs, nb)
     return kt
 
 
@@ -1609,7 +1771,7 @@ class _DesignRows:
     :func:`cell_interval`), ``dead`` (``q_k = 0``). The rungs are the nodes of the design's reference density, and the
     weight is the marginal over them (the balance heuristic, ``m = sum_k f_k q_k``): no walker's own node is read."""
 
-    def __init__(self, col, h, kt, d, table, basis=None):
+    def __init__(self, col, h, kt, d, table, basis=None, *, absolute=False):
         self.rungs = d.rungs
         self.f = d.fractions
         self.per_obj = d.kind == "walker_object"
@@ -1619,8 +1781,11 @@ class _DesignRows:
         kr = table.rungs[:, obj]                           # (K, rows): each rung at the rows (held by check_resolves)
         ng = np.asarray(col.ng)
         self.dead = (ng[None, :] > 0) & (kr == 0.0)
-        self.x, self.rem, self.qe, self.dl = _rung_terms(np.where(self.dead, 0, ng[None, :]), col.U, kt, table, obj,
-                                                         col.u_max, col.steps, basis)
+        crossings = 0 if absolute else np.where(self.dead, 0, ng[None, :])
+        self.x, self.rem, self.qe, self.dl = _rung_terms(crossings, col.U, kt, table, obj, col.u_max, col.steps, basis)
+        if absolute:
+            with np.errstate(divide="ignore"):
+                self.x -= ng[None, :] * np.log(np.where(kr > 0, kr, 1.0))
         self.walker = np.asarray(col.walker, np.int64)
         self.key = self.walker * self.n_obj + col.obj if self.per_obj else self.walker
 
@@ -1683,15 +1848,54 @@ def log_weight_horizons(col, header, kappa_table, ends):
     return result
 
 
+def check_stored_mixture(header, streams, seeded):
+    """Check all segment denominators against the block shares and the rounding interval."""
+    densities = distinct_designs(header, seeded.mask)
+    tables = [RungTable(d.rungs) for d in densities]
+    segments = tuple(range(header["n_segments"]))
+    level = "object" if "object" in header["levels"] else "cell"
+    if level not in header["levels"]:
+        raise CodecRefusal("design_table_mismatch", "reference density requires object-resolved trial modes")
+    for first, col in _read_chunks(header, streams, level, segments, header["n_walkers"], header["chunk_walkers"]):
+        part = slice(first, first + col.n_walkers)
+        share = seeded.shares[part]
+        rows = [_DesignRows(col, header, 0.0, d, t, absolute=True) for d, t in zip(densities, tables)]
+        for segment in segments:
+            end = np.searchsorted(col.seg, segment, side="right")
+            folds = [r.fold(end, col.n_walkers) for r in rows]
+            got = seeded.logs[segment, part]
+            # Float64 log components are reconstructed from rounded modes.
+            # Test the 1e-12 share interval widened by each component's
+            # declared rounding bound, and allow for floating-point sums.
+            limits = []
+            for beta in (share * (1 - 1e-12), np.minimum(1, share * (1 + 1e-12))):
+                low, high = [], []
+                with np.errstate(divide="ignore"):
+                    for d, (log_q, _, _, delta) in zip(densities, folds):
+                        log_share = np.log(beta if d.kind == "walker" else 1 - beta)
+                        delta = np.where(np.isfinite(log_q), delta, 0.0)
+                        low.append(log_share + log_q - delta)
+                        high.append(log_share + log_q + delta)
+                limits.append((np.logaddexp.reduce(low, axis=0), np.logaddexp.reduce(high, axis=0)))
+            lower = np.minimum(limits[0][0], limits[1][0])
+            upper = np.maximum(limits[0][1], limits[1][1])
+            slack = 32 * np.finfo(float).eps * np.maximum(1, np.abs(got))
+            bad = (got < lower - slack) | (got > upper + slack)
+            if np.any(bad):
+                walker = first + int(np.flatnonzero(bad)[0])
+                raise CodecRefusal("design_table_mismatch", f"segment {segment}: density disagrees at walker {walker}")
+
+
 class ReferenceTerms:
     """The reference a header states, read from the header once for a whole read: ``h`` the checked header
     (:func:`~dmipy_replay.replay.weights.column.check_header`) and ``densities`` its :func:`distinct_designs`, the
     rung tables as arrays (``tables``, :class:`RungTable`). Built from the header it is given at each read; nothing is
     kept between reads."""
 
-    def __init__(self, header):
+    def __init__(self, header, seeded=None):
         self.h = check_header(header)
-        self.densities = distinct_designs(self.h)
+        self.seeded = seeded is not None
+        self.densities = distinct_designs(self.h, None if seeded is None else seeded.mask)
         self.tables = [RungTable(d.rungs) for d in self.densities]
         self.log_shares = np.log(np.array([d.share for d in self.densities]))[:, None]
         self._basis = None
@@ -1701,6 +1905,8 @@ class ReferenceTerms:
         return all(not np.any(design.rungs) for design in self.densities)
 
     def _prepare_basis(self, layout, targets, cache=None):
+        if self.seeded:
+            return
         # Invalid target entries keep the per-row checks and evaluation of the decoded route.
         if targets.ndim != 1 or not np.all(np.isfinite(targets) & (targets >= 0)):
             return
@@ -1732,7 +1938,7 @@ class ReferenceTerms:
             except FloatingPointError:
                 pass
 
-    def log_weight_horizons(self, col, kt, ends):
+    def log_weight_horizons(self, col, kt, ends, *, stored_log=None):
         """:func:`log_weight_horizons` of ``col`` whose rows :func:`check_resolves` has held to the target and this
         header: ``kt`` the target per row it returned (or its first rows' entries, for rows that are a head of those
         it judged)."""
@@ -1740,6 +1946,8 @@ class ReferenceTerms:
         ends = [int(e) for e in ends]
         if not ends or min(ends) < 0 or max(ends) > len(col.walker) or ends != sorted(ends):
             raise ValueError(f"ends: ascending row counts within the column's {len(col.walker)} rows; got {ends}")
+        if self.seeded:
+            return self._stored_weight_horizons(col, kt, ends, stored_log)
         rows = [_DesignRows(col, self.h, kt, d, t, self._basis) for d, t in zip(self.densities, self.tables)]
         shares = self.log_shares
         lw, bd, qx, dx = [], [], [], []
@@ -1759,6 +1967,33 @@ class ReferenceTerms:
             qx.append(np.max(np.stack([f[2] for f in folds]), 0))
             dx.append(np.max(np.stack([f[3] for f in folds]), 0))
         return np.stack(lw), np.stack(bd), np.stack(qx), np.stack(dx)
+
+    def _stored_weight_horizons(self, col, kt, ends, den):
+        # Absolute target log density in the same base measure as the tensor.
+        # The denominator was evaluated before quantisation, so only the
+        # target's modes contribute rounding error.
+        kt = np.asarray(kt)
+        if np.any(~np.isfinite(kt) | (kt < 0)):
+            raise ValueError("the target permeability must be finite and non-negative")
+        k, inverse = np.unique(kt, return_inverse=True)
+        M = col.U.shape[1]
+        coeff = wb.coefficients(k, col.u_max, M)[inverse]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            lead = np.where(col.ng > 0, col.ng * np.log(kt), 0.0)
+        log_q = lead - np.sum(coeff * col.U, axis=1)
+        interval = np.abs(coeff * col.steps)
+        qe = np.sum(interval ** 2, axis=1) / 8.0
+        dl = interval.sum(axis=1)
+        # Bound truncation for both the target and the unrounded mixture.
+        tail = wb.tail_bound(k, 0.0, col.u_max, M)[inverse]
+        objects = row_objects(col)
+        ref_tail = np.maximum.reduce([wb.tail_bound(t.vals, 0.0, col.u_max, M)[t.index].max(0)[objects]
+                                      for t in self.tables])
+        rem = (np.maximum(col.U[:, 0], 0) + col.steps[0]) * (tail + ref_tail)
+        out = [np.stack([np.bincount(col.walker[:e], weights=x[:e], minlength=col.n_walkers) for e in ends])
+               for x in (log_q, rem, qe, dl)]
+        out[0] -= den
+        return tuple(out)
 
 
 def log_weight_column(col, header, kappa_table):
@@ -1781,7 +2016,7 @@ class Density:
     share: float
 
 
-def distinct_designs(header):
+def distinct_designs(header, design_a=None):
     """The header's designs with identical densities merged, in the order of their first design: designs that state the
     same ``kind``, the same ``rungs`` and the same ``fractions`` (exact equality; their ``seed`` may differ) draw from one
     density ``m_d``, and ``sum_d s_d m_d`` over them is that density at the sum of their shares, so they are ONE
@@ -1789,6 +2024,8 @@ def distinct_designs(header):
     design, its share ``(walkers[1] - walkers[0]) / n_walkers``. The weight is the same number; merged designs' log
     weight may differ from the per-design sum in the last bits (``log(s_1 + s_2)`` against the sum of two terms)."""
     h = check_header(header)
+    if has_walker_sets(h) and design_a is None:
+        raise CodecRefusal("design_mask_mismatch", "seeded reference requires its verified packed mask")
     n = h["n_walkers"]
     out = []
     for d in h["reference"]["designs"]:
@@ -1802,13 +2039,18 @@ def distinct_designs(header):
     dens = []
     for kind, rungs, f, spans in out:
         mask = np.zeros(n, bool)
-        for a, b in spans:
-            mask[a:b] = True
+        for span in spans:
+            if isinstance(span, dict):
+                a, b = span["span"]
+                mask[a:b] = design_a[a:b] if kind == "walker" else ~design_a[a:b]
+            else:
+                a, b = span
+                mask[a:b] = True
         dens.append(Density(kind, rungs, f, mask, float(mask.sum() / n)))
     return dens
 
 
-def canonical_designs(header):
+def canonical_designs(header, design_a=None):
     """The pack's mixture in the form the variance predictor takes, over :func:`distinct_designs` (identical designs one
     density): the densities that draw a rung per walker are one reference density (its nodes the densities' ``rungs``,
     their probabilities ``s_d f_k``: the density ``sum_d s_d sum_k f_k q_k`` is the same), each density that draws per
@@ -1816,7 +2058,7 @@ def canonical_designs(header):
     copies of one design (a merged pack's shards) is that design's rungs, at share 1."""
     h = check_header(header)
     n = h["n_walkers"]
-    ds = distinct_designs(h)
+    ds = distinct_designs(h, design_a)
     pw = [d for d in ds if d.kind == "walker"]
     out = []
     if pw:
@@ -1845,10 +2087,11 @@ class VFactor:
     of every design's factor on that walker's loads (``logv[d, horizon, walker]``, formed by :meth:`add` for EVERY walker
     whatever design walked it) at the pack's shares; a mean over walkers is taken after the combination."""
 
-    def __init__(self, header, kappa_table, n_horizons, n_walkers):
+    def __init__(self, header, kappa_table, n_horizons, n_walkers, seeded=None):
         self.h = check_header(header)
         self.table = kappa_table
-        self.designs = canonical_designs(self.h)
+        self.designs = canonical_designs(self.h, None if seeded is None else seeded.mask)
+        self.shares = None if seeded is None else seeded.shares[:n_walkers]
         self.tables = []
         self._slopes = {}
         # Different block designs can use the same permeability table.
@@ -1919,6 +2162,11 @@ class VFactor:
         if self.one_rung:
             with np.errstate(divide="ignore"):
                 return np.log(self.second_moment)
+        if self.shares is not None:
+            shares = np.stack([self.shares if d[0] == "walker" else 1 - self.shares for d in self.designs])
+            with np.errstate(divide="ignore", invalid="ignore"):
+                terms = np.where(shares[:, None, :] > 0, np.log(shares[:, None, :]) - self.logv, -np.inf)
+            return -np.logaddexp.reduce(terms, axis=0)
         return pooled_log_second_moment(self.logv, [d[4] for d in self.designs])
 
     def _second_moments(self):
@@ -1967,12 +2215,23 @@ def predicted_v_column(col, header, kappa_table):
 
 
 def read_column(observable, cls, F, col, header, kappa_table, *, v_budget, tol, strata=None, floor_max=None):
-    """The :class:`WeightsReadPlan` of one observable read from a decoded (or float) column through its header:
-    :func:`log_weight_column`, :func:`predicted_v_column` and :func:`read_plan` (``quant_exponent`` from the column's
-    rounding; None for a float column, whose steps are 0). ``F`` (n_walkers,) the per-walker values on the stored paths.
-    A column carries no certificate: its floor is held to ``floor_max`` where the caller states one, else to none."""
+    """The :class:`WeightsReadPlan` of one observable, or of several on the same weights, read from a decoded (or
+    float) column through its header: :func:`log_weight_column`, :func:`predicted_v_column` and :func:`read_plan`
+    (``quant_exponent`` from the column's rounding; None for a float column, whose steps are 0). ``F`` (n_walkers,) the
+    per-walker values on the stored paths: one plan; or ``(n_obs, n_walkers)``: a tuple of ``n_obs`` plans, row by row,
+    the column's weights formed and their tail fitted ONCE (:class:`WeightsTail`), each plan the one-row read's bit for
+    bit. ``observable``: a label, or one per row. A column carries no certificate: its floor is held to ``floor_max``
+    where the caller states one, else to none."""
     lw, bound, qe = log_weight_column(col, header, kappa_table)
     v = predicted_v_column(col, header, kappa_table)
     rounded = bool(np.any(np.asarray(col.steps) > 0))
-    return read_plan(observable, cls, F, lw, bound, v, v_budget=v_budget, tol=tol, n_modes=col.U.shape[-1],
-                     quant_exponent=qe if rounded else None, strata=strata, floor_max=floor_max)
+    F = np.asarray(F)
+    kw = dict(v_budget=v_budget, tol=tol, n_modes=col.U.shape[-1], quant_exponent=qe if rounded else None,
+              strata=strata, floor_max=floor_max)
+    if F.ndim < 2:
+        return read_plan(observable, cls, F, lw, bound, v, **kw)
+    labels = [observable] * F.shape[0] if isinstance(observable, str) else list(observable)
+    if len(labels) != F.shape[0]:
+        raise ValueError(f"observable: one label, or one per row of F ({F.shape[0]}); got {len(labels)}")
+    tail = WeightsTail(lw)                                # one fit for every row: the rows share the weights
+    return tuple(read_plan(o, cls, f, lw, bound, v, tail=tail, **kw) for o, f in zip(labels, F))

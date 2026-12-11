@@ -10,6 +10,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 DATA = Path(__file__).parent / "data"
 
+# Ignore the contents even when pytest is pointed directly at tests/data.
+collect_ignore_glob = ["data/*"]
+
 
 class _Range(http.server.SimpleHTTPRequestHandler):
     """A static file server over ``tests/data`` that honours one byte range per request (what the Hub's CDN does)."""

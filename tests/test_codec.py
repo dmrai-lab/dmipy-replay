@@ -231,6 +231,142 @@ def test_chunk_walkers_must_be_a_power_of_two_and_belongs_to_a_codec():
         codec.encode_chunks(np.zeros((4, 4), int), 6, 1000)
 
 
+# ----------------------------------------------------------------------------------------- the zstd codec and the free fix
+def _zstd_ok():
+    return codec._zstd_module() is not None
+
+
+@pytest.mark.skipif(not _zstd_ok(), reason="the declared zstandard>=0.25 package is not installed: the codec's one zstd path is absent")
+@pytest.mark.parametrize("bits", [3, 8, 11, 16, 24])
+@pytest.mark.parametrize("shape", [(1, 5), (7, 3, 4), (5000, 9), (4096, 2, 8)])
+def test_zstd_chunks_round_trip(bits, shape):
+    """``bitshuffle-zstd-3/1``: zstd level 3 over the same bit-shuffled planes; every chunk decodes bit for bit, and a
+    walker prefix decodes from the chunks that hold it alone."""
+    rng = np.random.default_rng(bits * 13 + shape[0])
+    lim = min(2 ** (bits - 1) - 1, 2 ** (codec.lane_bits(bits) - 1) - 1)
+    q = rng.integers(-lim, lim + 1, shape)
+    stream, chunks = codec.encode_chunks(q, bits, 1024, codec=codec.ZSTD_CODEC)
+    assert codec.ZSTD_CODEC == "bitshuffle-zstd-3/1" and codec.ZSTD_LEVEL == 3
+    got = codec.decode_chunks(stream, chunks, bits, 1024, shape[0], shape[1:], codec=codec.ZSTD_CODEC)
+    assert got.dtype == codec.lane_dtype(bits) and np.array_equal(got, q)
+    part = codec.decode_chunks(stream, chunks, bits, 1024, shape[0], shape[1:], 300, 900, codec=codec.ZSTD_CODEC)
+    assert np.array_equal(part, q[300:900])
+    r = codec.CodecRange(stream, chunks, bits=bits, chunk_walkers=1024, n_walkers=shape[0], tail=shape[1:],
+                         codec=codec.ZSTD_CODEC)
+    assert np.array_equal(np.asarray(r), q) and np.array_equal(r.fixed_width(), codec.pack_fixed(q, bits))
+
+
+@pytest.mark.skipif(not _zstd_ok(), reason="the declared zstandard>=0.25 package is not installed: the codec's one zstd path is absent")
+def test_the_zstd_frame_is_zstd_level_3():
+    """The stored chunk is a zstd frame at level 3: the system ``zstd`` CLI decompresses it to the same bit-shuffled
+    planes NumPy writes, and recompressing those planes at level 3 gives the same frame back (the id states the level;
+    another level would be another codec id)."""
+    import subprocess
+    rng = np.random.default_rng(7)
+    q = rng.integers(-2000, 2000, (300, 8))
+    stream, _ = codec.encode_chunks(q, 11, 4096, codec=codec.ZSTD_CODEC)     # one chunk: one frame
+    frame = stream.tobytes()
+    assert frame[:4] == b"\x28\xb5\x2f\xfd"                                  # the zstd magic
+    u = codec.zigzag(q.reshape(-1), 11)
+    u = np.pad(u, (0, (-len(u)) % codec.BLOCK)).astype(np.uint16)
+    b = np.unpackbits(u.view(np.uint8).reshape(-1, codec.BLOCK, 2), axis=2, bitorder="little")
+    planes = np.packbits(b.transpose(0, 2, 1), axis=2, bitorder="little").reshape(-1).tobytes()   # NumPy's planes
+    out = subprocess.run(["zstd", "-d", "-c"], input=frame, capture_output=True, check=True).stdout
+    assert out == planes                                                 # an independent zstd reads the same planes
+    again = subprocess.run(["zstd", "-3", "-c"], input=out, capture_output=True, check=True).stdout
+    assert subprocess.run(["zstd", "-d", "-c"], input=again, capture_output=True, check=True).stdout == planes
+    assert codec._zstd_compress(out, codec.ZSTD_LEVEL) == frame            # the writer's frame at the id's level 3
+
+
+@pytest.mark.skipif(not _zstd_ok(), reason="the declared zstandard>=0.25 package is not installed: the codec's one zstd path is absent")
+def test_a_sparse_group_column_codes_bit_exact_with_its_key_index_and_digest_beside_the_values():
+    """A sparse group column, at the codec level: the rows present only for a subset of walkers -- here the 15 group
+    channels on the subset rows -- coded in their own voxel-aligned blocks under ``bitshuffle-zstd-3/1`` (chunks
+    counted from the subset's first row, never from the column's row 0), their key (each row's place in the whole
+    column) and index (its place within the subset) kept beside the values and bound with them by a digest. The decode
+    is bit-exact and scatters back onto the whole column value for value; a plant that shifts the key by one row must
+    fail."""
+    import hashlib
+    rng = np.random.default_rng(21)
+    n_walkers, n_ch, bits = 9000, 15, 11
+    subset = np.flatnonzero(np.arange(n_walkers) % 4 != 0)          # the subset: rows present only for it
+    q = rng.integers(-(2 ** (bits - 1)), 2 ** (bits - 1), (len(subset), n_ch)).astype(codec.lane_dtype(bits))
+    key = subset.astype(np.int64)                                    # each row's key: its row in the whole column
+    index = np.arange(len(subset), dtype=np.int64)                   # its index within the subset
+    digest = hashlib.sha256(key.tobytes() + index.tobytes() + q.tobytes()).hexdigest()
+
+    def scatter(key, index, values):
+        """The whole column from the subset rows: validate the key/index kept beside the values, then place them."""
+        if not (len(key) == len(index) == len(values)):
+            raise ValueError("the sparse rows' key, index and values disagree in length")
+        if not np.array_equal(np.asarray(index), np.arange(len(key))):
+            raise ValueError("the sparse rows' index is not the subset's own row order")
+        if len(key) and (key[0] < 0 or key[-1] >= n_walkers or np.any(np.diff(key) <= 0)):
+            raise ValueError("the sparse rows' key is not strictly increasing rows of the whole column")
+        whole = np.full((n_walkers, values.shape[1]), values.min() - 1, values.dtype)
+        whole[key] = values
+        return whole
+
+    stream, chunks = codec.encode_chunks(q, bits, 4096, codec=codec.ZSTD_CODEC)   # the subset's own block
+    assert len(chunks) == -(-len(subset) // 4096) + 1
+    back = codec.decode_chunks(stream, chunks, bits, 4096, len(subset), (n_ch,), codec=codec.ZSTD_CODEC)
+    assert back.dtype == codec.lane_dtype(bits) and back.tobytes() == q.tobytes()  # bit-exact
+    part = codec.decode_chunks(stream, chunks, bits, 4096, len(subset), (n_ch,), 5000, 7000, codec=codec.ZSTD_CODEC)
+    assert part.tobytes() == q[5000:7000].tobytes()                                # a row slice, its chunks alone
+    assert hashlib.sha256(key.tobytes() + index.tobytes() + back.tobytes()).hexdigest() == digest
+    want = np.full((n_walkers, n_ch), q.min() - 1, q.dtype)
+    want[subset] = q
+    assert np.array_equal(scatter(key, index, back), want)                        # scattered back, value for value
+    # the plant: the key (or the index) shifted by one row must fail -- the checks and the digest all catch it
+    bad_key = np.roll(key, 1)
+    with pytest.raises(ValueError, match="key"):
+        scatter(bad_key, index, back)
+    with pytest.raises(ValueError, match="index"):
+        scatter(key, np.roll(index, 1), back)
+    assert hashlib.sha256(bad_key.tobytes() + index.tobytes() + back.tobytes()).hexdigest() != digest
+
+
+def test_unzigzag_is_done_in_the_lanes_own_dtype_and_is_identical():
+    """The free fix: ``unzigzag`` undoes the zigzag in the lane's own unsigned dtype instead of widening to int64; the
+    values are the int64 route's, bit for bit, at every lane."""
+    rng = np.random.default_rng(3)
+    for bits in (3, 5, 8, 9, 12, 16, 24):
+        w = codec.lane_bits(bits)
+        u = rng.integers(0, 2 ** w, 4096).astype(codec._lane_unsigned(w))
+        ref = ((u.astype(np.int64) >> 1) ^ -(u.astype(np.int64) & 1)).astype(codec.lane_dtype(bits))
+        got = codec.unzigzag(u, bits)
+        assert got.dtype == codec.lane_dtype(bits) and np.array_equal(got, ref)
+        assert codec.unzigzag(codec.zigzag(got, bits), bits).tobytes() == got.tobytes()
+
+
+def test_the_existing_zlib_outputs_are_unchanged_by_the_lane_dtype_fix(tmp_path):
+    """``bitshuffle-zlib`` decodes to the same bytes as before the ``unzigzag`` fix: a coded pack's replay and its
+    re-packed fixed-width container are bit for bit the plain pack's."""
+    fixed = dr.read_rpk(DATA / "cylinder.rpk", allow_uncertified=True)
+    coded = dr.read_rpk(_coded_file(tmp_path, "cylinder", 256), allow_uncertified=True)
+    for k, t in _ranges(fixed.arrays).items():
+        got = coded.arrays[k]
+        assert np.array_equal(_integers(k, t, got.shape[-1]), np.asarray(got)), k
+        assert got.fixed_width().tobytes() == np.asarray(t).tobytes(), k
+
+
+def test_the_bitshuffle_c_path_is_bit_identical_to_numpy():
+    """The optional ``bitshuffle`` C library, where it imports, writes byte-identical planes to NumPy's transpose: the
+    same transposed bytes and the same untransposed lane array, at every lane width."""
+    pytest.importorskip("bitshuffle", reason="the bitshuffle C library is not installed: the NumPy path is the one that "
+                                             "must always work, and it is what runs here")
+    rng = np.random.default_rng(11)
+    for w in (8, 16, 32):
+        u = rng.integers(0, 2 ** w, 3 * codec.BLOCK + 17).astype(codec._lane_unsigned(w))
+        u = np.pad(u, (0, (-len(u)) % codec.BLOCK))
+        b = np.unpackbits(u.astype(u.dtype.newbyteorder("<")).view(np.uint8).reshape(-1, codec.BLOCK, w // 8), axis=2,
+                          bitorder="little")
+        np_planes = np.packbits(b.transpose(0, 2, 1), axis=2, bitorder="little").reshape(-1)
+        c_planes = codec._transpose(u)                       # takes the C path: the library imports
+        assert c_planes.dtype == np.uint8 and c_planes.tobytes() == np_planes.tobytes()
+        assert codec._untranspose(c_planes, w).tobytes() == u.tobytes()
+
+
 def test_an_embedded_coded_pack_carries_the_fixed_width_container(tmp_path):
     from dmipy_replay.replay.phantom import embed_pack
     coded = dr.read_rpk(_coded_file(tmp_path, "field", 256), allow_uncertified=True)

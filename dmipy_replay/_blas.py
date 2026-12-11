@@ -29,7 +29,17 @@ REFUSED_ENV_VAR = "DMIPY_SIM_CPU_THREADS"
 """A variable no package reads: the cap is :data:`ENV_VAR`'s, so a setting of this one is refused rather than ignored."""
 
 DEFAULT_CPU_THREADS = 8
-"""The cap when neither an argument nor :data:`ENV_VAR` states one, bounded by ``os.cpu_count()``."""
+"""The cap when neither an argument nor :data:`ENV_VAR` states one, bounded by :func:`usable_cpus`."""
+
+
+def usable_cpus():
+    """The CPUs this process may run on: its CPU affinity where the platform states one (a container, a cgroup cpuset
+    or ``taskset`` narrows it), else ``os.cpu_count()``. On a CI runner pinned to 4 CPUs on a 12-CPU host,
+    two 8-thread spin-waiting BLAS pools ran a LAPACK-heavy test 16x slower."""
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        return os.cpu_count() or DEFAULT_CPU_THREADS
 
 FAULTY_BUILD = dict(internal_api="openblas", version="0.3.28")
 """The BLAS build of #564 and of the L-BFGS-B segfault: OpenBLAS 0.3.28, on any architecture."""
@@ -43,14 +53,14 @@ _torch_applied = None    # the count torch was last set to
 
 def cpu_threads(n=None):
     """The CPU thread cap: ``n`` if given, else ``DMIPY_REPLAY_CPU_THREADS``, else
-    ``min(DEFAULT_CPU_THREADS, os.cpu_count())``. Refuses a value that is not a positive integer, and a setting of
+    ``min(DEFAULT_CPU_THREADS, usable_cpus())``. Refuses a value that is not a positive integer, and a setting of
     :data:`REFUSED_ENV_VAR`."""
     if n is None:
         if REFUSED_ENV_VAR in os.environ:
             raise ValueError(f"{REFUSED_ENV_VAR} is set, and no package reads it: the CPU thread cap is {ENV_VAR}")
         raw = os.environ.get(ENV_VAR)
         if raw is None:
-            return min(DEFAULT_CPU_THREADS, os.cpu_count() or DEFAULT_CPU_THREADS)
+            return min(DEFAULT_CPU_THREADS, usable_cpus())
         src, val = f"{ENV_VAR}={raw!r}", raw.strip()
         try:
             n = int(val)

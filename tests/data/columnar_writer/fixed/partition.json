@@ -1,0 +1,30 @@
+{
+ "format": "partition/1",
+ "grid": {
+  "attach": "substrate",
+  "frame": "RAS",
+  "isocenter_m": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "origin_m": [
+   -1.1e-06,
+   -1.1e-06,
+   0.0
+  ],
+  "shape": [
+   2,
+   2,
+   1
+  ],
+  "voxel_size_m": [
+   2.2e-06,
+   2.2e-06,
+   4.4e-06
+  ]
+ },
+ "n_voxels": 4,
+ "object_manifest": "manifest.json",
+ "object_manifest_sha256": "8a9f033b1133fba20e21264c271d3805e23b24ce053ebc4b1f519b7b15f3ef22"
+}
