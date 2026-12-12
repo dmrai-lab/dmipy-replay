@@ -14,6 +14,7 @@ env:
 
 jobs:
   test:
+    name: Tests (${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -36,7 +37,15 @@ jobs:
         env:
           # the 3.12 leg of this same run writes coverage.json for the coverage floor (.quality.toml); no second run
           PYTEST_ADDOPTS: ${{ matrix.python-version == '3.12' && '--cov=dmipy_replay --cov-branch --cov-report=json:coverage.json' || '' }}
-        run: pytest -q
+        run: pytest -q --junitxml=junit-test.xml
+      - name: Upload JUnit
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-Tests (${{ matrix.python-version }})
+          path: junit-test.xml
+          retention-days: 30
       - name: Coverage floor
         if: matrix.python-version == '3.12'
         uses: dmrai-lab/.github/.github/actions/coverage@main
