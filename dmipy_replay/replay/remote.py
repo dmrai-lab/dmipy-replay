@@ -24,7 +24,7 @@ import numpy as np
 
 from . import hub
 from . import codec as _codec
-from .container import DTYPES, parse_header
+from .container import DTYPES, parse_header, tensor_of
 from .hub import _coalesce, parse_uri
 from .planning import PLAN_TOL, planned
 from .replay import ReplayPack, _stored_channel
@@ -87,20 +87,29 @@ class RemotePack:
         self.bytes_fetched = 8 + n + 8
         self.meta = json.loads((header.pop("__metadata__", None) or {}).get("rpk") or "{}")
         from .features import refuse_unsupported_features
+        from .header_columns import references, resolve
         from .replay import _admit_fidelity, _refuse_predating, refuse_class_route
+
+        columns = references(self.meta, header)
+        self._table = header
+        self._held = {}
+        self._coded = {}
+        self._fetch(name for name in columns if self._table[name]["data_offsets"][0] < self._table[name]["data_offsets"][1])
+        for name, (parent, key) in columns.items():
+            descriptor = self._table[name]
+            payload = self._held.pop(name) if name in self._held else tensor_of(b"", dict(descriptor, data_offsets=[0, 0]), name)
+            parent[key] = resolve(payload, parent[key])
+        self._header_columns = frozenset(columns)
         refuse_unsupported_features(self.meta, uri)
         self.meta = _admit_fidelity(self.meta, uri, allow_uncertified=allow_uncertified)
         refuse_class_route(self.meta, "remote")
         check_column_declaration(self.meta, header)
-        self._table = header
-        self._held = {}
         self._views = {}
         self._variance = {}
         _refuse_predating(self.meta, uri, tensors=list(header))
         _codec.refuse_unknown(self.meta)
         self._coded = self._coded_ranges(header)
-        stubs = {k: _Stub(d["shape"], _NP[d["dtype"]]) for k, d in header.items()
-                 if not _codec.is_stored_range(k) and not is_column_tensor(k)}
+        stubs = {k: _Stub(header[k]["shape"], _NP[header[k]["dtype"]]) for k in self._names() if k not in self._coded}
         for fixed, c in self._coded.items():           # a coded range is planned by the bytes it is stored in
             dt = _codec.lane_dtype(c["bits"])
             stubs[fixed] = _Stub((-(-self._stored_bytes(c) // dt.itemsize),), dt)
@@ -139,7 +148,8 @@ class RemotePack:
     def _names(self):
         """The tensors of the file as a reader names them: the file's, with each coded range's stream and chunk table
         replaced by the fixed-width name of the range."""
-        return [n for n in self._table if not _codec.is_stored_range(n) and not is_column_tensor(n)] + list(self._coded)
+        return [n for n in self._table if n not in self._header_columns
+                and not _codec.is_stored_range(n) and not is_column_tensor(n)] + list(self._coded)
 
     def _coded_range(self, fixed, n_rows=None):
         """The :class:`~dmipy_replay.replay.codec.CodecRange` of coded range ``fixed`` over its first ``n_rows`` walkers (all by

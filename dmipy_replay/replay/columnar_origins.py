@@ -20,7 +20,7 @@ class ColumnarOrigins:
     def open(cls, layout):
         meta = layout.meta
         comp = meta["compression"]
-        field = comp["channels"].get("susc_field_basis") or {}
+        field = (comp.get("channels") or {}).get("susc_field_basis") or {}
         col = meta.get("columnar") or {}
         name = col.get("origin_runs")
         pos = comp.get("dither")

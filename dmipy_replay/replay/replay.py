@@ -73,21 +73,19 @@ def read_rpk(path, *, allow_uncertified=False):
     return _read_rpk(path, path, allow_uncertified=allow_uncertified)
 
 def _read_rpk(path, source, *, allow_uncertified, manifest=None):
-    from .container import read_safetensors
+    from .header_columns import read_pack_container
     from .features import PACK_ROUTE, refuse_unsupported_features
     from .weights.pack import check_column_declaration, has_seeded_column
 
-    def admit_header(header, descriptors):
-        nonlocal meta
-        meta = json.loads(header.get("rpk") or header.get("json") or "{}")
-        refuse_unsupported_features(meta, source, route=PACK_ROUTE)        # the pack read: host_dither/1, linked_channels/1
+    def admit(meta, descriptors):
+        refuse_unsupported_features(meta, source, route=PACK_ROUTE)
         _host_dither.refuse_absent_field_requirement(meta, source)
         meta = _admit_fidelity(meta, source, allow_uncertified=allow_uncertified)
         check_column_declaration(meta, descriptors)
         _refuse_predating(meta, source, tensors=descriptors)
+        return meta
 
-    meta = None
-    arrays, _ = read_safetensors(path, validate_header=admit_header)
+    arrays, meta = read_pack_container(path, admit=admit)
     # Writers can serialize the in-memory keys from before their windows were
     # joined. Derive the keys from the file's dither descriptors and window indices.
     arrays = {name: tensor for name, tensor in arrays.items()

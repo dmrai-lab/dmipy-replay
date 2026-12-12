@@ -238,7 +238,11 @@ def fetch_windows_from(url, k, local_path, *, revision, _check_header=None):
     n_total = int(n_stated)
     if k > n_total:
         raise ValueError(f"{url}: this pack stores {n_total} window(s); windows=range({k}) asks for more than it has")
-    if _check_header is not None:
+    from copy import deepcopy
+    from .header_columns import references, resolve
+
+    columns = references(meta, header)
+    if _check_header is not None and not columns:
         _check_header(meta, names)
     per_window = {x[3:] for x in names if x.startswith("s1/")}
     start = 0 if cached_k is None else int(cached_k)
@@ -256,6 +260,12 @@ def fetch_windows_from(url, k, local_path, *, revision, _check_header=None):
         ms, me = next(r for r in merged if r[0] <= s and e <= r[1])
         entry = dict(header[x], data_offsets=[s - ms, e - ms + 1])
         arrays[x] = tensor_of(blobs[(ms, me)], entry, x)
+    if columns:
+        restored = deepcopy(meta)
+        for name, (parent, key) in references(restored, arrays).items():
+            parent[key] = resolve(arrays[name], parent[key])
+        if _check_header is not None:
+            _check_header(restored, [name for name in names if name not in columns])
     out = dict(meta, windows_present=k)
     prov = dict(out.get("provenance") or {})
     # a part of a file has no sha256 of the whole to be checked against: what is checkable is recorded instead
