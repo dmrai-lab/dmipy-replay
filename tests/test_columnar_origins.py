@@ -1,4 +1,5 @@
 """Read the same source walkers as float and as host-coded origin runs."""
+import json
 from dataclasses import replace
 from fractions import Fraction
 from hashlib import sha256
@@ -259,6 +260,28 @@ def test_reference_open_still_refuses_host_coding(layouts):
     with pytest.raises(FeatureRefusal) as exc:
         dr.ReplayPack.open(coded.uri, allow_uncertified=True)
     assert set(exc.value.features) == {"host_dither/1", "linked_channels/1"}
+
+
+def test_position_only_layout_opens_without_a_channels_table(tmp_path):
+    """A position-only layout can omit the optional compression channels table."""
+    source = DATA / "columnar_float"
+    header = (source / "manifest.json").read_bytes()
+    index = (source / "index.json").read_bytes()
+    assert sha256(header).hexdigest() == "aa372834c1b365420652a5344c3decf3a24cde6e96b5ef7ea6eb8826a2759708"
+    assert sha256(index).hexdigest() == "26f488ec656ae88aad548e2ac2bf0eef359bc7821211007013c841c6954b93a5"
+    manifest = json.loads(header)
+    del manifest["meta"]["compression"]["channels"]
+    envelope = manifest["meta"]["replay_envelope"]
+    envelope.update(bulk_relaxation=False, surface_relaxivity=False)
+    envelope["tissue"]["rho2_over_D_max"] = 0.0
+    manifest["columns"] = {name: col for name, col in manifest["columns"].items()
+                           if not name.startswith(("blt_", "comp_"))}
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (tmp_path / "index.json").write_bytes(index)
+
+    layout = open_columnar(str(tmp_path))
+    assert layout.K == manifest["meta"]["compression"]["K"]
+    assert layout.susceptibility_field == "absent"
 
 
 @pytest.mark.parametrize("name,digest", [
