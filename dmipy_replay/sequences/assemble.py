@@ -156,6 +156,31 @@ def cosine(n_cycles, frequency, eps, dt):
     return a
 
 
+class _SineGrid(ValueError):
+    """A sine block that is not a whole number of steps on its grid; carries the block's span and step so the
+    driver, which knows the echo time, can name an ``n_t`` that divides it."""
+
+    def __init__(self, message, sigma, dt):
+        super().__init__(message)
+        self.sigma, self.dt = sigma, dt
+
+
+def _sine_is_whole(sigma, dt):
+    """Whether ``sigma`` is at least two whole steps of ``dt`` (the test :func:`sine` applies)."""
+    n_exact = sigma / dt
+    n = int(round(n_exact))
+    return n >= 2 and abs(n_exact - n) * dt <= _EPS_T
+
+
+def _working_n_t(sigma, te, n_t):
+    """The smallest ``n_t`` above the given one for which a block of ``sigma`` is whole steps of ``te / (n_t - 1)``
+    (``None`` if none lies within a hundredfold of it)."""
+    for cand in range(int(n_t) + 1, 100 * int(n_t)):
+        if _sine_is_whole(sigma, te / (cand - 1)):
+            return cand
+    return None
+
+
 def sine(n_cycles, frequency, dt):
     """``n_cycles`` whole periods of ``sin(2 pi f t)`` -- the sine-modulated OGSE block of Does, Parsons &
     Gore (2003, MRM 49:206) -- sampled at mid-step like every shape. A sine starts and ends at zero, so
@@ -168,10 +193,11 @@ def sine(n_cycles, frequency, dt):
     sigma = float(n_cycles) / float(frequency)
     n_exact = sigma / float(dt)
     n = int(round(n_exact))
-    if n < 2 or abs(n_exact - n) * float(dt) > _EPS_T:
-        raise ValueError(f"a sine block of {sigma*1e3:.6f} ms is {n_exact:.4f} steps of dt = {dt*1e3:.6f} ms: its span "
+    if not _sine_is_whole(sigma, float(dt)):
+        raise _SineGrid(f"a sine block of {sigma*1e3:.6f} ms is {n_exact:.4f} steps of dt = {dt*1e3:.6f} ms: its span "
                          f"must be a whole number of steps (at least two) so that its moment returns to zero at the "
-                         f"block's end; choose TE and n_t (or the frequency) so that dt divides {sigma*1e3:.6f} ms")
+                         f"block's end; choose TE and n_t (or the frequency) so that dt divides {sigma*1e3:.6f} ms",
+                        sigma, float(dt))
     t = (np.arange(n) + 0.5) * dt                                     # mid-step, as every shape
     return np.sin(2.0 * np.pi * float(frequency) * t)
 
@@ -793,6 +819,11 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
                     blk = fill(m, g[m], dt, rest[0]) if kind == "at" else sample(m, g[m], dt)
                 except _RowBuild:
                     raise
+                except _SineGrid as e:
+                    hint = _working_n_t(e.sigma, te, n)
+                    named = (f"; at this TE (TE = {te*1e3:.6f} ms), n_t={hint} would make it whole" if hint
+                             else "")
+                    raise _RowBuild(m, f"{e}{named}") from e
                 except ValueError as e:
                     raise _RowBuild(m, e) from e
                 blk = np.asarray(blk, dtype=np.float64)

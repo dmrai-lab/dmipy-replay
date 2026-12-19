@@ -15,6 +15,8 @@ independent of the block separation Δ. The tests below state that closed form, 
 integration of the definition, and check the built waveform's numerical b against it across N = 1..8.
 """
 
+import re
+
 import numpy as np
 import pytest
 
@@ -317,3 +319,39 @@ def test_a_sine_with_a_budget_and_room_plays_whole_blocks(lead, slew_factor):
 @pytest.mark.parametrize("slew_factor", [np.inf, 1.2, 2.0])
 def test_a_sine_with_a_budget_and_dead_time_plays_whole_blocks(slew_factor):
     _assert_whole_pair(_budget_build(1.005e-3, slew_factor, extra_dead=2e-3), slew_factor)
+
+
+# ── the default grid: a refusal names an n_t that works ──────────────────────────────────────────────────────────
+
+def _default_sine(**kwargs):
+    kwargs.setdefault("gradient_strengths", 0.05)
+    return dr.ogse([[1.0, 0.0, 0.0]], F, 0.02, shape="sine", **kwargs)
+
+
+def _assert_whole_and_closed_form(seq, amplitude=0.05):
+    """The block (0.02 s) is a whole number of steps and the numeric b is the closed form's."""
+    n_steps = 0.02 / float(seq.dt() if callable(seq.dt) else seq.dt)
+    assert abs(n_steps - round(n_steps)) < 1e-6
+    np.testing.assert_allclose(np.asarray(seq.b(), np.float64).ravel()[0], _closed_form_b(1, amplitude), rtol=1e-4)
+
+
+def test_a_default_grid_sine_builds_whole_or_its_refusal_names_a_working_n_t():
+    """With the default ``n_t = 1000`` and no gap the block is 499.5 steps: the call either builds whole, or its
+    refusal names an ``n_t`` with which the same call builds whole."""
+    try:
+        seq = _default_sine()
+    except ValueError as err:
+        found = re.search(r"n_t=(\d+)", str(err))
+        assert found, f"the refusal names no n_t: {err}"
+        assert int(found.group(1)) != 1000
+        seq = _default_sine(n_t=int(found.group(1)))
+    _assert_whole_and_closed_form(seq)
+
+
+@pytest.mark.parametrize("extra", [dict(), dict(Delta=0.03), dict(TE=0.0503)], ids=["no-gap", "delta", "explicit-te"])
+def test_the_n_t_a_sine_refusal_names_builds(extra):
+    """Whatever the timing, a refused default-grid sine names an ``n_t`` that the identical call builds with."""
+    with pytest.raises(ValueError, match=r"n_t=\d+") as excinfo:
+        _default_sine(**extra)
+    n_t = int(re.search(r"n_t=(\d+)", str(excinfo.value)).group(1))
+    _assert_whole_and_closed_form(_default_sine(n_t=n_t, **extra))
