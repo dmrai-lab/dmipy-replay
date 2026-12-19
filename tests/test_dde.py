@@ -197,3 +197,88 @@ def test_off_grid_timings_are_refused():
         dde(N1, N2, (G1, G2), DELTA, BIG_DELTA, TAU_M + 0.3 * DT, dt=DT)
     with pytest.raises(ValueError, match="mixing_time"):
         dde(N1, N2, (G1, G2), DELTA, BIG_DELTA, -DT, dt=DT)
+
+
+# ── the sign sampling convention (shared by every builder) and the derived-quantity refusals ──────────────────────
+
+
+def _unit_build(step, gap_steps, width=1, separation=1):
+    return dde(N1, [0, 1, 0], 0.0625, width * step, separation * step, gap_steps * step, dt=step)
+
+
+@pytest.mark.parametrize("step", [1e-16, 1e-15, 1e-13, 5e-13, 1e-12, 2e-12, 1e-9, 1e-6, 1.25e-4, 1e-3])
+@pytest.mark.parametrize("gap_steps", [2, 4, 10, 58])
+@pytest.mark.parametrize(("width", "separation"), [(1, 1), (2, 3), (3, 5)])
+def test_static_field_refocuses_exactly_on_every_accepted_grid(step, gap_steps, width, separation):
+    """The signed static-field phase is zero at TE and the lobes play their documented polarities, down to grids
+    finer than the sign convention's rounding tolerance (a 1 ps tolerance flipped the sample BEFORE the 180)."""
+    seq = _unit_build(step, gap_steps, width, separation)
+    assert seq.rf.refocus_time == seq.T / 2
+    assert seq.rf.gate_integral(seq.T) == 0.0
+    first, second = 1, 1 + width + separation + gap_steps
+    np.testing.assert_array_equal(seq.G[0, first], [0.0625, 0, 0])
+    np.testing.assert_array_equal(seq.G[0, second], [0, -0.0625, 0])
+    # the effective gate is +1 before the 180 sample and -1 from it on, so it sums to zero about the echo
+    mid = seq.rf.refocus_time / step
+    sign = seq.rf.sign(np.arange(len(seq.G[0])) * step)
+    assert np.all(sign[:round(mid)] == 1) and np.all(sign[round(mid):] == -1)
+
+
+def _reference_sign(rf, t, tol=1e-12):
+    s = np.ones_like(t, dtype=np.float32)
+    for e in rf:
+        if abs(e.flip_deg - 180.0) < 20.0 or e.label in ("refocus", "recall"):
+            s[t >= e.t_s - tol] *= -1.0
+    return s
+
+
+@pytest.mark.parametrize("step", [1e-6, 3.7e-6, 1e-5, 1e-4, 2.5e-4, 1e-3, 1e-2])
+def test_sign_is_unchanged_on_grids_of_one_microsecond_and_coarser(step):
+    """Every other builder's played waveform rides on RFSchedule.sign: on ordinary grids it equals the fixed
+    1 ps convention sample for sample, for pulses on the grid, a rounding off it and between samples."""
+    from dmipy_replay.acquisition.rf import RFEvent, RFSchedule
+    t = np.arange(400) * step
+    for k in (1, 57, 200, 399):
+        for shift in (0.0, 1e-13, -1e-13, 5e-13, 5e-12, 0.3 * step, 0.5 * step, -0.7 * step):
+            rf = RFSchedule([RFEvent(0.0, 90, "Mz→Mxy"), RFEvent(k * step + shift, 180, "refocus"),
+                             RFEvent((k + 3) * step, 90, "recall")])
+            np.testing.assert_array_equal(rf.sign(t), _reference_sign(rf, t))
+
+
+def test_fine_grid_sign_flips_at_the_pulse_sample_not_one_before():
+    from dmipy_replay.acquisition.rf import RFEvent, RFSchedule
+    step = 1e-13
+    rf = RFSchedule([RFEvent(0.0, 90, "Mz→Mxy"), RFEvent(4 * step, 180, "refocus")])
+    np.testing.assert_array_equal(rf.sign(np.arange(9) * step), [1, 1, 1, 1, -1, -1, -1, -1, -1])
+
+
+@pytest.mark.parametrize("amplitude", [
+    pytest.param(np.ma.masked, id="masked-scalar"),
+    pytest.param(np.ma.array([0.0625, 0.03125], mask=[True, False]), id="masked-pair"),
+    pytest.param(np.ma.array([0.0625, 0.03125]), id="masked-array-nothing-hidden"),
+    pytest.param(np.array([0.0625, np.ma.masked], dtype=object), id="masked-element"),
+    pytest.param(np.datetime64("NaT", "ns"), id="missing-datetime"),
+    pytest.param(np.timedelta64(5, "ns"), id="timedelta"),
+    pytest.param(np.array([np.complex128(0.0625 + 0.125j), 0.03125], dtype=object), id="complex-in-object-array"),
+    pytest.param(0.0625 + 0.125j, id="complex-scalar"),
+])
+def test_nonreal_or_missing_amplitude_is_refused_by_name(amplitude):
+    with pytest.raises(ValueError, match=r"dde: G\b"):
+        dde(N1, N2, amplitude, DELTA, BIG_DELTA, TAU_M, dt=DT)
+
+
+def test_masked_direction_is_refused_by_name():
+    with pytest.raises(ValueError, match=r"dde: n2\b"):
+        dde(N1, np.ma.array(N2, mask=[False, True, False]), (G1, G2), DELTA, BIG_DELTA, TAU_M, dt=DT)
+
+
+@pytest.mark.parametrize("step", [1e100, 3e307, 1e154])
+def test_unrepresentable_echo_or_b_is_refused_by_name(step):
+    with pytest.raises(ValueError, match=r"dde: the echo time or b derived from dt="):
+        dde(N1, N2, 0.0625, step, step, 2 * step, dt=step)
+
+
+def test_large_but_representable_timings_are_still_built():
+    step = 1e3                     # a nonphysical but finite grid: no magnitude cap, only derived-finiteness
+    seq = dde(N1, N2, 1e-9, step, step, 2 * step, dt=step)
+    assert np.all(np.isfinite(seq.encoding.bvalues)) and seq.T == 8 * step

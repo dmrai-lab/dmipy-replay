@@ -24,6 +24,7 @@ integrates.
 """
 from __future__ import annotations
 
+import numbers
 from dataclasses import replace
 
 import numpy as np
@@ -650,12 +651,27 @@ def dde(n1, n2, G, delta, Delta, mixing_time, *, dt):
     """
     def finite(name, value):
         message = f"dde: {name} must contain finite real numbers"
+        # Refuse BEFORE conversion: np.asarray drops a mask (the hidden value plays), reads NaT as an integer and
+        # casts a complex element to its real part.
+        if isinstance(value, np.ma.MaskedArray):
+            raise ValueError(f"dde: {name} must not be a masked array (a masked value is missing, not zero)")
         try:
             array = np.asarray(value)
-            if not np.iscomplexobj(array):
-                array = array.astype(np.float64, copy=False)
         except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(message) from exc
+        if array.dtype.kind in "mM":
+            raise ValueError(f"dde: {name} must be real numbers, not datetime or timedelta values")
+        if array.dtype.kind == "O":
+            for item in array.flat:
+                if item is np.ma.masked:
+                    raise ValueError(f"dde: {name} must not contain masked values")
+                if isinstance(item, numbers.Complex) and not isinstance(item, numbers.Real):
+                    raise ValueError(f"dde: {name} must be real, got a complex value")
+        if not np.iscomplexobj(array):
+            try:
+                array = array.astype(np.float64, copy=False)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(message) from exc
         if np.iscomplexobj(array) or not np.all(np.isfinite(array)):
             raise ValueError(message)
         return array
@@ -718,9 +734,21 @@ def dde(n1, n2, G, delta, Delta, mixing_time, *, dt):
         vec = amp[:, k, None] * dirs[k]
         G_eff[:, start:start + n_d] = vec[:, None]
         G_eff[:, start + n_D:start + n_D + n_d] = -vec[:, None]
+    unrepresentable = (f"dde: the echo time or b derived from dt={dt}, delta={delta}, Delta={Delta}, "
+                       f"mixing_time={mixing_time} and G is not a finite float64 number")
+    if not np.isfinite(2.0 * echo_idx * dt) or not np.isfinite(n_t * dt):
+        raise ValueError(unrepresentable)
     schedule = RFSchedule([RFEvent(0.0, 90, 'Mz→Mxy'), RFEvent(echo_idx * dt, 180, 'refocus')])
-    sign = schedule.sign(np.arange(n_t) * dt)[None, :, None]           # the PHYSICAL gradient plays G_eff / sign
-    seq = from_btensor_waveform(G_eff * sign, dt, echo_idx=echo_idx)
+    try:
+        with np.errstate(over="raise", invalid="raise"):               # a derived overflow is refused, never inf
+            sign = schedule.sign(np.arange(n_t) * dt)[None, :, None]   # the PHYSICAL gradient plays G_eff / sign
+            seq = from_btensor_waveform(G_eff * sign, dt, echo_idx=echo_idx)
+            btensor = seq.btensor()
+    except (FloatingPointError, OverflowError) as exc:
+        raise ValueError(unrepresentable) from exc
+    if not (np.all(np.isfinite(btensor)) and np.all(np.isfinite(seq.encoding.bvalues))
+            and np.all(np.isfinite(seq.encoding.TE))):
+        raise ValueError(unrepresentable)
     return replace(seq, family='dde',
                    build_spec=('dde', dict(n1=n1, n2=n2, G=G, delta=delta, Delta=Delta, mixing_time=mixing_time, dt=dt)))
 

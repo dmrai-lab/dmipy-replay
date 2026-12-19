@@ -39,6 +39,9 @@ import numpy as np
 from dmipy_analytic.constants import GAMMA                       # rad / (s * T)
 from . import scanner_constants as scc
 
+_SIGN_TOL_S = 1e-12          # a sample this close to a pulse instant is AT it (rounding of i * dt) ...
+_SIGN_TOL_STEPS = 1e-6       # ... but never closer than this fraction of the grid step to a neighbour
+
 
 @dataclass
 class B1Pulse:
@@ -572,7 +575,7 @@ class RFSchedule(tuple):
         """``(n,)`` the instants (s) of the schedule's refocusing pulses (:attr:`n_refocusing` of them), in time order."""
         return np.array([e.t_s for e, role in self._roles()[0] if role == "refocus"], np.float64)
 
-    def sign(self, t_grid):
+    def sign(self, t_grid, tol=None):
         """The sign of the EFFECTIVE gradient over ``t_grid`` -- ``(len(t_grid),)`` of +-1: the spin-echo gate
         ``s(t)`` (RPK.md 6.6), and the one un-fold between the two gradients a sequence has (the PHYSICAL one a
         scanner plays, the EFFECTIVE one the phase integral walks). ``s`` is +-1 and its own inverse.
@@ -580,12 +583,21 @@ class RFSchedule(tuple):
         A refocusing pulse inverts the accumulated phase, so ``s`` flips after it; a stimulated echo does the same
         across its storage/recall pair, so ``s`` flips at RECALL. It is a sign per sample, not a quadrature
         weight: :func:`dmipy_replay.replay._replay_kernel.gate_weights` reads a gate onto a path's block ends.
+
+        A sample AT a pulse (``|t - t_s| <= tol``) is after it. ``tol`` absorbs the rounding of ``i * dt``
+        against ``t_s`` and so is a small fraction of the grid step: by default ``min(1e-12 s, 1e-6 dt)`` with
+        ``dt`` the smallest spacing of ``t_grid``, so a sample one step before a pulse is never taken for it
+        however fine the grid (``1e-12`` s alone exceeds the step of a sub-picosecond grid). Grids of
+        ``dt >= 1 us`` keep ``1e-12`` s. A single sample has no step: pass ``tol`` (``0`` for exact instants).
         """
         t = np.asarray(t_grid, dtype=np.float64)
+        if tol is None:
+            step = float(np.min(np.diff(t))) if t.size > 1 and np.all(np.diff(t) > 0.0) else float("inf")
+            tol = min(_SIGN_TOL_S, _SIGN_TOL_STEPS * step)
         s = np.ones_like(t, dtype=np.float32)
         for e in self:
             if abs(e.flip_deg - 180.0) < 20.0 or e.label in ('refocus', 'recall'):
-                s[t >= e.t_s - 1e-12] *= -1.0                    # a sample AT the pulse (to rounding) is after it
+                s[t >= e.t_s - tol] *= -1.0                      # a sample AT the pulse (to rounding) is after it
         return s
 
     def _roles(self):
@@ -666,7 +678,7 @@ class RFSchedule(tuple):
                 if t_s <= mid:
                     on = state
             if on:
-                total += float(self.sign(np.array([mid]))[0]) * (b - a)
+                total += float(self.sign(np.array([mid]), tol=0.0)[0]) * (b - a)
         return total
 
     def coherence(self, n_t, dt):
