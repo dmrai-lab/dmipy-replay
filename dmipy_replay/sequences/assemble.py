@@ -1,7 +1,7 @@
 """Assemblers x shapes: the one mechanics behind every sequence builder.
 
 A builder is a thin call. It names a SHAPE -- what one encoding block looks like as a function of its
-amplitude (a trapezoid lobe, a train of them, a cosine, a bipolar pair, the per-axis pairs of a b-tensor
+amplitude (a trapezoid lobe, a train of them, a cosine, a sine, a bipolar pair, the per-axis pairs of a b-tensor
 encoding) -- and an ASSEMBLER -- which RF schedule the block is played around and where the block sits
 relative to the pulses -- and hands both the measurement axis. Everything a
 :class:`~dmipy_replay.acquisition.scanner_sequence.ScannerSequence` needs is produced here once: the grid that
@@ -55,7 +55,7 @@ from ..constants import resolve_slew
 from dmipy_analytic.constants import GAMMA
 from ..acquisition.waveforms import b_from_gradient
 
-__all__ = ["trapezoid", "trapezoid_train", "cosine", "bipolar", "axis_pairs",
+__all__ = ["trapezoid", "trapezoid_train", "cosine", "sine", "bipolar", "axis_pairs",
            "SpinEcho", "StimulatedEcho", "GradientEcho", "EchoTrain", "PreparedEchoTrain",
            "assemble", "ramp_of", "pair_timings"]
 
@@ -154,6 +154,26 @@ def cosine(n_cycles, frequency, eps, dt):
     if eps > 0.0:
         a = a * np.clip(t / eps, 0.0, 1.0) * np.clip((sigma - t) / eps, 0.0, 1.0)
     return a
+
+
+def sine(n_cycles, frequency, dt):
+    """``n_cycles`` whole periods of ``sin(2 pi f t)`` -- the sine-modulated OGSE block of Does, Parsons &
+    Gore (2003, MRM 49:206) -- sampled at mid-step like every shape. A sine starts and ends at zero, so
+    unlike the cosine it needs no edge ramp: its own slope ``2 pi f g`` is what the slew limit binds (the
+    builder refuses it by name above the limit), and a quarter period ``1 / (4 f)`` is its rise from a zero
+    crossing to the peak. Its moment ``q(t) = gamma g (1 - cos 2 pi f t) / (2 pi f)`` has a non-zero mean over
+    the block and returns to zero at the block's end only if the block is a whole number of steps: the span
+    ``n_cycles / frequency`` must be a whole multiple of ``dt`` (the mid-step samples then sum to exactly zero
+    moment), and a grid where it is not is refused by name rather than played with a residual moment."""
+    sigma = float(n_cycles) / float(frequency)
+    n_exact = sigma / float(dt)
+    n = int(round(n_exact))
+    if n < 2 or abs(n_exact - n) * float(dt) > _EPS_T:
+        raise ValueError(f"a sine block of {sigma*1e3:.6f} ms is {n_exact:.4f} steps of dt = {dt*1e3:.6f} ms: its span "
+                         f"must be a whole number of steps (at least two) so that its moment returns to zero at the "
+                         f"block's end; choose TE and n_t (or the frequency) so that dt divides {sigma*1e3:.6f} ms")
+    t = (np.arange(n) + 0.5) * dt                                     # mid-step, as every shape
+    return np.sin(2.0 * np.pi * float(frequency) * t)
 
 
 def _second_lobe_at(i1, span, eps, dt):
@@ -713,7 +733,7 @@ def _block_onset_separation(G, dirs, dt, bounds, square):
 
 def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_strengths=None, sample=None,
              fill=None, TE=None, n_t=1000, slew_rate=np.inf, family, build_spec, encoding=None, state_q=False,
-             state_pair=False, timing=None):
+             state_pair=False, timing=None, cuttable=True):
     """Build a validated :class:`ScannerSequence` from an assembler and a shape.
 
     ``span(m, g)`` is row ``m``'s block duration at amplitude ``g``; ``sample(m, g, dt)`` its unit block, ``(n,)``
@@ -722,6 +742,8 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
     the amplitude; ``encoding(g, TE, te_min)`` returns the family's extra ``Encoding`` fields, ``g`` the amplitude the ramps were
     built for; ``state_q`` states
     ``Encoding.qvalues``, the largest ``|q(t)|`` each row's built effective gradient reaches along its direction;
+    ``cuttable=False`` declares a block that must be played whole: an explicit TE whose margin would cut it is
+    refused by name (a sine is anti-palindromic, so cutting one end and mirroring the other breaks the pair);
     ``state_pair`` measures the built pair with :func:`pair_timings` and states it in
     ``Encoding.delta`` and ``Encoding.Delta`` as well as their built aliases.
 
@@ -778,6 +800,11 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
                     blk = blk[:, None] * dirs[m]
                 cap = rest[0] if kind != "at" and rest else None            # dmipy-replay#645: margin-safe length
                 if cap is not None and cap < blk.shape[0]:
+                    if not cuttable and not whole and assembler.truncates_to_margin:
+                        raise ValueError(f"row {m}: a block of {blk.shape[0]} samples that must be played whole has "
+                                         f"room for only {cap} between the budget's lead-in and readout tail, and "
+                                         f"cutting it would break the pair's zero moment and sign reversal: give a TE "
+                                         f"that leaves room for the whole block, or no timing budget")
                     if whole or not assembler.truncates_to_margin:
                         raise _NoRoom(f"row {m}: an encoding block of {blk.shape[0]} samples has room for {cap} "
                                       f"between the budget's lead-in and readout tail")
