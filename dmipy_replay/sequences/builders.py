@@ -1,6 +1,6 @@
 """The sequence builders: one thin call per family, one mechanics behind them (:mod:`.assemble`).
 
-Every builder takes the measurement axis -- ``gradient_directions`` and either ``bvalues`` (the exact b to
+The standard builders take the measurement axis -- ``gradient_directions`` and either ``bvalues`` (the exact b to
 realise) or ``gradient_strengths`` (the amplitude to play) -- the family's shape parameters in the literature's
 own vocabulary, an optional ``TE`` (the grid runs from t = 0 to TE; the smallest that fits when omitted),
 ``n_t``, the ``slew_rate`` limit and an optional timing budget, and returns a validated
@@ -10,17 +10,21 @@ own vocabulary, an optional ``TE`` (the grid runs from t = 0 to TE; the smallest
     seq = pgse([[1, 0, 0]], delta=0.01, Delta=0.03, gradient_strengths=0.08)  # the amplitude, b follows
     seq.G, seq.G_eff, seq.rf, seq.encoding.bvalues, seq.b(), seq.btensor()
 
+:func:`dde` takes two direction inputs, block amplitudes ``G`` and an explicit sample step ``dt``.
+
 The families: :func:`pgse`, :func:`pgste` (the 3-pulse stimulated echo), :func:`fexi` (filter-exchange imaging: a
 bipolar filter, the magnetisation stored over a mixing time, a bipolar detection; :func:`fexi_protocol` its standard
 protocol, :func:`fexi_bvalues` the filter and detection b-values read off a built sequence), :func:`ogse` (sine,
 cosine or trapezoidal trains), :func:`cpmg` (a refocusing train at constant or alternating polarity), :func:`gre`,
-:func:`mgre` (one excitation read at several echo times), :func:`ste` and :func:`pte` (b-tensor encodings), and the
+:func:`mgre` (one excitation read at several echo times), :func:`ste` and :func:`pte` (b-tensor encodings),
+:func:`dde` (two PGSE blocks along n1 and n2 with a mixing time between them), and the
 readers of a played gradient :func:`from_waveform`, :func:`from_btensor_waveform`, :func:`from_pgste_waveform`.
 :func:`instantaneous` is a sequence's square limit, :func:`to_gradient_array` the square PGSE an analytical layer
 integrates.
 """
 from __future__ import annotations
 
+import numbers
 from dataclasses import replace
 
 import numpy as np
@@ -35,7 +39,7 @@ from .assemble import (PreparedEchoTrain, EchoTrain, GradientEcho, SpinEcho, Sti
                        pair_timings, ramp_of, sine, trapezoid, trapezoid_train, _B_ITER, _B_RTOL, _first_step_at,
                        _state_timings, _steps_before)
 
-__all__ = ["pgse", "pgste", "fexi", "fexi_protocol", "fexi_bvalues", "gre", "mgre", "cpmg", "ogse", "ste", "pte",
+__all__ = ["pgse", "pgste", "fexi", "fexi_protocol", "fexi_bvalues", "gre", "mgre", "cpmg", "ogse", "ste", "pte", "dde",
            "from_waveform", "from_btensor_waveform", "from_pgste_waveform", "instantaneous", "to_gradient_array"]
 
 _INT_TOL = 1e-6
@@ -632,6 +636,146 @@ def splice(gradient_directions, delta, Delta, n_echoes, TE_echo, *, bvalues=None
             i = int(round(float(e.t_s) / float(seq.dt)))
             windows.append(((i - n_half) * float(seq.dt), (i + n_half) * float(seq.dt)))
     return replace(seq, crusher={'windows_s': windows, 'n_cycles': float(crusher_cycles)})
+
+
+def _holds_masked(value):
+    """True if ``value`` is, or nests anywhere in lists, tuples or object arrays, a masked array or the masked constant."""
+    if value is np.ma.masked or isinstance(value, np.ma.MaskedArray):
+        return True
+    if isinstance(value, (list, tuple)) or (isinstance(value, np.ndarray) and value.dtype.kind == "O"):
+        return any(_holds_masked(item) for item in (value.flat if isinstance(value, np.ndarray) else value))
+    return False
+
+
+def dde(n1, n2, G, delta, Delta, mixing_time, *, dt):
+    """Double diffusion encoding: two PGSE blocks, directions ``n1`` then ``n2``, ``mixing_time`` apart, as a spin echo.
+
+    Each block is a bipolar pair of square lobes of width ``delta`` whose onsets are ``Delta`` apart, and its
+    effective gradient is balanced. Block 1 starts at ``dt``, block 2 starts ``mixing_time`` after block 1 ends,
+    and readout follows block 2 by ``dt``. The 180 is at the midpoint of the gap and of the echo time
+    ``TE = 2 (Delta + delta + dt) + mixing_time``. For positive amplitudes the first effective lobe points
+    along ``+n`` in each block. The physical gradient has the opposite sign in block 2.
+
+    The continuous b-tensor is ``B = b1 n1 n1^T + b2 n2 n2^T`` with
+    ``b_k = (gamma G_k delta)^2 (Delta - delta / 3)``. Each block's moment vanishes outside that block,
+    so B has no cross term or dependence on mixing time. The sampled b-tensor uses trapezoidal integration
+    and adds ``(gamma G_k)^2 delta dt^2 / 3`` per block in exact arithmetic.
+    For free diffusion ``E = exp(-<B, D>)``.
+
+    ``n1`` and ``n2`` are finite nonzero directions of shape ``(3,)`` or ``(n_m, 3)``, normalised per row.
+    ``G`` holds signed block amplitudes in T/m within the finite float32 range: a scalar for both blocks,
+    a shared ``(2,)`` pair, or an ``(n_m, 2)`` batch. Each single row broadcasts to the batch size, and
+    all inputs with multiple rows must have the same row count.
+
+    The timings are finite scalars in seconds, with ``dt > 0`` and ``0 < delta <= Delta``. The lobe timings
+    must be whole multiples of ``dt``. The mixing time must be a positive even multiple of ``dt``
+    so the midpoint is on the sample grid. Returns the validated
+    :class:`~dmipy_replay.acquisition.scanner_sequence.ScannerSequence` of the physical gradient, built through
+    :func:`from_btensor_waveform`.
+    """
+    def finite(name, value):
+        message = f"dde: {name} must contain finite real numbers"
+        # Refuse BEFORE conversion: np.asarray drops a mask (the hidden value plays), reads NaT as an integer and
+        # casts a complex element to its real part.
+        # The walk descends into lists, tuples and object arrays: a collection of masked rows loses its masks too.
+        if _holds_masked(value):
+            raise ValueError(f"dde: {name} must not be or contain masked values (a masked value is missing, not zero)")
+        try:
+            array = np.asarray(value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(message) from exc
+        if array.dtype.kind in "mM":
+            raise ValueError(f"dde: {name} must be real numbers, not datetime or timedelta values")
+        if array.dtype.kind == "O":
+            for item in array.flat:
+                if item is np.ma.masked:
+                    raise ValueError(f"dde: {name} must not contain masked values")
+                if isinstance(item, numbers.Complex) and not isinstance(item, numbers.Real):
+                    raise ValueError(f"dde: {name} must be real, got a complex value")
+        if not np.iscomplexobj(array):
+            try:
+                array = array.astype(np.float64, copy=False)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(message) from exc
+        if np.iscomplexobj(array) or not np.all(np.isfinite(array)):
+            raise ValueError(message)
+        return array
+
+    def seconds(name, value):
+        array = finite(name, value)
+        if array.ndim != 0:
+            raise ValueError(f"dde: {name} must be a scalar in seconds")
+        return float(array)
+
+    dt = seconds("dt", dt)
+    if dt <= 0.0:
+        raise ValueError(f"dde: dt must be positive, got {dt}")
+    counts = []
+    for name, value in (("delta", delta), ("Delta", Delta), ("mixing_time", mixing_time)):
+        steps = seconds(name, value) / dt
+        whole = np.rint(steps)
+        if not np.isfinite(steps) or abs(steps - whole) > _INT_TOL:
+            raise ValueError(f"dde: {name} must be a whole multiple of dt, got {value}")
+        counts.append(int(whole))
+    n_d, n_D, n_mix = counts
+    if n_d < 1:
+        raise ValueError(f"dde: delta must be at least dt, got {delta}")
+    if n_D < n_d:
+        raise ValueError(f"dde: Delta must be at least delta, got Delta={Delta}, delta={delta}")
+    if n_mix < 2 or n_mix % 2:
+        raise ValueError(f"dde: mixing_time must be a positive even multiple of dt, got {mixing_time}")
+
+    dirs = []
+    for name, n in (("n1", n1), ("n2", n2)):
+        n = np.atleast_2d(finite(name, n))
+        if n.ndim != 2 or n.shape[1] != 3 or len(n) == 0:
+            raise ValueError(f"dde: {name} must be (3,) or nonempty (n_m, 3), got shape {n.shape}")
+        scale = np.max(np.abs(n), axis=1, keepdims=True)
+        if np.any(scale == 0.0):
+            raise ValueError(f"dde: {name} has a zero direction")
+        scaled = n / scale
+        dirs.append(scaled / np.linalg.norm(scaled, axis=1, keepdims=True))
+
+    amp = finite("G", G)
+    if amp.ndim == 0:
+        amp = np.repeat(amp, 2)
+    amp = np.atleast_2d(amp)
+    if amp.ndim != 2 or amp.shape[1] != 2 or len(amp) == 0:
+        raise ValueError(f"dde: G must be scalar, (2,), or nonempty (n_m, 2), got shape {amp.shape}")
+    if np.any(np.abs(amp) > np.finfo(np.float32).max):
+        raise ValueError("dde: G amplitudes must be within the finite float32 range")
+    rows = len(dirs[0]), len(dirs[1]), len(amp)
+    n_m = max(rows)
+    if any(n not in (1, n_m) for n in rows):
+        raise ValueError(f"dde: incompatible measurement counts for n1 ({rows[0]}), n2 ({rows[1]}), and G ({rows[2]})")
+    amp = np.broadcast_to(amp, (n_m, 2))
+
+    L = n_D + n_d                                  # one block, in samples
+    pad = 1  # Sample the zero moment before block 1 and keep the echo centred.
+    echo_idx = pad + L + n_mix // 2
+    n_t = 2 * (pad + L) + n_mix + 1
+    G_eff = np.zeros((n_m, n_t, 3))
+    for k, start in enumerate((pad, pad + L + n_mix)):
+        vec = amp[:, k, None] * dirs[k]
+        G_eff[:, start:start + n_d] = vec[:, None]
+        G_eff[:, start + n_D:start + n_D + n_d] = -vec[:, None]
+    unrepresentable = (f"dde: the echo time or b derived from dt={dt}, delta={delta}, Delta={Delta}, "
+                       f"mixing_time={mixing_time} and G is not a finite float64 number")
+    if not np.isfinite(2.0 * echo_idx * dt) or not np.isfinite(n_t * dt):
+        raise ValueError(unrepresentable)
+    schedule = RFSchedule([RFEvent(0.0, 90, 'Mz→Mxy'), RFEvent(echo_idx * dt, 180, 'refocus')])
+    try:
+        with np.errstate(over="raise", invalid="raise"):               # a derived overflow is refused, never inf
+            sign = schedule.sign(np.arange(n_t) * dt)[None, :, None]   # the PHYSICAL gradient plays G_eff / sign
+            seq = from_btensor_waveform(G_eff * sign, dt, echo_idx=echo_idx)
+            btensor = seq.btensor()
+    except (FloatingPointError, OverflowError) as exc:
+        raise ValueError(unrepresentable) from exc
+    if not (np.all(np.isfinite(btensor)) and np.all(np.isfinite(seq.encoding.bvalues))
+            and np.all(np.isfinite(seq.encoding.TE))):
+        raise ValueError(unrepresentable)
+    return replace(seq, family='dde',
+                   build_spec=('dde', dict(n1=n1, n2=n2, G=G, delta=delta, Delta=Delta, mixing_time=mixing_time, dt=dt)))
 
 
 # ── readers of a played gradient ─────────────────────────────────────────────────────────────────────────────────
