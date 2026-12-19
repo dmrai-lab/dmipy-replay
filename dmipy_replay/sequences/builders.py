@@ -12,8 +12,8 @@ own vocabulary, an optional ``TE`` (the grid runs from t = 0 to TE; the smallest
 
 The families: :func:`pgse`, :func:`pgste` (the 3-pulse stimulated echo), :func:`fexi` (filter-exchange imaging: a
 bipolar filter, the magnetisation stored over a mixing time, a bipolar detection; :func:`fexi_protocol` its standard
-protocol, :func:`fexi_bvalues` the filter and detection b-values read off a built sequence), :func:`ogse` (cosine or
-trapezoidal trains), :func:`cpmg` (a refocusing train at constant or alternating polarity), :func:`gre`,
+protocol, :func:`fexi_bvalues` the filter and detection b-values read off a built sequence), :func:`ogse` (sine,
+cosine or trapezoidal trains), :func:`cpmg` (a refocusing train at constant or alternating polarity), :func:`gre`,
 :func:`mgre` (one excitation read at several echo times), :func:`ste` and :func:`pte` (b-tensor encodings), and the
 readers of a played gradient :func:`from_waveform`, :func:`from_btensor_waveform`, :func:`from_pgste_waveform`.
 :func:`instantaneous` is a sequence's square limit, :func:`to_gradient_array` the square PGSE an analytical layer
@@ -32,7 +32,7 @@ from ..math.gradient_conversions import g_from_b, q_from_b
 from ..acquisition.waveforms import b_from_gradient
 from ._helpers import _resolve_te, unify_length_reference_delta_Delta
 from .assemble import (PreparedEchoTrain, EchoTrain, GradientEcho, SpinEcho, StimulatedEcho, assemble, axis_pairs, bipolar, cosine,
-                       pair_timings, ramp_of, trapezoid, trapezoid_train, _B_ITER, _B_RTOL, _first_step_at,
+                       pair_timings, ramp_of, sine, trapezoid, trapezoid_train, _B_ITER, _B_RTOL, _first_step_at,
                        _state_timings, _steps_before)
 
 __all__ = ["pgse", "pgste", "fexi", "fexi_protocol", "fexi_bvalues", "gre", "mgre", "cpmg", "ogse", "ste", "pte",
@@ -107,14 +107,18 @@ def ogse(gradient_directions, oscillation_frequency, gradient_duration, *, shape
     ``shape='trapezoid'`` is the train of alternating trapezoid lobes of Drobnjak et al. (2016) -- a lobe per
     half period, ``2 f sigma`` of them (whole; one lobe is a PGSE lobe), ramps ``g / slew_rate`` at every edge;
     ``shape='cosine'`` is the frequency-selective ``cos(2 pi f t)`` over ``f sigma`` whole periods (DC-free q),
-    its own slope ``2 pi f g`` kept under the slew limit and its edges ramped into. The two blocks start ``Delta``
+    its own slope ``2 pi f g`` kept under the slew limit and its edges ramped into; ``shape='sine'`` is the
+    sine-modulated block of Does, Parsons & Gore (2003, MRM 49:206): ``sin(2 pi f t)`` over ``f sigma`` whole
+    periods (its q, ``gamma g (1 - cos 2 pi f t) / (2 pi f)``, returns to zero at the block's end on a grid
+    where the block is a whole number of steps, and is refused by name on any other), starting and ending at zero so it needs no edge ramp -- its own slope ``2 pi f g`` is
+    kept under the slew limit and a quarter period ``1 / (4 f)`` is declared as its rise time. The two blocks start ``Delta``
     apart (Drobnjak's block separation; the gap between them, ``Delta - gradient_duration``, must hold the
     refocusing window) or, with no ``Delta``, sit against the refocusing window (the budget's, or none); ``TE``
     beyond the minimum adds dead time symmetrically.
     """
     _need_amplitude("ogse", bvalues, gradient_strengths)
-    if shape not in ("trapezoid", "cosine"):
-        raise ValueError(f"ogse shape must be 'trapezoid' or 'cosine', got {shape!r}")
+    if shape not in ("trapezoid", "cosine", "sine"):
+        raise ValueError(f"ogse shape must be 'trapezoid', 'cosine' or 'sine', got {shape!r}")
     dirs, n_m, (f_, sigma_) = _rows(gradient_directions, oscillation_frequency, gradient_duration)
     # a row's block is shaped by its frequency and duration; a row without one (a b = 0 measurement given no
     # frequency) plays nothing, a b = 0 row WITH one plays its block at zero amplitude (it is that shell's b = 0)
@@ -133,29 +137,40 @@ def ogse(gradient_directions, oscillation_frequency, gradient_duration, *, shape
             return trapezoid_train(n_lobes[m], lobe[m], eps(m, g), dt) if shaped[m] else np.zeros(1)
     else:
         n_cyc = np.ones(n_m, dtype=int)
-        n_cyc[shaped] = _whole(f_[shaped] * sigma_[shaped], "the number of periods f sigma of a cosine OGSE block")
+        n_cyc[shaped] = _whole(f_[shaped] * sigma_[shaped],
+                               f"the number of periods f sigma of a {shape} OGSE block")
 
         def sample(m, g, dt):
             if not shaped[m]:
                 return np.zeros(1)
             slew = float(slew_rate)
             if np.isfinite(slew) and 2.0 * np.pi * f_[m] * g > slew * (1.0 + 1e-9):
-                raise ValueError(f"a cosine at {f_[m]:.1f} Hz and {g:.4f} T/m slews at {2*np.pi*f_[m]*g:.1f} T/m/s, "
+                raise ValueError(f"a {shape} at {f_[m]:.1f} Hz and {g:.4f} T/m slews at {2*np.pi*f_[m]*g:.1f} T/m/s, "
                                  f"above the {slew:.1f} T/m/s limit: lower the amplitude or use shape='trapezoid'")
-            return cosine(n_cyc[m], f_[m], eps(m, g), dt)
+            if shape == "cosine":
+                return cosine(n_cyc[m], f_[m], eps(m, g), dt)
+            return sine(n_cyc[m], f_[m], dt)
     if Delta is None:
         gap_ = np.full(n_m, 0.0 if timing is None else float(timing.t_refocus))
     else:
         gap_ = np.broadcast_to(np.asarray(Delta, np.float64), (n_m,)) - sigma_
+
+    def _rise_time(g):
+        if shape != "sine":
+            return np.array([eps(m, g[m]) for m in range(n_m)])
+        rise = np.zeros(n_m)             # lab: fallback-ok a row that plays nothing (no frequency) has no rise time
+        rise[shaped] = 0.25 / f_[shaped]  # the sine's own rise: a zero crossing to the peak, a quarter period
+        return rise
+
     return assemble(
         SpinEcho(gap=lambda m, g: gap_[m], timing=timing),
         gradient_directions=dirs, bvalues=bvalues, gradient_strengths=gradient_strengths, TE=TE, n_t=n_t,
-        slew_rate=slew_rate, timing=timing, family='ogse', state_q=True,
+        slew_rate=slew_rate, timing=timing, family='ogse', state_q=True, cuttable=shape != "sine",
         span=lambda m, g: sigma_[m] if shaped[m] else 0.0, sample=sample,
         encoding=lambda g, te, te_min: dict(oscillation_frequency=f_, gradient_duration=sigma_,
                                             n_oscillation_cycles=np.where(shaped, f_ * sigma_, 0.0),
                                             Delta=sigma_ + gap_,  # always declared: a b = 0 row then states its siblings' built Delta
-                                            gradient_rise_time=np.array([eps(m, g[m]) for m in range(n_m)])),
+                                            gradient_rise_time=_rise_time(g)),
         build_spec=('ogse', dict(gradient_directions=gradient_directions, oscillation_frequency=oscillation_frequency,
                                  gradient_duration=gradient_duration, shape=shape, Delta=Delta, bvalues=bvalues,
                                  gradient_strengths=gradient_strengths, TE=TE, n_t=n_t, slew_rate=slew_rate,
