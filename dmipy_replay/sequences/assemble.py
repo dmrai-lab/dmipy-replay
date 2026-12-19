@@ -1,7 +1,7 @@
 """Assemblers x shapes: the one mechanics behind every sequence builder.
 
 A builder is a thin call. It names a SHAPE -- what one encoding block looks like as a function of its
-amplitude (a trapezoid lobe, a train of them, a cosine, a bipolar pair, the per-axis pairs of a b-tensor
+amplitude (a trapezoid lobe, a train of them, a cosine, a sine, a bipolar pair, the per-axis pairs of a b-tensor
 encoding) -- and an ASSEMBLER -- which RF schedule the block is played around and where the block sits
 relative to the pulses -- and hands both the measurement axis. Everything a
 :class:`~dmipy_replay.acquisition.scanner_sequence.ScannerSequence` needs is produced here once: the grid that
@@ -55,7 +55,7 @@ from ..constants import resolve_slew
 from dmipy_analytic.constants import GAMMA
 from ..acquisition.waveforms import b_from_gradient
 
-__all__ = ["trapezoid", "trapezoid_train", "cosine", "bipolar", "axis_pairs",
+__all__ = ["trapezoid", "trapezoid_train", "cosine", "sine", "bipolar", "axis_pairs",
            "SpinEcho", "StimulatedEcho", "GradientEcho", "EchoTrain", "PreparedEchoTrain",
            "assemble", "ramp_of", "pair_timings"]
 
@@ -154,6 +154,18 @@ def cosine(n_cycles, frequency, eps, dt):
     if eps > 0.0:
         a = a * np.clip(t / eps, 0.0, 1.0) * np.clip((sigma - t) / eps, 0.0, 1.0)
     return a
+
+
+def sine(n_cycles, frequency, dt):
+    """``n_cycles`` whole periods of ``sin(2 pi f t)`` -- the sine-modulated OGSE block of Does, Parsons &
+    Gore (2003, MRM 49:206) -- sampled at mid-step like every shape. A sine starts and ends at zero, so
+    unlike the cosine it needs no edge ramp: its own slope ``2 pi f g`` is what the slew limit binds (the
+    builder refuses it by name above the limit), and a quarter period ``1 / (4 f)`` is its rise from a zero
+    crossing to the peak. The block has ``floor(span / dt)`` samples, its span ``n_cycles / frequency``."""
+    sigma = float(n_cycles) / float(frequency)
+    n = max(2, _square_count(sigma, dt))
+    t = (np.arange(n) + 0.5) * dt                                     # mid-step, as every shape
+    return np.sin(2.0 * np.pi * float(frequency) * t)
 
 
 def _second_lobe_at(i1, span, eps, dt):
