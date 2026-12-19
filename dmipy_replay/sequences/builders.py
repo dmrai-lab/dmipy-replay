@@ -1,6 +1,6 @@
 """The sequence builders: one thin call per family, one mechanics behind them (:mod:`.assemble`).
 
-Every builder takes the measurement axis -- ``gradient_directions`` and either ``bvalues`` (the exact b to
+The standard builders take the measurement axis -- ``gradient_directions`` and either ``bvalues`` (the exact b to
 realise) or ``gradient_strengths`` (the amplitude to play) -- the family's shape parameters in the literature's
 own vocabulary, an optional ``TE`` (the grid runs from t = 0 to TE; the smallest that fits when omitted),
 ``n_t``, the ``slew_rate`` limit and an optional timing budget, and returns a validated
@@ -9,6 +9,8 @@ own vocabulary, an optional ``TE`` (the grid runs from t = 0 to TE; the smallest
     seq = pgse([[1, 0, 0]], delta=0.01, Delta=0.03, bvalues=[1e9])          # exact b
     seq = pgse([[1, 0, 0]], delta=0.01, Delta=0.03, gradient_strengths=0.08)  # the amplitude, b follows
     seq.G, seq.G_eff, seq.rf, seq.encoding.bvalues, seq.b(), seq.btensor()
+
+:func:`dde` takes two direction inputs, block amplitudes ``G`` and an explicit sample step ``dt``.
 
 The families: :func:`pgse`, :func:`pgste` (the 3-pulse stimulated echo), :func:`fexi` (filter-exchange imaging: a
 bipolar filter, the magnetisation stored over a mixing time, a bipolar detection; :func:`fexi_protocol` its standard
@@ -624,49 +626,96 @@ def dde(n1, n2, G, delta, Delta, mixing_time, *, dt):
     """Double diffusion encoding: two PGSE blocks, directions ``n1`` then ``n2``, ``mixing_time`` apart, as a spin echo.
 
     Each block is a bipolar pair of square lobes of width ``delta`` whose onsets are ``Delta`` apart, and its
-    effective gradient is balanced. Block 1 starts at t = 0, block 2 starts ``mixing_time`` after block 1 ends, and
-    the one 180 sits in the middle of the mixing time (TE = 2 (Delta + delta) + mixing_time). The blocks do not
-    overlap, so the b-tensor has no cross term: ``B = b1 n1 n1^T + b2 n2 n2^T``, ``b_k = (gamma G_k delta)^2
-    (Delta - delta / 3)``, and for free diffusion ``E = exp(-<B, D>)`` (the mixing time then does not enter B).
-    The first lobe of each block points along ``+n`` of that block: B alone cannot tell ``n`` from ``-n``, the
-    waveform can.
+    effective gradient is balanced. Block 1 starts at ``dt``, block 2 starts ``mixing_time`` after block 1 ends,
+    and readout follows block 2 by ``dt``. The 180 is at the midpoint of the gap and of the echo time
+    ``TE = 2 (Delta + delta + dt) + mixing_time``. For positive amplitudes the first effective lobe points
+    along ``+n`` in each block. The physical gradient has the opposite sign in block 2.
 
-    ``n1``, ``n2``: ``(3,)`` or ``(n_m, 3)`` directions (normalised). ``G``: the amplitude of each block (T/m), a
-    scalar, a ``(2,)`` pair or ``(n_m, 2)``. ``delta``, ``Delta``, ``mixing_time`` (s) are scalars that must be
-    whole multiples of ``dt`` (s, no default). Returns the validated
+    The continuous b-tensor is ``B = b1 n1 n1^T + b2 n2 n2^T`` with
+    ``b_k = (gamma G_k delta)^2 (Delta - delta / 3)``. Each block's moment vanishes outside that block,
+    so B has no cross term or dependence on mixing time. The sampled b-tensor uses trapezoidal integration
+    and adds ``(gamma G_k)^2 delta dt^2 / 3`` per block in exact arithmetic.
+    For free diffusion ``E = exp(-<B, D>)``.
+
+    ``n1`` and ``n2`` are finite nonzero directions of shape ``(3,)`` or ``(n_m, 3)``, normalised per row.
+    ``G`` holds signed block amplitudes in T/m within the finite float32 range: a scalar for both blocks,
+    a shared ``(2,)`` pair, or an ``(n_m, 2)`` batch. Each single row broadcasts to the batch size, and
+    all inputs with multiple rows must have the same row count.
+
+    The timings are finite scalars in seconds, with ``dt > 0`` and ``0 < delta <= Delta``. The lobe timings
+    must be whole multiples of ``dt``. The mixing time must be a positive even multiple of ``dt``
+    so the midpoint is on the sample grid. Returns the validated
     :class:`~dmipy_replay.acquisition.scanner_sequence.ScannerSequence` of the physical gradient, built through
     :func:`from_btensor_waveform`.
     """
-    dt = float(dt)
-    if not dt > 0.0:
+    def finite(name, value):
+        message = f"dde: {name} must contain finite real numbers"
+        try:
+            array = np.asarray(value)
+            if not np.iscomplexobj(array):
+                array = array.astype(np.float64, copy=False)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(message) from exc
+        if np.iscomplexobj(array) or not np.all(np.isfinite(array)):
+            raise ValueError(message)
+        return array
+
+    def seconds(name, value):
+        array = finite(name, value)
+        if array.ndim != 0:
+            raise ValueError(f"dde: {name} must be a scalar in seconds")
+        return float(array)
+
+    dt = seconds("dt", dt)
+    if dt <= 0.0:
         raise ValueError(f"dde: dt must be positive, got {dt}")
-    n_d, n_D, n_mix = (int(_whole(np.asarray(x / dt), name)) for x, name in
-                       ((delta, "delta / dt"), (Delta, "Delta / dt"), (mixing_time, "mixing_time / dt")))
-    if n_d < 1 or n_D < n_d:
-        raise ValueError(f"dde: need 0 < delta <= Delta, got delta={delta}, Delta={Delta}")
-    if n_mix < 1:
-        raise ValueError(f"dde: mixing_time must be at least one dt ({dt}) so the 180 sits in a gradient-free gap, "
-                         f"got {mixing_time}")
+    counts = []
+    for name, value in (("delta", delta), ("Delta", Delta), ("mixing_time", mixing_time)):
+        steps = seconds(name, value) / dt
+        whole = np.rint(steps)
+        if not np.isfinite(steps) or abs(steps - whole) > _INT_TOL:
+            raise ValueError(f"dde: {name} must be a whole multiple of dt, got {value}")
+        counts.append(int(whole))
+    n_d, n_D, n_mix = counts
+    if n_d < 1:
+        raise ValueError(f"dde: delta must be at least dt, got {delta}")
+    if n_D < n_d:
+        raise ValueError(f"dde: Delta must be at least delta, got Delta={Delta}, delta={delta}")
+    if n_mix < 2 or n_mix % 2:
+        raise ValueError(f"dde: mixing_time must be a positive even multiple of dt, got {mixing_time}")
+
     dirs = []
     for name, n in (("n1", n1), ("n2", n2)):
-        n = np.atleast_2d(np.asarray(n, dtype=np.float64))
-        if n.ndim != 2 or n.shape[1] != 3:
-            raise ValueError(f"dde: {name} must be (3,) or (n_m, 3), got shape {np.shape(n)}")
-        norm = np.linalg.norm(n, axis=1)
-        if np.any(norm == 0.0):
+        n = np.atleast_2d(finite(name, n))
+        if n.ndim != 2 or n.shape[1] != 3 or len(n) == 0:
+            raise ValueError(f"dde: {name} must be (3,) or nonempty (n_m, 3), got shape {n.shape}")
+        scale = np.max(np.abs(n), axis=1, keepdims=True)
+        if np.any(scale == 0.0):
             raise ValueError(f"dde: {name} has a zero direction")
-        dirs.append(n / norm[:, None])
-    n_m = max(len(dirs[0]), len(dirs[1]))
-    amp = np.asarray(G, dtype=np.float64)
+        scaled = n / scale
+        dirs.append(scaled / np.linalg.norm(scaled, axis=1, keepdims=True))
+
+    amp = finite("G", G)
     if amp.ndim == 0:
-        amp = np.full((n_m, 2), float(amp))
-    amp = np.broadcast_to(amp[None] if amp.ndim == 1 else amp, (n_m, 2))
+        amp = np.repeat(amp, 2)
+    amp = np.atleast_2d(amp)
+    if amp.ndim != 2 or amp.shape[1] != 2 or len(amp) == 0:
+        raise ValueError(f"dde: G must be scalar, (2,), or nonempty (n_m, 2), got shape {amp.shape}")
+    if np.any(np.abs(amp) > np.finfo(np.float32).max):
+        raise ValueError("dde: G amplitudes must be within the finite float32 range")
+    rows = len(dirs[0]), len(dirs[1]), len(amp)
+    n_m = max(rows)
+    if any(n not in (1, n_m) for n in rows):
+        raise ValueError(f"dde: incompatible measurement counts for n1 ({rows[0]}), n2 ({rows[1]}), and G ({rows[2]})")
+    amp = np.broadcast_to(amp, (n_m, 2))
+
     L = n_D + n_d                                  # one block, in samples
-    n_t = 2 * L + n_mix + 1
-    echo_idx = L + n_mix // 2
+    pad = 1  # Sample the zero moment before block 1 and keep the echo centred.
+    echo_idx = pad + L + n_mix // 2
+    n_t = 2 * (pad + L) + n_mix + 1
     G_eff = np.zeros((n_m, n_t, 3))
-    for k, start in enumerate((0, L + n_mix)):
-        vec = amp[:, k, None] * np.broadcast_to(dirs[k], (n_m, 3))
+    for k, start in enumerate((pad, pad + L + n_mix)):
+        vec = amp[:, k, None] * dirs[k]
         G_eff[:, start:start + n_d] = vec[:, None]
         G_eff[:, start + n_D:start + n_D + n_d] = -vec[:, None]
     schedule = RFSchedule([RFEvent(0.0, 90, 'Mz→Mxy'), RFEvent(echo_idx * dt, 180, 'refocus')])
