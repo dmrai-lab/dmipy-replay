@@ -165,7 +165,7 @@ def ogse(gradient_directions, oscillation_frequency, gradient_duration, *, shape
     return assemble(
         SpinEcho(gap=lambda m, g: gap_[m], timing=timing),
         gradient_directions=dirs, bvalues=bvalues, gradient_strengths=gradient_strengths, TE=TE, n_t=n_t,
-        slew_rate=slew_rate, timing=timing, family='ogse', state_q=True,
+        slew_rate=slew_rate, timing=timing, family='ogse', state_q=True, cuttable=shape != "sine",
         span=lambda m, g: sigma_[m] if shaped[m] else 0.0, sample=sample,
         encoding=lambda g, te, te_min: dict(oscillation_frequency=f_, gradient_duration=sigma_,
                                             n_oscillation_cycles=np.where(shaped, f_ * sigma_, 0.0),

@@ -249,3 +249,71 @@ def test_a_coarse_aligned_grid_holds_zero_moment_and_the_slew_bound():
     block = g[i0:i0 + int(round(sigma / dt))]
     assert abs(block.sum() * dt * GAMMA) <= 4 * U32 * (2.0 * GAMMA * G / (2.0 * np.pi * F))
     assert np.abs(np.diff(g)).max() / dt <= bound
+
+
+# ── a timing budget with an explicit TE: the margin must never cut a sine block ───────────────────────────────────
+
+from dmipy_replay.acquisition.timing import SequenceTiming
+
+BUDGET_DT = 1e-5          # s, the grid of the budget builds: σ = 20 ms is exactly 2000 steps
+BUDGET_GAP = 4e-3         # s, the refocusing window
+
+
+def _budget_build(lead, slew_factor, extra_dead=0.0):
+    """A sine pair at TE = te_min (+ ``extra_dead``) with a ``SequenceTiming`` budget whose excitation lead-in is
+    ``lead``; slew limit ``slew_factor`` × 2πfG (``inf`` for no limit)."""
+    sigma = 1.0 / F
+    tm = SequenceTiming(t_excite=lead, t_refocus=BUDGET_GAP, t_readout_pre_echo=0.0)
+    te = 2.0 * sigma + BUDGET_GAP + 2.0 * lead + extra_dead
+    slew = np.inf if np.isinf(slew_factor) else slew_factor * 2.0 * np.pi * F * G
+    return dr.ogse([[1.0, 0.0, 0.0]], F, sigma, shape="sine", Delta=sigma + BUDGET_GAP, gradient_strengths=G,
+                   TE=te, n_t=int(round(te / BUDGET_DT)) + 1, slew_rate=slew, timing=tm)
+
+
+def _assert_whole_pair(seq, slew_factor):
+    """Zero gap moment, block two's G_eff the negation of block one's, b at the closed form, slew in bound."""
+    g = np.asarray(seq.G[0, :, 0], np.float64)
+    ge = np.asarray(seq.G_eff[0, :, 0], np.float64)
+    on = np.flatnonzero(g)
+    runs = np.split(on, np.flatnonzero(np.diff(on) > 1) + 1)
+    b1, b2 = runs[0], runs[-1]
+    n = int(round(1.0 / F / seq.dt))
+    assert len(b1) == len(b2) == n                                 # no sample cut from either block
+    ideal = G * np.sin(2.0 * np.pi * F * (np.arange(n) + 0.5) * seq.dt)
+    atol = 4 * U32 * G
+    np.testing.assert_allclose(g[b1], ideal, rtol=0.0, atol=atol)
+    np.testing.assert_allclose(ge[b1], ideal, rtol=0.0, atol=atol)
+    np.testing.assert_allclose(ge[b2], -ideal, rtol=0.0, atol=atol)
+    q = np.cumsum(ge) * seq.dt * GAMMA
+    q_peak = 2.0 * GAMMA * G / (2.0 * np.pi * F)
+    assert abs(q[b1[-1] + 1:b2[0]]).max() <= 4 * U32 * q_peak     # the gap carries no moment
+    assert abs(q[-1]) <= 4 * U32 * q_peak
+    # the closed form is the continuum b; the mid-step grid sum differs from it by (2πf dt)²/12 (a pure
+    # discretisation term, 8.2e-7 at dt = 10 µs), which is allowed on top of the PR's 4·U32 rounding tolerance --
+    # a cut block is off by 5.8e-6, seven times this
+    disc = (2.0 * np.pi * F * seq.dt) ** 2 / 12.0
+    assert seq.b()[0] == pytest.approx(_closed_form_b(1), rel=4 * U32 + 1.01 * disc)
+    if np.isfinite(slew_factor):
+        assert np.abs(np.diff(g)).max() / seq.dt <= slew_factor * 2.0 * np.pi * F * G * (1.0 + 1e-6)
+
+
+@pytest.mark.parametrize("slew_factor", [np.inf, 1.2, 2.0])
+def test_a_margin_that_would_cut_a_sine_block_is_refused_by_name(slew_factor):
+    """The probe's case: a 100.5-step lead-in binds the block by half a step at TE = te_min. Dropping its first
+    sample would play the second block with the first's polarity in G_eff, leave moment in the gap and a 1.5× first
+    step; the build refuses by name instead, at every slew limit (not by the played-step check)."""
+    with pytest.raises(ValueError, match="must be played whole"):
+        _budget_build(1.005e-3, slew_factor)
+
+
+@pytest.mark.parametrize("slew_factor", [np.inf, 1.2, 2.0])
+@pytest.mark.parametrize("lead", [1.0e-3, 1.5e-3])
+def test_a_sine_with_a_budget_and_room_plays_whole_blocks(lead, slew_factor):
+    """With a budget and an explicit TE whose margin leaves room (a lead-in on the grid, or one with dead time to
+    spare), the build plays both blocks whole: zero gap moment, the reversal, closed-form b, slew in bound."""
+    _assert_whole_pair(_budget_build(lead, slew_factor), slew_factor)
+
+
+@pytest.mark.parametrize("slew_factor", [np.inf, 1.2, 2.0])
+def test_a_sine_with_a_budget_and_dead_time_plays_whole_blocks(slew_factor):
+    _assert_whole_pair(_budget_build(1.005e-3, slew_factor, extra_dead=2e-3), slew_factor)

@@ -733,7 +733,7 @@ def _block_onset_separation(G, dirs, dt, bounds, square):
 
 def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_strengths=None, sample=None,
              fill=None, TE=None, n_t=1000, slew_rate=np.inf, family, build_spec, encoding=None, state_q=False,
-             state_pair=False, timing=None):
+             state_pair=False, timing=None, cuttable=True):
     """Build a validated :class:`ScannerSequence` from an assembler and a shape.
 
     ``span(m, g)`` is row ``m``'s block duration at amplitude ``g``; ``sample(m, g, dt)`` its unit block, ``(n,)``
@@ -742,6 +742,8 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
     the amplitude; ``encoding(g, TE, te_min)`` returns the family's extra ``Encoding`` fields, ``g`` the amplitude the ramps were
     built for; ``state_q`` states
     ``Encoding.qvalues``, the largest ``|q(t)|`` each row's built effective gradient reaches along its direction;
+    ``cuttable=False`` declares a block that must be played whole: an explicit TE whose margin would cut it is
+    refused by name (a sine is anti-palindromic, so cutting one end and mirroring the other breaks the pair);
     ``state_pair`` measures the built pair with :func:`pair_timings` and states it in
     ``Encoding.delta`` and ``Encoding.Delta`` as well as their built aliases.
 
@@ -798,6 +800,11 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
                     blk = blk[:, None] * dirs[m]
                 cap = rest[0] if kind != "at" and rest else None            # dmipy-replay#645: margin-safe length
                 if cap is not None and cap < blk.shape[0]:
+                    if not cuttable and not whole and assembler.truncates_to_margin:
+                        raise ValueError(f"row {m}: a block of {blk.shape[0]} samples that must be played whole has "
+                                         f"room for only {cap} between the budget's lead-in and readout tail, and "
+                                         f"cutting it would break the pair's zero moment and sign reversal: give a TE "
+                                         f"that leaves room for the whole block, or no timing budget")
                     if whole or not assembler.truncates_to_margin:
                         raise _NoRoom(f"row {m}: an encoding block of {blk.shape[0]} samples has room for {cap} "
                                       f"between the budget's lead-in and readout tail")
