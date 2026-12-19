@@ -14,7 +14,8 @@ The families: :func:`pgse`, :func:`pgste` (the 3-pulse stimulated echo), :func:`
 bipolar filter, the magnetisation stored over a mixing time, a bipolar detection; :func:`fexi_protocol` its standard
 protocol, :func:`fexi_bvalues` the filter and detection b-values read off a built sequence), :func:`ogse` (cosine or
 trapezoidal trains), :func:`cpmg` (a refocusing train at constant or alternating polarity), :func:`gre`,
-:func:`mgre` (one excitation read at several echo times), :func:`ste` and :func:`pte` (b-tensor encodings), and the
+:func:`mgre` (one excitation read at several echo times), :func:`ste` and :func:`pte` (b-tensor encodings), :func:`dde` (two PGSE blocks along n1 and n2 with a mixing time between
+them), and the
 readers of a played gradient :func:`from_waveform`, :func:`from_btensor_waveform`, :func:`from_pgste_waveform`.
 :func:`instantaneous` is a sequence's square limit, :func:`to_gradient_array` the square PGSE an analytical layer
 integrates.
@@ -35,7 +36,7 @@ from .assemble import (PreparedEchoTrain, EchoTrain, GradientEcho, SpinEcho, Sti
                        pair_timings, ramp_of, trapezoid, trapezoid_train, _B_ITER, _B_RTOL, _first_step_at,
                        _state_timings, _steps_before)
 
-__all__ = ["pgse", "pgste", "fexi", "fexi_protocol", "fexi_bvalues", "gre", "mgre", "cpmg", "ogse", "ste", "pte",
+__all__ = ["pgse", "pgste", "fexi", "fexi_protocol", "fexi_bvalues", "gre", "mgre", "cpmg", "ogse", "ste", "pte", "dde",
            "from_waveform", "from_btensor_waveform", "from_pgste_waveform", "instantaneous", "to_gradient_array"]
 
 _INT_TOL = 1e-6
@@ -617,6 +618,62 @@ def splice(gradient_directions, delta, Delta, n_echoes, TE_echo, *, bvalues=None
             i = int(round(float(e.t_s) / float(seq.dt)))
             windows.append(((i - n_half) * float(seq.dt), (i + n_half) * float(seq.dt)))
     return replace(seq, crusher={'windows_s': windows, 'n_cycles': float(crusher_cycles)})
+
+
+def dde(n1, n2, G, delta, Delta, mixing_time, *, dt):
+    """Double diffusion encoding: two PGSE blocks, directions ``n1`` then ``n2``, ``mixing_time`` apart, as a spin echo.
+
+    Each block is a bipolar pair of square lobes of width ``delta`` whose onsets are ``Delta`` apart, and its
+    effective gradient is balanced. Block 1 starts at t = 0, block 2 starts ``mixing_time`` after block 1 ends, and
+    the one 180 sits in the middle of the mixing time (TE = 2 (Delta + delta) + mixing_time). The blocks do not
+    overlap, so the b-tensor has no cross term: ``B = b1 n1 n1^T + b2 n2 n2^T``, ``b_k = (gamma G_k delta)^2
+    (Delta - delta / 3)``, and for free diffusion ``E = exp(-<B, D>)`` (the mixing time then does not enter B).
+    The first lobe of each block points along ``+n`` of that block: B alone cannot tell ``n`` from ``-n``, the
+    waveform can.
+
+    ``n1``, ``n2``: ``(3,)`` or ``(n_m, 3)`` directions (normalised). ``G``: the amplitude of each block (T/m), a
+    scalar, a ``(2,)`` pair or ``(n_m, 2)``. ``delta``, ``Delta``, ``mixing_time`` (s) are scalars that must be
+    whole multiples of ``dt`` (s, no default). Returns the validated
+    :class:`~dmipy_replay.acquisition.scanner_sequence.ScannerSequence` of the physical gradient, built through
+    :func:`from_btensor_waveform`.
+    """
+    dt = float(dt)
+    if not dt > 0.0:
+        raise ValueError(f"dde: dt must be positive, got {dt}")
+    n_d, n_D, n_mix = (int(_whole(np.asarray(x / dt), name)) for x, name in
+                       ((delta, "delta / dt"), (Delta, "Delta / dt"), (mixing_time, "mixing_time / dt")))
+    if n_d < 1 or n_D < n_d:
+        raise ValueError(f"dde: need 0 < delta <= Delta, got delta={delta}, Delta={Delta}")
+    if n_mix < 1:
+        raise ValueError(f"dde: mixing_time must be at least one dt ({dt}) so the 180 sits in a gradient-free gap, "
+                         f"got {mixing_time}")
+    dirs = []
+    for name, n in (("n1", n1), ("n2", n2)):
+        n = np.atleast_2d(np.asarray(n, dtype=np.float64))
+        if n.ndim != 2 or n.shape[1] != 3:
+            raise ValueError(f"dde: {name} must be (3,) or (n_m, 3), got shape {np.shape(n)}")
+        norm = np.linalg.norm(n, axis=1)
+        if np.any(norm == 0.0):
+            raise ValueError(f"dde: {name} has a zero direction")
+        dirs.append(n / norm[:, None])
+    n_m = max(len(dirs[0]), len(dirs[1]))
+    amp = np.asarray(G, dtype=np.float64)
+    if amp.ndim == 0:
+        amp = np.full((n_m, 2), float(amp))
+    amp = np.broadcast_to(amp[None] if amp.ndim == 1 else amp, (n_m, 2))
+    L = n_D + n_d                                  # one block, in samples
+    n_t = 2 * L + n_mix + 1
+    echo_idx = L + n_mix // 2
+    G_eff = np.zeros((n_m, n_t, 3))
+    for k, start in enumerate((0, L + n_mix)):
+        vec = amp[:, k, None] * np.broadcast_to(dirs[k], (n_m, 3))
+        G_eff[:, start:start + n_d] = vec[:, None]
+        G_eff[:, start + n_D:start + n_D + n_d] = -vec[:, None]
+    schedule = RFSchedule([RFEvent(0.0, 90, 'Mz→Mxy'), RFEvent(echo_idx * dt, 180, 'refocus')])
+    sign = schedule.sign(np.arange(n_t) * dt)[None, :, None]           # the PHYSICAL gradient plays G_eff / sign
+    seq = from_btensor_waveform(G_eff * sign, dt, echo_idx=echo_idx)
+    return replace(seq, family='dde',
+                   build_spec=('dde', dict(n1=n1, n2=n2, G=G, delta=delta, Delta=Delta, mixing_time=mixing_time, dt=dt)))
 
 
 # ── readers of a played gradient ─────────────────────────────────────────────────────────────────────────────────

@@ -3,6 +3,14 @@
 All notable changes are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 the project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `dde(n1, n2, G, delta, Delta, mixing_time, *, dt)`: double diffusion encoding, two PGSE blocks along `n1` and `n2`
+  separated by a mixing time, with the 180 in the middle of the mixing time. Its b-tensor is
+  `b1 n1 n1^T + b2 n2 n2^T` (no cross term) and it returns the same `ScannerSequence` as the other builders.
+
 ## [0.3.4] - 2026-12-07
 
 ### Fixed
