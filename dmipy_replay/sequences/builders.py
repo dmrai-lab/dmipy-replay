@@ -623,6 +623,15 @@ def splice(gradient_directions, delta, Delta, n_echoes, TE_echo, *, bvalues=None
     return replace(seq, crusher={'windows_s': windows, 'n_cycles': float(crusher_cycles)})
 
 
+def _holds_masked(value):
+    """True if ``value`` is, or nests anywhere in lists, tuples or object arrays, a masked array or the masked constant."""
+    if value is np.ma.masked or isinstance(value, np.ma.MaskedArray):
+        return True
+    if isinstance(value, (list, tuple)) or (isinstance(value, np.ndarray) and value.dtype.kind == "O"):
+        return any(_holds_masked(item) for item in (value.flat if isinstance(value, np.ndarray) else value))
+    return False
+
+
 def dde(n1, n2, G, delta, Delta, mixing_time, *, dt):
     """Double diffusion encoding: two PGSE blocks, directions ``n1`` then ``n2``, ``mixing_time`` apart, as a spin echo.
 
@@ -653,8 +662,9 @@ def dde(n1, n2, G, delta, Delta, mixing_time, *, dt):
         message = f"dde: {name} must contain finite real numbers"
         # Refuse BEFORE conversion: np.asarray drops a mask (the hidden value plays), reads NaT as an integer and
         # casts a complex element to its real part.
-        if isinstance(value, np.ma.MaskedArray):
-            raise ValueError(f"dde: {name} must not be a masked array (a masked value is missing, not zero)")
+        # The walk descends into lists, tuples and object arrays: a collection of masked rows loses its masks too.
+        if _holds_masked(value):
+            raise ValueError(f"dde: {name} must not be or contain masked values (a masked value is missing, not zero)")
         try:
             array = np.asarray(value)
         except (TypeError, ValueError, OverflowError) as exc:

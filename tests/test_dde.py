@@ -267,6 +267,30 @@ def test_nonreal_or_missing_amplitude_is_refused_by_name(amplitude):
         dde(N1, N2, amplitude, DELTA, BIG_DELTA, TAU_M, dt=DT)
 
 
+_MASKED_ROWS = np.ma.array([[0.0625, 0.03125], [0.125, 0.0625]], mask=[[True, False], [False, False]])
+
+
+@pytest.mark.parametrize("amplitude", [
+    pytest.param(list(_MASKED_ROWS), id="list-of-masked-rows"),
+    pytest.param(tuple(_MASKED_ROWS), id="tuple-of-masked-rows"),
+    pytest.param([list(_MASKED_ROWS)], id="doubly-nested-masked-rows"),
+    pytest.param([[0.0625, np.ma.masked], [0.125, 0.0625]], id="list-of-lists-with-masked-scalar"),
+    pytest.param((np.ma.masked, 0.03125), id="tuple-with-masked-scalar"),
+    pytest.param([np.ma.array([0.0625, 0.03125]), [0.125, 0.0625]], id="mixed-rows-one-masked-array"),
+])
+def test_nested_invalid_amplitude_is_refused_by_name(amplitude):
+    with pytest.raises(ValueError, match=r"dde: G\b"):
+        dde([1, 0, 0], [0, 1, 0], amplitude, .001, .002, .004, dt=.001)
+
+
+@pytest.mark.parametrize("which", ["n1", "n2"])
+def test_nested_masked_direction_is_refused_by_name(which):
+    rows = list(np.ma.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], mask=[[False, True, False], [False, False, False]]))
+    args = {"n1": N1, "n2": N2, which: rows}
+    with pytest.raises(ValueError, match=rf"dde: {which}\b"):
+        dde(args["n1"], args["n2"], (G1, G2), DELTA, BIG_DELTA, TAU_M, dt=DT)
+
+
 def test_masked_direction_is_refused_by_name():
     with pytest.raises(ValueError, match=r"dde: n2\b"):
         dde(N1, np.ma.array(N2, mask=[False, True, False]), (G1, G2), DELTA, BIG_DELTA, TAU_M, dt=DT)
