@@ -172,13 +172,8 @@ def _sine_is_whole(sigma, dt):
     return n >= 2 and abs(n_exact - n) * dt <= _EPS_T
 
 
-def _working_n_t(sigma, te, n_t):
-    """The smallest ``n_t`` above the given one for which a block of ``sigma`` is whole steps of ``te / (n_t - 1)``
-    (``None`` if none lies within a hundredfold of it)."""
-    for cand in range(int(n_t) + 1, 100 * int(n_t)):
-        if _sine_is_whole(sigma, te / (cand - 1)):
-            return cand
-    return None
+#: How many times the starting ``n_t`` the search for a working grid reaches (inclusive).
+_N_T_SEARCH_FACTOR = 100
 
 
 def sine(n_cycles, frequency, dt):
@@ -805,7 +800,7 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
 
     state_block = family == "ogse"
 
-    def _lay(g, amp, te, n, whole):
+    def _lay(g, amp, te, n, whole, probing=False):
         dt = te / (n - 1)
         schedule, placements = assembler.layout(spans_of(g), g, te, dt, n)
         G = np.zeros((n_m, n, 3), dtype=np.float64)
@@ -820,10 +815,9 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
                 except _RowBuild:
                     raise
                 except _SineGrid as e:
-                    hint = _working_n_t(e.sigma, te, n)
-                    named = (f"; at this TE (TE = {te*1e3:.6f} ms), n_t={hint} would make it whole" if hint
-                             else "")
-                    raise _RowBuild(m, f"{e}{named}") from e
+                    if probing:
+                        raise _RowBuild(m, e) from e
+                    raise _RowBuild(m, f"{e}{_n_t_advice(g, amp, te, n, e.sigma)}") from e
                 except ValueError as e:
                     raise _RowBuild(m, e) from e
                 blk = np.asarray(blk, dtype=np.float64)
@@ -872,7 +866,31 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
     def spans_of(g):
         return np.array([float(span(m, g[m])) for m in range(n_m)])
 
-    def _build(g, amp):
+    def _n_t_advice(g, amp, te, n, sigma):
+        """The tail of a refused sine's message: the smallest ``n_t`` above the given one with which the whole call
+        (every row, the layout's own placement) builds at this TE, found by building with it; the cheap whole-step
+        test of the refused block only skips candidates that cannot work. If none up to the search limit builds,
+        it says so."""
+        start, stop = int(n_t), _N_T_SEARCH_FACTOR * int(n_t)
+        te_min = assembler.te_min(spans_of(g), g)
+        fixed = TE is not None or square or hasattr(assembler, "n_t_of")
+        for cand in range(start + 1, stop + 1):
+            if fixed:
+                tes = [te]
+            else:
+                tes = [te_min * (cand - 1) / (cand - 1 - k) for k in range(min(_ROOM_STEPS, cand - 3) + 1)]
+            if not any(_sine_is_whole(sigma, t / (cand - 1)) for t in tes):
+                continue
+            try:
+                _build(g, amp, n_t=cand, probing=True)
+            except ValueError:
+                continue
+            return f"; at this TE (TE = {te*1e3:.6f} ms), n_t={cand} would make it whole" if fixed else \
+                f"; with this call's other arguments, n_t={cand} builds"
+        return (f"; no n_t from {start + 1} to {stop} builds it at this TE (TE = {te*1e3:.6f} ms): "
+                f"give a TE for which the block is a whole number of steps")
+
+    def _build(g, amp, n_t=n_t, probing=False):
         te_min = assembler.te_min(spans_of(g), g)
         te = te_min if TE is None else float(TE)
         if te < te_min - _EPS_T:
@@ -880,11 +898,11 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
                              f"(its blocks, their gap and the pulse / readout windows)")
         n = int(n_t) if not hasattr(assembler, "n_t_of") else assembler.n_t_of(n_t)
         if TE is not None or square or hasattr(assembler, "n_t_of"):
-            return (*_lay(g, amp, te, n, whole=False), te, te_min)
+            return (*_lay(g, amp, te, n, whole=False, probing=probing), te, te_min)
         for k in range(min(_ROOM_STEPS, n - 3) + 1):
             te_k = te_min if k == 0 else te_min * (n - 1) / (n - 1 - k)
             try:
-                return (*_lay(g, amp, te_k, n, whole=True), te_k, te_min)
+                return (*_lay(g, amp, te_k, n, whole=True, probing=probing), te_k, te_min)
             except _NoRoom as e:
                 last = e
         raise ValueError(f"the encoding blocks do not fit whole on the {n}-sample grid within {_ROOM_STEPS} steps "

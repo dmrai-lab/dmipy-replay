@@ -355,3 +355,100 @@ def test_the_n_t_a_sine_refusal_names_builds(extra):
         _default_sine(**extra)
     n_t = int(re.search(r"n_t=(\d+)", str(excinfo.value)).group(1))
     _assert_whole_and_closed_form(_default_sine(n_t=n_t, **extra))
+
+
+# ── the named n_t is found by building with it: every row, its placement, the search's endpoint, its minimum ──────
+
+def _row_call(directions, freq, duration, **kwargs):
+    kwargs.setdefault("gradient_strengths", 0.005)
+    kwargs.setdefault("slew_rate", np.inf)
+    return dr.ogse(directions, freq, duration, shape="sine", **kwargs)
+
+
+def _named_n_t(call, **kwargs):
+    """The ``n_t`` a refused call names (the call must be refused with one)."""
+    with pytest.raises(ValueError, match=r"n_t=\d+") as excinfo:
+        call(**kwargs)
+    return int(re.search(r"n_t=(\d+)", str(excinfo.value)).group(1))
+
+
+def _builds(call, n_t, **kwargs):
+    try:
+        call(n_t=n_t, **kwargs)
+    except ValueError:
+        return False
+    return True
+
+
+def _first_building(call, start, stop, **kwargs):
+    """The smallest ``n_t`` in ``(start, stop]`` with which the call builds, by building with each in turn."""
+    return next((n for n in range(start + 1, stop + 1) if _builds(call, n, **kwargs)), None)
+
+
+def _placement_case_a():
+    """A block whose whole-step grid would start the first block before the first sample."""
+    f = 23.0
+    sigma = 1 / f
+    kw = dict(Delta=sigma + 0.0017, TE=2 * sigma + 0.0017)
+    return (lambda **k: _row_call([[1, 0, 0]], f, sigma, **kw, **k)), {}
+
+
+def _placement_case_b():
+    """A block that is a whole number of steps whose grid has room for one step fewer than the block needs."""
+    kw = dict(Delta=0.024, TE=0.04601,
+              timing=SequenceTiming(t_excite=0.001005, t_refocus=0.004, t_readout_pre_echo=0.0))
+    return (lambda **k: _row_call([[1, 0, 0]], 50.0, 0.02, **kw, **k)), {}
+
+
+@pytest.mark.parametrize("case", [_placement_case_a, _placement_case_b], ids=["starts-before-sample-0", "one-step-short"])
+def test_the_named_n_t_builds_where_the_block_is_placed(case):
+    """The hint is checked by the placement the builder uses: the call with the named ``n_t`` builds."""
+    call, kw = case()
+    named = _named_n_t(call, **kw)
+    assert _builds(call, named), f"n_t={named} does not build"
+
+
+def test_the_named_n_t_for_a_placement_failure_is_the_first_that_builds():
+    call, _ = _placement_case_b()
+    named = _named_n_t(call)
+    assert named == 9203
+    assert not any(_builds(call, n) for n in range(1001, named, 211))
+
+
+def _two_rows():
+    return (lambda **k: _row_call([[1, 0, 0], [1, 0, 0]], [50.0, 47.0], [0.02, 1 / 47], TE=0.05, **k)), {}
+
+
+def test_the_named_n_t_builds_every_row_not_only_the_first_refused():
+    call, _ = _two_rows()
+    named = _named_n_t(call)
+    assert _builds(call, named), f"n_t={named} fails on a later row"
+
+
+def test_the_named_n_t_for_two_rows_is_the_smallest_that_builds_both():
+    call, _ = _two_rows()
+    assert _named_n_t(call) == _first_building(call, 1000, 1400) == 1176
+
+
+def test_the_search_reaches_its_endpoint():
+    """The documented range (up to a hundredfold the starting grid) includes its last value."""
+    call = lambda **k: _row_call([[1, 0, 0]], 1000.0, 0.001, TE=0.1495, **k)   # noqa: E731
+    named = _named_n_t(call, n_t=3)
+    assert named == 300
+    assert _builds(call, 300)
+
+
+def test_a_refusal_that_exhausts_the_search_says_so():
+    call = lambda **k: _row_call([[1, 0, 0]], 50.0, 0.02, TE=0.040000004, **k)   # noqa: E731
+    with pytest.raises(ValueError) as excinfo:
+        call(n_t=1000)
+    text = str(excinfo.value)
+    assert not re.search(r"n_t=\d+", text)
+    assert re.search(r"no n_t from 1001 to 100000", text), text
+
+
+def test_sine_hint_names_the_smallest_larger_grid():
+    """50 Hz, a 20 ms block, no gap, TE = 40 ms: the smallest larger grid is 1001, by an independent enumeration."""
+    call = lambda **k: _row_call([[1, 0, 0]], 50.0, 0.02, TE=0.04, **k)   # noqa: E731
+    assert _first_building(call, 1000, 1100) == 1001
+    assert _named_n_t(call) == 1001
