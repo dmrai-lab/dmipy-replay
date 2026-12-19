@@ -5,7 +5,8 @@ the echo.
 The sine OGSE pair (Does, Parsons & Gore 2003, MRM 49:206, the oscillating-gradient literature): a block
 ``G sin(2πf t)`` over ``σ = N/f`` -- ``N`` whole periods -- on each side of the 180, the same block played
 twice so the 180 folds the second into ``G_eff = B, -B``. Within a block the moment is
-``q(t) = γG(1 - cos 2πf t)/(2πf)``, which returns to zero at the block's end (whole periods), so the gap
+``q(t) = γG(1 - cos 2πf t)/(2πf)`` (a non-zero mean, γG/(2πf)), which returns to zero at the block's end
+(whole periods, on a grid where the block is a whole number of steps), so the gap
 between the blocks carries no moment and
 
     b = 2 γ²G²/(2πf)² ∫₀^σ (1 - cos 2πf t)² dt = 2 γ²G²/(2πf)² · 3σ/2 = 3 γ²G²σ/(2πf)²,
@@ -169,3 +170,82 @@ def test_a_finite_slew_sine_holds_the_limit_without_edge_ramps():
     assert seq.b()[0] == pytest.approx(_closed_form_b(2), rel=4 * U32)
     sq = instantaneous(seq)
     np.testing.assert_array_equal(np.asarray(sq.G), np.asarray(seq.G))
+
+
+def _block_samples(n_cycles, gap):
+    """The ideal signed mid-step samples of one block, ``G sin(2πf (k + ½) dt)``, the grid's first sample
+    index of block one, and the index step to block two (``Δ/dt``)."""
+    sigma, te, n_t = _grid(n_cycles, gap)
+    n = int(round(sigma / DT))
+    ideal = G * np.sin(2.0 * np.pi * F * (np.arange(n) + 0.5) * DT)
+    return ideal, int(round((sigma + gap) / DT))
+
+
+@pytest.mark.parametrize("n_cycles", [1, 2, 5])
+def test_sine_pair_plays_signed_midpoint_samples(n_cycles):
+    """The SIGNED samples, not b alone (b is blind to q -> -q, to the polarity of a zero-area block, and to
+    the sample clock): block one plays ``G sin(2πf (k + ½) dt)`` in ``G`` and in ``G_eff``; block two plays the
+    same samples in ``G`` (the 180 is the other half) and their negation in ``G_eff``; nothing else is played.
+    A half-period phase shift negates the samples, a left-edge clock shifts them by half a step, and a lost
+    reversal flips ``G_eff`` of block two -- each fails here."""
+    ideal, step = _block_samples(n_cycles, GAP)
+    n = ideal.size
+    seq = _build(n_cycles, GAP, gradient_strengths=G)
+    atol = 4 * U32 * G
+    for name, sign in (("G", +1.0), ("G_eff", -1.0)):
+        a = np.asarray(getattr(seq, name)[0, :, 0] if np.ndim(getattr(seq, name)) == 3 else getattr(seq, name),
+                       np.float64)
+        i0 = np.flatnonzero(a)[0]
+        np.testing.assert_allclose(a[i0:i0 + n], ideal, rtol=0.0, atol=atol)
+        np.testing.assert_allclose(a[i0 + step:i0 + step + n], sign * ideal, rtol=0.0, atol=atol)
+        played = np.zeros(a.shape, bool)
+        played[i0:i0 + n] = played[i0 + step:i0 + step + n] = True
+        assert np.all(a[~played] == 0.0)
+
+
+@pytest.mark.parametrize("n_cycles", [1, 3])
+def test_each_block_has_zero_first_moment_at_its_end(n_cycles):
+    """The first moment of each block's samples returns to zero at the block's end and peaks at the
+    sine's ``2γG/(2πf)`` -- read from the samples (``Σ g dt``), with its sign: positive through block one."""
+    seq = _build(n_cycles, GAP, gradient_strengths=G)
+    g = np.asarray(seq.G[0, :, 0] if np.ndim(seq.G) == 3 else seq.G, np.float64)
+    n = int(round(n_cycles / F / DT))
+    i0 = np.flatnonzero(g)[0]
+    q = np.cumsum(g[i0:i0 + n]) * DT * GAMMA
+    q_peak = 2.0 * GAMMA * G / (2.0 * np.pi * F)
+    assert q.min() >= -4 * U32 * q_peak                       # never negative: q = γG(1 - cos)/ω
+    assert q.max() == pytest.approx(q_peak, rel=1e-4)
+    assert abs(q[-1]) <= 4 * U32 * q_peak                     # back to zero at the block's end
+
+
+def test_an_off_grid_block_is_refused_by_name():
+    """σ = 20 ms on a 3 ms step is 6.67 steps: the sampled block's moment would not return to zero (the
+    gap would carry moment into b and the played step could exceed the nominal slope), so the build refuses
+    by name rather than playing it."""
+    sigma = 1.0 / F
+    with pytest.raises(ValueError, match="must be a whole number of steps"):
+        dr.ogse([[1.0, 0.0, 0.0]], F, sigma, shape="sine", Delta=sigma + 6e-3, gradient_strengths=G,
+                TE=0.06, n_t=21, slew_rate=np.inf)
+
+
+def test_the_off_grid_slew_case_is_refused_by_the_block_not_the_played_step():
+    """The case the played-gradient check used to refuse (``slew_rate=10`` at 50 Hz, 0.03 T/m, ``Delta`` =
+    29 ms, an off-grid step) is now refused at the block, by the grid's own name."""
+    sigma = 1.0 / F
+    with pytest.raises(ValueError, match="must be a whole number of steps"):
+        dr.ogse([[1.0, 0.0, 0.0]], F, sigma, shape="sine", Delta=0.029, gradient_strengths=G, slew_rate=10.0)
+
+
+def test_a_coarse_aligned_grid_holds_zero_moment_and_the_slew_bound():
+    """On a coarse grid where σ IS whole (dt = 0.1 ms, 200 steps per period): the block's moment is zero at its
+    end, and the played step slope stays under the sine's ideal ``2πfG`` (mean value theorem)."""
+    dt = 1e-4
+    sigma, te, n_t = _grid(1, GAP, dt=dt)
+    bound = 2.0 * np.pi * F * G
+    seq = dr.ogse([[1.0, 0.0, 0.0]], F, sigma, shape="sine", Delta=sigma + GAP, gradient_strengths=G,
+                  TE=te, n_t=n_t, slew_rate=bound * (1.0 + 1e-6))
+    g = np.asarray(seq.G[0, :, 0] if np.ndim(seq.G) == 3 else seq.G, np.float64)
+    i0 = np.flatnonzero(g)[0]
+    block = g[i0:i0 + int(round(sigma / dt))]
+    assert abs(block.sum() * dt * GAMMA) <= 4 * U32 * (2.0 * GAMMA * G / (2.0 * np.pi * F))
+    assert np.abs(np.diff(g)).max() / dt <= bound

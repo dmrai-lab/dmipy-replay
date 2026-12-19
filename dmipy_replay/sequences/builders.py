@@ -109,7 +109,8 @@ def ogse(gradient_directions, oscillation_frequency, gradient_duration, *, shape
     ``shape='cosine'`` is the frequency-selective ``cos(2 pi f t)`` over ``f sigma`` whole periods (DC-free q),
     its own slope ``2 pi f g`` kept under the slew limit and its edges ramped into; ``shape='sine'`` is the
     sine-modulated block of Does, Parsons & Gore (2003, MRM 49:206): ``sin(2 pi f t)`` over ``f sigma`` whole
-    periods (DC-free q), starting and ending at zero so it needs no edge ramp -- its own slope ``2 pi f g`` is
+    periods (its q, ``gamma g (1 - cos 2 pi f t) / (2 pi f)``, returns to zero at the block's end on a grid
+    where the block is a whole number of steps, and is refused by name on any other), starting and ending at zero so it needs no edge ramp -- its own slope ``2 pi f g`` is
     kept under the slew limit and a quarter period ``1 / (4 f)`` is declared as its rise time. The two blocks start ``Delta``
     apart (Drobnjak's block separation; the gap between them, ``Delta - gradient_duration``, must hold the
     refocusing window) or, with no ``Delta``, sit against the refocusing window (the budget's, or none); ``TE``

@@ -161,9 +161,17 @@ def sine(n_cycles, frequency, dt):
     Gore (2003, MRM 49:206) -- sampled at mid-step like every shape. A sine starts and ends at zero, so
     unlike the cosine it needs no edge ramp: its own slope ``2 pi f g`` is what the slew limit binds (the
     builder refuses it by name above the limit), and a quarter period ``1 / (4 f)`` is its rise from a zero
-    crossing to the peak. The block has ``floor(span / dt)`` samples, its span ``n_cycles / frequency``."""
+    crossing to the peak. Its moment ``q(t) = gamma g (1 - cos 2 pi f t) / (2 pi f)`` has a non-zero mean over
+    the block and returns to zero at the block's end only if the block is a whole number of steps: the span
+    ``n_cycles / frequency`` must be a whole multiple of ``dt`` (the mid-step samples then sum to exactly zero
+    moment), and a grid where it is not is refused by name rather than played with a residual moment."""
     sigma = float(n_cycles) / float(frequency)
-    n = max(2, _square_count(sigma, dt))
+    n_exact = sigma / float(dt)
+    n = int(round(n_exact))
+    if n < 2 or abs(n_exact - n) * float(dt) > _EPS_T:
+        raise ValueError(f"a sine block of {sigma*1e3:.6f} ms is {n_exact:.4f} steps of dt = {dt*1e3:.6f} ms: its span "
+                         f"must be a whole number of steps (at least two) so that its moment returns to zero at the "
+                         f"block's end; choose TE and n_t (or the frequency) so that dt divides {sigma*1e3:.6f} ms")
     t = (np.arange(n) + 0.5) * dt                                     # mid-step, as every shape
     return np.sin(2.0 * np.pi * float(frequency) * t)
 
