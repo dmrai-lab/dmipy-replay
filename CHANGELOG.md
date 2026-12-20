@@ -14,6 +14,15 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `dde` and `tde` take `slew_rate=`, `timing=` and `TE=` (defaults: square lobes, no budget, the smallest TE: the
+  sequences built so far are unchanged). A finite `slew_rate` gives every lobe ramps of `|G| / slew_rate` on top of
+  `delta`, and the b-tensor is the sum of the pairs' trapezoid b (`tests/test_pair_plan.py`); `tde(bvalues=...)` then
+  solves each pair for the b asked for. `timing` is a `SequenceTiming` budget; `TE` a whole multiple of `dt`.
+- `pgse`, `dde` and `tde` are one, two and three pairs of one plan (`SpinEchoPairs` in `sequences/assemble.py`): the
+  ramps, the timing budget, the TE search and the grid are implemented once, and a test refuses a second definition of
+  a pair. `pgse` is byte-identical to before; `dde` and `tde` are value-identical (the stored `G` differs only in the sign
+  bit of zero samples, `-0.0` against `+0.0`, and every other field is byte-identical), swept in
+  `tests/test_pairs_identity.py`.
 - `constant_gradient(G, T, *, n_echoes=1, refocus=True, allow_unrefocused=False, gradient_directions=None,
   n_t_per_echo=100)`: a steady gradient `G` (T/m) held from the 90 at t = 0 to the echo at `T`, the 180 at `T / 2`
   (the classic steady-gradient spin echo); `n_echoes > 1` is the Carr-Purcell / CPMG train of it over the total time
