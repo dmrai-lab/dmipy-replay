@@ -32,7 +32,7 @@ def test_small_tip_profile_is_gaussian_ft():
     expect = np.deg2rad(flip) * np.exp(-2 * np.pi**2 * sigma**2 * f**2)
     # stated tolerance: 2e-3 of the on-resonance peak (small-tip second order ~ theta^2/2 ~ 1.5e-4)
     assert np.max(np.abs(np.abs(mxy) - expect)) < 2e-3 * np.deg2rad(flip)
-    # independent numeric FT of the played samples, about the pulse centre
+    # independent midpoint transform of the played samples, about the pulse centre
     tc = p.times + 0.5 * DT - 0.5 * p.duration
     ft = np.array([abs(GAMMA * np.sum(p.b1 * np.exp(-2j * np.pi * fk * tc)) * DT) for fk in f])
     assert np.max(np.abs(ft - expect)) < 1e-4 * np.deg2rad(flip)
@@ -72,3 +72,35 @@ def test_phase_and_symmetry():
     p = B1Pulse.gaussian(1e-3, DT, flip_deg=20.0, sigma=1e-4, phase_deg=90.0)
     assert np.allclose(p.b1.real, 0, atol=1e-18) and np.all(p.b1.imag > 0)
     assert np.allclose(p.b1, p.b1[::-1])
+
+
+@pytest.mark.parametrize("duration", [1e-3, 1e-3 - DT])    # even (500) and odd (499) raster
+def test_narrow_sigma_stays_finite_and_exact(duration):
+    p = B1Pulse.gaussian(duration, DT, flip_deg=20.0, sigma=20e-9)
+    assert np.all(np.isfinite(p.b1))
+    assert p.nominal_flip_deg == pytest.approx(20.0, rel=1e-12)
+    mxy, mz = bloch_simulate(p)
+    assert np.degrees(np.arctan2(np.abs(mxy[0]), mz[0])) == pytest.approx(20.0, abs=1e-6)
+
+
+def test_unrepresentable_sigma_is_refused_by_name():
+    with pytest.raises(ValueError, match="too narrow"):
+        B1Pulse.gaussian(1e-3, DT, flip_deg=20.0, sigma=1e-320)
+
+
+@pytest.mark.parametrize("duration, dt, name", [
+    (0.0, DT, "duration"), (-1e-3, DT, "duration"), (float("nan"), DT, "duration"),
+    (float("inf"), DT, "duration"), (1e-3, 0.0, "dt"), (1e-3, -DT, "dt"),
+    (-1e-3, -DT, "duration"), (1e-3, float("nan"), "dt"), (1e-3, float("inf"), "dt")])
+def test_raster_must_be_positive_and_finite(duration, dt, name):
+    with pytest.raises(ValueError, match=name):
+        B1Pulse.gaussian(duration, dt, flip_deg=20.0, sigma=1e-4)
+
+
+def test_sample_count_and_played_duration_follow_rounding():
+    # 500.4 dwell intervals requested: 500 played, not 501 and not 500.4
+    p = B1Pulse.gaussian(1.0008e-3, DT, flip_deg=20.0, sigma=1e-4)
+    assert p.n == 500
+    assert p.duration == pytest.approx(500 * DT, rel=1e-12)
+    q = B1Pulse.gaussian(0.9993e-3, DT, flip_deg=20.0, sigma=1e-4)   # 499.65 rounds up
+    assert q.n == 500 and q.duration == pytest.approx(500 * DT, rel=1e-12)
