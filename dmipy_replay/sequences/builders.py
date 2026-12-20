@@ -91,7 +91,7 @@ def _spin_echo_pairs(family, dirs, delta, Delta, mixing=None, *, bvalues, gradie
     """THE definition of "a pair" every spin-echo diffusion builder shares: ``pgse`` plays one, ``dde`` two, ``tde``
     three, all through :func:`~.assemble.assemble` with :class:`~.assemble.SpinEchoPairs`.
 
-    ``dirs`` is ``(n_m, N, 3)`` (one direction per measurement and pair), ``delta`` and ``Delta`` ``(n_m, N)`` seconds
+    ``dirs`` is ``(n_m, N, 3)`` (one direction per measurement and pair; ``(n_m, 3)`` for one pair), ``delta`` and ``Delta`` ``(n_m, N)`` seconds
     (the lobe's half-amplitude width and the onset-to-onset separation), ``mixing`` ``(n_m, N - 1)`` seconds, and
     ``bvalues`` / ``gradient_strengths`` the amplitude per pair (``(n_m, N)``; for ``N == 1`` anything
     :func:`~.assemble.assemble` broadcasts per row). Ramps (``slew_rate``), the timing budget, the TE search and the
@@ -102,7 +102,8 @@ def _spin_echo_pairs(family, dirs, delta, Delta, mixing=None, *, bvalues, gradie
     if mixing is None:
         mixing = np.zeros((n_m, n_pairs - 1))          # one pair has none
     flat = lambda a: np.asarray(a, np.float64).reshape(-1)
-    delta_, Delta_, dirs_ = flat(delta), flat(Delta), dirs.reshape(n_m * n_pairs, 3)
+    delta_, Delta_ = flat(delta), flat(Delta)
+    dirs_ = dirs if dirs.ndim == 2 else dirs.reshape(n_m * n_pairs, 3)   # one pair: the caller's own array
     one = n_pairs == 1
     if not one:
         bvalues = None if bvalues is None else flat(bvalues)
@@ -135,7 +136,7 @@ def pgse(gradient_directions, delta, Delta, *, bvalues=None, gradient_strengths=
     _need_amplitude("pgse", bvalues, gradient_strengths)
     dirs, n_m, (delta_, Delta_) = _rows(gradient_directions, delta, Delta)
     return _spin_echo_pairs(
-        "pgse", dirs[:, None], delta_[:, None], Delta_[:, None], bvalues=bvalues,
+        "pgse", dirs, delta_[:, None], Delta_[:, None], bvalues=bvalues,
         gradient_strengths=gradient_strengths, TE=TE, n_t=n_t, slew_rate=slew_rate, timing=timing,
         build_spec=('pgse', dict(gradient_directions=gradient_directions, delta=delta, Delta=Delta, bvalues=bvalues,
                                  gradient_strengths=gradient_strengths, TE=TE, n_t=n_t, slew_rate=slew_rate,

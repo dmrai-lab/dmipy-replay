@@ -184,13 +184,13 @@ def test_the_amplitude_iteration_returns_the_build_that_scales_down_when_it_flip
     amplitude at least the one it plays), its b is the target and it plays within the slew."""
     from dmipy_replay.sequences import assemble as A
     seen = []
-    layout = A.SpinEcho.layout
+    layout = A.SpinEchoPairs.layout
 
     def spy(self, spans, g, TE, dt, n_t):
         seen.append(TE)
         return layout(self, spans, g, TE, dt, n_t)
 
-    monkeypatch.setattr(A.SpinEcho, "layout", spy)
+    monkeypatch.setattr(A.SpinEchoPairs, "layout", spy)
     seq = dr.pgse([X], 0.008633333333333333, 0.03, bvalues=1e9, slew_rate=200.0)
     floor = float(seq.encoding.minimum_te)
     accepted = sorted({round(t * 1e9) for t in seen})
