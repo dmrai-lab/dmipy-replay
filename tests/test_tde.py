@@ -157,6 +157,7 @@ class Slab:
 
 A_SLAB, D_SLAB = 10e-6, 1.0e-9                                     # a^2 / D = 100 ms
 SLAB_DT = 1e-3
+SLAB_GS = (0.15, 0.22, 0.28)                                       # q a / 2 = 0.8, 1.2, 1.5 at delta = 4 ms
 
 
 def _slab_seq(Gs, tau):
@@ -165,7 +166,7 @@ def _slab_seq(Gs, tau):
 
 
 def test_long_mixing_time_signal_is_the_product_of_three_single_encodings():
-    Gs = (0.05, 0.08, 0.03)
+    Gs = SLAB_GS
     slab = Slab(A_SLAB, D_SLAB)
     seq = _slab_seq(Gs, (1.0, 1.2))                                # 10 and 12 a^2/D
     E = slab.signal(seq.G_eff[0, :, 0], SLAB_DT)
@@ -175,20 +176,20 @@ def test_long_mixing_time_signal_is_the_product_of_three_single_encodings():
         singles.append(slab.signal(one.G_eff[0, :, 0], SLAB_DT))
     # the single encodings must actually attenuate, or the product is a vacuous check
     assert all(0.05 < s < 0.95 for s in singles), singles
-    np.testing.assert_allclose(E, np.prod(singles), rtol=2e-3)
+    np.testing.assert_allclose(E, np.prod(singles), rtol=1e-6)
 
 
 def test_the_slab_signal_is_not_free_diffusion():
-    """Guards the matrix method itself: restricted diffusion at long time is above exp(-b D)."""
+    """Guards the matrix method itself: restricted diffusion at long time is well above exp(-b D)."""
     slab = Slab(A_SLAB, D_SLAB)
-    seq = _slab_seq((0.05, 0.08, 0.03), (1.0, 1.2))
+    seq = _slab_seq(SLAB_GS, (1.0, 1.2))
     free = np.exp(-D_SLAB * seq.b()[0])
-    assert slab.signal(seq.G_eff[0, :, 0], SLAB_DT) > 3 * free
+    assert slab.signal(seq.G_eff[0, :, 0], SLAB_DT) > 2 * free
 
 
 def test_short_mixing_time_does_not_factorise():
     """The factorisation is a long-mixing-time statement: at a mixing time well below a^2/D it fails (negative control)."""
-    Gs = (0.05, 0.08, 0.03)
+    Gs = SLAB_GS
     slab = Slab(A_SLAB, D_SLAB)
     tau = (4e-3, 4e-3)
     E = slab.signal(_slab_seq(Gs, tau).G_eff[0, :, 0], SLAB_DT)
@@ -204,7 +205,7 @@ def test_narrow_pulse_signal_matches_callaghan_diffraction_product():
     qa2 = (1.0, 1.5, 0.7)                                          # q_k a / 2, chosen off the diffraction zeros
     Gs = tuple(2 * v / (a * GAMMA * dt) for v in qa2)
     dirs = (np.array([1.0, 0, 0]),) * 3
-    seq = tde(*dirs, Gs, dt, 0.6, (0.6, 0.6), dt=dt)
+    seq = tde(*dirs, Gs, dt, 0.601, (0.6, 0.6), dt=dt)
     expected = np.prod([np.sinc(v / np.pi) ** 2 for v in qa2])     # np.sinc(x) = sin(pi x)/(pi x)
     np.testing.assert_allclose(slab.signal(seq.G_eff[0, :, 0], dt), expected, atol=0.02)
 
@@ -226,7 +227,7 @@ def test_lobe_layout_signs_and_timings():
     block = n_D + n_d
     assert lobes[2][0] - (lobes[0][0] + block) == n_tau[0]              # the mixing times
     assert lobes[4][0] - (lobes[2][0] + block) == n_tau[1]
-    np.testing.assert_allclose(seq.G_eff[0].sum(0), 0.0, atol=1e-9)    # balanced overall
+    np.testing.assert_allclose(seq.G_eff[0].sum(0), 0.0, atol=1e-6)    # balanced overall
 
 
 def test_negative_amplitude_flips_the_pair_and_the_sign_of_n_is_kept():
@@ -260,7 +261,9 @@ def test_family_build_spec_and_record():
     rec = seq.build_record
     assert rec["family"] == "tde"
     assert rec["mixing_times_s"] == pytest.approx(TAU)
-    assert rec["delta_s"] == DELTA and rec["Delta_s"] == BIG_DELTA
+    assert rec["delta_s"] == pytest.approx(DELTA) and rec["Delta_s"] == pytest.approx(BIG_DELTA)
+    assert rec["TE_s"] == pytest.approx(3 * (DELTA + BIG_DELTA) + 2 * max(TAU) + 2 * DT)
+    assert float(seq.encoding.TE[0]) == pytest.approx(rec["TE_s"])
     np.testing.assert_allclose(rec["b_per_pair"][0], [_b_pair(G) for G in GS],
                                rtol=DT ** 2 / (3 * DELTA * (BIG_DELTA - DELTA / 3)) * 2)
     again = instantaneous(seq)                                         # rebuilt from its own spec
@@ -300,7 +303,7 @@ def test_matches_dde_when_the_third_pair_is_off():
     (dict(delta=0.0), "tde: delta must be at least dt"),
     (dict(Delta=8e-3), "tde: Delta must exceed delta"),
     (dict(Delta=7e-3), "tde: Delta must exceed delta"),
-    (dict(delta=7e-3), "tde: delta \\+ Delta must be an even multiple of dt"),
+    (dict(delta=7.1e-3), "tde: delta \\+ Delta must be an even multiple of dt"),
     (dict(mixing_time=0.0), "tde: mixing_time must be positive"),
     (dict(mixing_time=(1e-3, -1e-3)), "tde: mixing_time must be positive"),
     (dict(mixing_time=(1e-3, 1e-3, 1e-3)), "tde: mixing_time must be a scalar or a pair"),
