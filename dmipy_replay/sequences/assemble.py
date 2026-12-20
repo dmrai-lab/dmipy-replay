@@ -46,6 +46,7 @@ constrain nothing.
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import numpy as np
 
@@ -56,7 +57,7 @@ from dmipy_analytic.constants import GAMMA
 from ..acquisition.waveforms import b_from_gradient
 
 __all__ = ["trapezoid", "trapezoid_train", "cosine", "sine", "bipolar", "axis_pairs",
-           "SpinEcho", "StimulatedEcho", "GradientEcho", "EchoTrain", "PreparedEchoTrain",
+           "SpinEcho", "SpinEchoPairs", "StimulatedEcho", "GradientEcho", "EchoTrain", "PreparedEchoTrain",
            "assemble", "ramp_of", "pair_timings"]
 
 _B_ITER = 16          # ramp iterations of a builder that solves its own ramp (the FEXI filter block)
@@ -354,6 +355,127 @@ class SpinEcho:
                 cap = _margin_cap(dt, _steps_before(end1, dt), _first_step_at(start2, dt),
                                   _lead(self.timing), TE - _tail(self.timing))
             placements.append([("end", end1, 1.0, cap), ("start", start2, 1.0, cap)])
+        return schedule, placements
+
+
+class SpinEchoPairs:
+    """90 at 0, 180 at TE/2, echo at TE, with ``n_pairs`` effective-bipolar pairs and the mixing times between them.
+
+    This is the ONE definition of "a pair" a spin echo plays: two lobes of the same shape, the second the negative of
+    the first in the EFFECTIVE gradient, so the pair's moment is zero sample for sample. One pair (a PGSE) is centred
+    on the 180, with the 180 between its lobes. For three, the middle pair is centred on the 180 and the others sit
+    either side of it; for two, the 180 is the midpoint of the mixing time. Pairs are packed outward from the
+    180, ``mixing[m][j]`` apart (the end of pair ``j`` to the start of pair ``j + 1``). When the two sides are not equally long
+    the shorter one carries the difference as zero gradient, so the 180 stays at TE/2. ``pad`` seconds of dead time
+    follow the excitation and precede the echo (at least the budget's lead-in and readout tail).
+
+    The assembler works on SUB-ROWS: row ``s = m * n_pairs + k`` is pair ``k`` of measurement ``m``, with its own
+    direction, lobe, gap and amplitude, so every pair has its own ramps and its own target b. ``gap(s, g)`` is the time between the
+    lobes of sub-row ``s`` at amplitude ``g``; ``mixing(m, j)`` the mixing time after pair ``j`` of measurement ``m``.
+    A single pair keeps :class:`SpinEcho`'s placement and margin cuts exactly; for several pairs a block that does not
+    fit between the budget's windows is refused rather than cut (a cut would unbalance its pair).
+    """
+
+    def __init__(self, n_pairs, gap, mixing=None, timing=None, pad=0.0):
+        self.n_pairs = int(n_pairs)
+        self.gap, self.mixing, self.timing, self.pad = gap, mixing, timing, float(pad)
+        self.truncates_to_margin = self.n_pairs == 1
+
+    def _chains(self, spans, g, m):
+        """``(pair lengths, mixing times)`` of measurement ``m``, in seconds."""
+        n = self.n_pairs
+        length = [2.0 * spans[m * n + k] + self.gap(m * n + k, g[m * n + k]) for k in range(n)]
+        mix = [float(self.mixing(m, j)) for j in range(n - 1)]
+        return length, mix
+
+    def _middle(self):
+        """The pair left of the 180 (the centred pair for an odd count)."""
+        return (self.n_pairs - 1) // 2
+
+    def _twice_sides(self, length, mix):
+        """Twice the extent from the 180 outward to the first and to the last block: ``(left, right)``."""
+        n, c = self.n_pairs, self._middle()
+        if n % 2:
+            left, right = length[c], length[c]
+            for k in range(c):
+                left += 2.0 * (mix[k] + length[k])
+            for k in range(c + 1, n):
+                right += 2.0 * (length[k] + mix[k - 1])
+        else:
+            left = right = mix[c]
+            left += 2.0 * length[c]
+            right += 2.0 * length[c + 1]
+            for k in range(c):
+                left += 2.0 * (mix[k] + length[k])
+            for k in range(c + 2, n):
+                right += 2.0 * (length[k] + mix[k - 1])
+        return left, right
+
+    def _refocus_gap(self, spans, g, m):
+        n, c = self.n_pairs, self._middle()
+        return self.gap(m * n + c, g[m * n + c]) if n % 2 else float(self.mixing(m, c))
+
+    def te_min(self, spans, g):
+        n = self.n_pairs
+        n_m = len(spans) // n
+        gaps = np.array([self.gap(s, g[s]) for s in range(len(spans))])
+        if np.any(gaps < -_EPS_T):
+            raise ValueError("the two encoding blocks overlap: Delta is shorter than the lobe with its ramp")
+        wide, need = [], []
+        for m in range(n_m):
+            length, mix = self._chains(spans, g, m)
+            with np.errstate(over="ignore"):               # an absurd step overflows to inf, which the caller refuses
+                wide.append(max(self._twice_sides(length, mix)))
+            need.append(self._refocus_gap(spans, g, m))
+        if self.timing is not None and np.any(np.array(need) < self.timing.t_refocus - _EPS_T):
+            raise ValueError(f"the gap between the blocks, {float(np.min(need))*1e3:.3f} ms, is narrower than the "
+                             f"refocusing window {self.timing.t_refocus*1e3:.3f} ms: the 180 does not fit")
+        return float(np.max(wide)) + 2.0 * max(_lead(self.timing), _tail(self.timing), self.pad)
+
+    def layout(self, spans, g, TE, dt, n_t):
+        schedule = (self.timing.rf_events(TE) if self.timing is not None else
+                    RFSchedule([RFEvent(0.0, 90, 'Mz→Mxy'), RFEvent(TE / 2.0, 180, 'refocus')]))
+        n, c, half = self.n_pairs, self._middle(), TE / 2.0
+        placements: list = [None] * len(spans)
+        for m in range(len(spans) // n):
+            length, mix = self._chains(spans, g, m)
+            base = m * n                                   # sub-row of pair k is base + k
+            if n == 1:                                     # a PGSE: the SpinEcho placement, cut to the budget's margin
+                gap = self.gap(base, g[base])
+                end1, start2 = half - gap / 2.0, half + gap / 2.0
+                cap = None
+                if self.timing is not None:
+                    cap = _margin_cap(dt, _steps_before(end1, dt), _first_step_at(start2, dt),
+                                      _lead(self.timing), TE - _tail(self.timing))
+                placements[base] = [("end", end1, 1.0, cap), ("start", start2, 1.0, cap)]
+                continue
+            if n % 2:                                      # the middle pair straddles the 180: same sign physically
+                gap = self.gap(base + c, g[base + c])
+                left_edge = half - gap / 2.0 - spans[base + c]
+                right_edge = half + gap / 2.0 + spans[base + c]
+                placements[base + c] = [("end", half - gap / 2.0, 1.0, None), ("start", half + gap / 2.0, 1.0, None)]
+                first_left, first_right = c - 1, c + 1
+            else:                                          # the 180 is the midpoint of the mixing time after pair c
+                left_edge, right_edge = half - mix[c] / 2.0, half + mix[c] / 2.0
+                first_left, first_right = c, c + 1
+            edge = left_edge                               # pairs before the 180: effective + then -, physically + then -
+            for k in range(first_left, -1, -1):
+                s = base + k
+                if k < first_left or n % 2:
+                    edge -= mix[k]
+                end2 = edge
+                end1 = end2 - spans[s] - self.gap(s, g[s])
+                placements[s] = [("end", end1, 1.0, None), ("end", end2, -1.0, None)]
+                edge = end1 - spans[s]
+            edge = right_edge                              # pairs after it: the 180 folds the sign, physically - then +
+            for k in range(first_right, n):
+                s = base + k
+                if k > first_right or n % 2:
+                    edge += mix[k - 1]
+                start1 = edge
+                start2 = start1 + spans[s] + self.gap(s, g[s])
+                placements[s] = [("start", start1, -1.0, None), ("start", start2, 1.0, None)]
+                edge = start2 + spans[s]
         return schedule, placements
 
 
@@ -782,9 +904,43 @@ def _block_onset_separation(G, dirs, dt, bounds, square):
     return sep
 
 
+def _pair_sum_sequence(G, rows, sign, dt, schedule, te, te_min, te_auto, *, family, build_spec, timing, slew, unrepresentable,
+                       amplitudes=None):
+    """The sequence of the sum of each group's rows (the pairs of one measurement), as a b-tensor encoding states it:
+    the b of the played sum, the echo time (the floor, when TE was asked for), the unit z direction of a b-tensor waveform."""
+    rows = np.asarray(rows, int)
+    n_g = int(rows.max()) + 1
+    total = np.zeros((n_g,) + G.shape[1:])
+    for s, m in enumerate(rows):
+        total[m] += G[s]
+    played = np.asarray(total, np.float32)
+    record: Any = None
+    if amplitudes is not None:                       # the amplitude and b each pair was played at, (n_measurements, n_pairs)
+        shape = (n_g, len(rows) // n_g)
+        record = dict(pair_gradient_strengths=np.asarray(amplitudes, np.float64).reshape(shape),
+                      pair_bvalues=b_from_gradient(np.asarray(G, np.float32) * sign, dt).reshape(shape))
+    try:
+        with np.errstate(over="raise", invalid="raise"):
+            b_out = b_from_gradient(played * sign, dt)
+            enc = Encoding(bvalues=b_out, gradient_directions=np.tile([0., 0., 1.], (n_g, 1)), TE=np.full(n_g, te),
+                           minimum_te=te if te_auto else te_min, te_auto=te_auto)
+            seq = ScannerSequence(G=played, dt=dt, rf=schedule, timing=timing, family=family, encoding=enc,
+                                  build_spec=build_spec, build_record=record)
+            btensor = seq.btensor()
+    except (FloatingPointError, OverflowError) as exc:
+        raise ValueError(unrepresentable) from exc
+    if unrepresentable is not None and not (np.all(np.isfinite(btensor)) and np.all(np.isfinite(b_out))
+                                            and np.isfinite(te)):
+        raise ValueError(unrepresentable)
+    if slew is not None:
+        seq.check_slew(slew)
+    return seq.validate()
+
+
 def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_strengths=None, sample=None,
              fill=None, TE=None, n_t=1000, slew_rate=np.inf, family, build_spec, encoding=None, state_q=False,
-             state_pair=False, timing=None, cuttable=True):
+             state_pair=False, timing=None, cuttable=True, grid_dt=None, rows=None, signed=False,
+             unrepresentable=None, state_amplitudes=False):
     """Build a validated :class:`ScannerSequence` from an assembler and a shape.
 
     ``span(m, g)`` is row ``m``'s block duration at amplitude ``g``; ``sample(m, g, dt)`` its unit block, ``(n,)``
@@ -810,6 +966,15 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
     scale to the target b does not exceed ``1 + _B_RTOL`` on any row, scaled: its ramps were made for an amplitude
     at least the one it plays, so it holds the slew, and its b is the target. ``Encoding`` states that build's
     ramps. A b above what the timing can play within the slew is refused by name.
+
+    ``grid_dt`` fixes the sample step instead of ``n_t``: TE is a whole number of steps (the floor the blocks set,
+    rounded up, or the whole multiple of ``grid_dt`` that was asked for). ``signed`` allows negative amplitudes
+    (the shape's ramps follow ``|g|``). ``rows`` (one group index per row, for :class:`SpinEchoPairs`) says that
+    the rows are pairs of ONE measurement each: the sequence returned sums every group's pairs and states the
+    b-tensor encoding of the sum (its b, TE and directions only: the timings and amplitude of one pair
+    are not one number for several), as a precomputed b-tensor waveform is; a b or TE that is not a finite
+    float64 number is refused with ``unrepresentable``; ``state_amplitudes`` adds the amplitude and the b each pair
+    was played at to ``build_record``.
     """
     dirs = np.asarray(gradient_directions, dtype=np.float64)
     if dirs.ndim == 1:
@@ -823,7 +988,7 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
         raise ValueError("bvalues must be non-negative")
     if gradient_strengths is not None:
         g = np.broadcast_to(np.asarray(gradient_strengths, np.float64), (n_m,)).copy()
-        if np.any(g < 0):
+        if np.any(g < 0) and not signed:
             raise ValueError("gradient_strengths must be non-negative")
     else:
         g = np.zeros(n_m)                                             # the square unit shape seeds the iteration
@@ -831,7 +996,7 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
     state_block = family == "ogse"
 
     def _lay(g, amp, te, n, whole):
-        dt = te / (n - 1)
+        dt = te / (n - 1) if grid_dt is None else grid_dt
         schedule, placements = assembler.layout(spans_of(g), g, te, dt, n)
         G = np.zeros((n_m, n, 3), dtype=np.float64)
         bounds = [[] for _ in range(n_m)]
@@ -923,10 +1088,17 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
 
     def _build(g, amp):
         te_min = assembler.te_min(spans_of(g), g)
+        if unrepresentable is not None and not math.isfinite(te_min):
+            raise ValueError(unrepresentable)
         te = te_min if TE is None else float(TE)
         if te < te_min - _EPS_T:
             raise ValueError(f"TE = {te*1e3:.3f} ms is below the {te_min*1e3:.3f} ms this encoding needs "
                              f"(its blocks, their gap and the pulse / readout windows)")
+        if grid_dt is not None:
+            steps = _first_step_at(te, grid_dt)
+            if TE is not None and abs(te / grid_dt - round(te / grid_dt)) > _EPS_T * max(1.0, steps):
+                raise ValueError(f"TE = {te*1e3:.6f} ms must be a whole multiple of dt = {grid_dt*1e3:.6f} ms")
+            return (*_lay(g, amp, steps * grid_dt, steps + 1, whole=False), steps * grid_dt, te_min)
         n = int(n_t) if not hasattr(assembler, "n_t_of") else assembler.n_t_of(n_t)
         if TE is not None or square or hasattr(assembler, "n_t_of"):
             return (*_lay(g, amp, te, n, whole=False), te, te_min)
@@ -960,6 +1132,10 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
         (G, dt, schedule, sign, bounds, te, te_min), g_ramp, scale = kept
         G = G * scale[:, None, None]
         g = g_ramp * scale
+    if rows is not None:
+        return _pair_sum_sequence(G, rows, sign, dt, schedule, te, te_min, TE is None, family=family, build_spec=build_spec,
+                                  timing=timing, slew=None if square else slew, unrepresentable=unrepresentable,
+                                  amplitudes=g if state_amplitudes else None)
     b_out = b_from_gradient(G * sign, dt) if b_target is None else b_target
     extra = {} if encoding is None else dict(encoding(g_ramp, te, te_min))     # the ramps as played: g_ramp / slew
     q = _peak_q(G * sign, dirs, dt) if state_q else None
