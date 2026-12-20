@@ -16,7 +16,8 @@ three, with ``G`` or ``bvalues`` per pair.
 The families: :func:`pgse`, :func:`pgste` (the 3-pulse stimulated echo), :func:`fexi` (filter-exchange imaging: a
 bipolar filter, the magnetisation stored over a mixing time, a bipolar detection; :func:`fexi_protocol` its standard
 protocol, :func:`fexi_bvalues` the filter and detection b-values read off a built sequence), :func:`ogse` (sine,
-cosine or trapezoidal trains), :func:`cpmg` (a refocusing train at constant or alternating polarity), :func:`gre`,
+cosine or trapezoidal trains), :func:`cpmg` (a refocusing train at constant or alternating polarity), :func:`constant_gradient` (a steady
+gradient held from the 90 to the echo, with or without the 180, or an n-echo Carr-Purcell train of it), :func:`gre`,
 :func:`mgre` (one excitation read at several echo times), :func:`ste` and :func:`pte` (b-tensor encodings),
 :func:`dde` (two PGSE blocks along n1 and n2 with a mixing time between them), :func:`tde` (three PGSE pairs along
 n1, n2 and n3 with two mixing times), and the
@@ -41,9 +42,9 @@ from dmipy_analytic.constants import GAMMA
 from ._helpers import _resolve_te, unify_length_reference_delta_Delta
 from .assemble import (PreparedEchoTrain, EchoTrain, GradientEcho, SpinEcho, StimulatedEcho, assemble, axis_pairs, _SineGrid, bipolar, cosine,
                        pair_timings, ramp_of, sine, trapezoid, trapezoid_train, _B_ITER, _B_RTOL, _first_step_at,
-                       _state_timings, _steps_before)
+                       _state_timings, _steps_before, _peak_q)
 
-__all__ = ["pgse", "pgste", "fexi", "fexi_protocol", "fexi_bvalues", "gre", "mgre", "bssfp", "cpmg", "ogse", "ste", "pte", "dde", "tde",
+__all__ = ["pgse", "pgste", "fexi", "fexi_protocol", "fexi_bvalues", "gre", "mgre", "bssfp", "cpmg", "constant_gradient", "ogse", "ste", "pte", "dde", "tde",
            "from_waveform", "from_btensor_waveform", "from_pgste_waveform", "instantaneous", "to_gradient_array"]
 
 _INT_TOL = 1e-6
@@ -652,6 +653,92 @@ def cpmg(n_echoes, TE, *, beta_deg=180.0, refocus_axis_deg=90.0, gradient_direct
         build_spec=('cpmg', dict(n_echoes=n_echoes, TE=TE, gradient_directions=gradient_directions, bvalues=bvalues,
                                  gradient_strengths=gradient_strengths, polarity=polarity, beta_deg=beta_deg,
                                  n_t_per_echo=n_t_per_echo, slew_rate=slew_rate, timing=timing)))
+
+
+def constant_gradient(G, T, *, n_echoes=1, refocus=True, allow_unrefocused=False, gradient_directions=None,
+                      n_t_per_echo=100):
+    """A steady gradient ``G`` (T/m) held from the 90 at t = 0 to the echo at ``T`` (s): the classic steady-gradient
+    spin echo (a static field gradient, or a gradient left on throughout).
+
+    ``G`` and ``T`` have no default. With ``refocus=True`` (the default) the 180 is at ``T / 2`` and the echo at
+    ``T``; free diffusion (coefficient ``D``) attenuates it by Hahn's
+
+        E = exp(-gamma^2 G^2 D T^3 / 12)         (b = gamma^2 G^2 T^3 / 12),
+
+    the same number as ``exp(-(2/3) gamma^2 G^2 D tau^3)`` at ``tau = T / 2``. ``n_echoes`` (default 1) is the
+    Carr-Purcell / CPMG train: ``n_echoes`` 180s at ``(k + 1/2) T / n_echoes`` (about y, the Meiboom-Gill axis, as
+    :func:`cpmg`) and an echo at every ``k T / n_echoes``, ``T`` the TOTAL time to the last echo. Every echo
+    refocuses the moment on its own, so the intervals add their b and the train's is ``gamma^2 G^2 T^3 / (12
+    n_echoes^2)``: the exponent falls as ``1 / n_echoes^2`` at a fixed total time. ``b`` is the whole train's
+    (the last echo's), as in :func:`cpmg`.
+
+    The gradient is the idealised steady one: constant at every sample from 0 to ``T`` with no ramps (no slew
+    limit applies; the 180 are instants and the gradient stays on through them, which is the steady-gradient
+    case, not a gated one). ``gradient_directions`` defaults to the z axis; ``G`` is a magnitude (non-negative,
+    the direction carries the sign), a scalar or one per row. The grid has ``n_t_per_echo`` samples per echo
+    interval (default 100, even, so each 180 falls on a sample boundary).
+
+    ``refocus=False`` is the free-induction decay in a steady gradient: no 180, ``b = gamma^2 G^2 T^3 / 3``. Its
+    moment is never rewound, so it is refused unless ``allow_unrefocused=True`` (which turns the refusal into a
+    warning, as :func:`from_waveform`), and it takes ``n_echoes=1`` only.
+    """
+    from warnings import warn
+    G_in, T_in = G, T
+    try:
+        T = float(T)
+    except (TypeError, ValueError):
+        raise ValueError(f"constant_gradient: T must be a number (s), got {T_in!r}") from None
+    if not np.isfinite(T):
+        raise ValueError(f"constant_gradient: T must be finite, got {T_in!r}")
+    if T <= 0:
+        raise ValueError(f"constant_gradient: T must be positive (s), got {T_in!r}")
+    if isinstance(n_echoes, bool) or not isinstance(n_echoes, numbers.Real) or not float(n_echoes).is_integer():
+        raise ValueError(f"constant_gradient: n_echoes must be a whole number of echoes, got {n_echoes!r}")
+    n_echoes = int(float(n_echoes))
+    if n_echoes < 1:
+        raise ValueError(f"constant_gradient: n_echoes must be at least 1, got {n_echoes}")
+    whole = not isinstance(n_t_per_echo, bool) and isinstance(n_t_per_echo, numbers.Real) and float(n_t_per_echo).is_integer()
+    n_per = int(float(n_t_per_echo)) if whole else 0
+    if n_per < 2 or n_per % 2:
+        raise ValueError(f"constant_gradient: n_t_per_echo must be an even whole number of at least 2 samples per echo "
+                         f"interval (the 180 falls on a sample boundary), got {n_t_per_echo!r}")
+    if not refocus and n_echoes != 1:
+        raise ValueError(f"constant_gradient: n_echoes={n_echoes} needs refocus=True (a train is a train of 180s)")
+    if not refocus and not allow_unrefocused:
+        raise ValueError("constant_gradient: refocus=False leaves the gradient unrefocused at the readout (the free-induction "
+                         "decay in a steady gradient); pass allow_unrefocused=True if intended")
+    try:
+        g_arr = np.asarray(G, dtype=np.float64)
+    except (TypeError, ValueError):
+        raise ValueError(f"constant_gradient: G must be finite and non-negative (T/m), got {G_in!r}") from None
+    if not np.all(np.isfinite(g_arr)) or np.any(g_arr < 0):
+        raise ValueError(f"constant_gradient: G must be finite and non-negative (T/m), got {G_in!r}")
+    dirs, n_m, (g,) = _rows(gradient_directions, g_arr)
+    n_t, dt = n_echoes * n_per + 1, T / (n_echoes * n_per)
+    Gw = np.zeros((n_m, n_t, 3))
+    Gw[:, :-1, :] = g[:, None, None] * dirs[:, None, :]                  # on over every step; the readout sample acts over nothing
+    interval = T / n_echoes
+    events = [RFEvent(0.0, 90, 'Mz→Mxy')]
+    if refocus:
+        events += [RFEvent((k + 0.5) * interval, 180, 'refocus', axis_deg=90.0) for k in range(n_echoes)]
+    rf = RFSchedule(events)
+    sign = rf.sign(np.arange(n_t) * dt)[None, :, None]
+    enc = Encoding(bvalues=b_from_gradient(Gw * sign, dt), gradient_directions=dirs, TE=np.full(n_m, T),
+                   qvalues=_peak_q(Gw * sign, dirs, dt), gradient_strengths=g, refocused=bool(refocus))
+    record = dict(G=g.tolist(), T=T, n_echoes=n_echoes, echo_interval=interval, refocus=bool(refocus),
+                  b_closed_form=(GAMMA ** 2 * g ** 2 * T ** 3 / (12.0 * n_echoes ** 2 if refocus else 3.0)).tolist(),
+                  note="steady gradient, no ramps, held through the 180s; b is the last echo's")
+    spec = dict(G=G, T=T, n_echoes=n_echoes, refocus=refocus, allow_unrefocused=allow_unrefocused,
+                gradient_directions=gradient_directions, n_t_per_echo=n_per)
+    seq = ScannerSequence(G=Gw, dt=dt, rf=rf, encoding=enc, family='constant_gradient', build_spec=('constant_gradient', spec),
+                          build_record=record)
+    try:
+        return seq.validate()
+    except ValueError as e:
+        if refocus:
+            raise
+        warn(f"constant_gradient: {e}; the gradient is not refocused (free-induction decay), as allow_unrefocused=True asks")
+        return seq
 
 
 def splice(gradient_directions, delta, Delta, n_echoes, TE_echo, *, bvalues=None, gradient_strengths=None,

@@ -14,6 +14,15 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `constant_gradient(G, T, *, n_echoes=1, refocus=True, allow_unrefocused=False, gradient_directions=None,
+  n_t_per_echo=100)`: a steady gradient `G` (T/m) held from the 90 at t = 0 to the echo at `T`, the 180 at `T / 2`
+  (the classic steady-gradient spin echo); `n_echoes > 1` is the Carr-Purcell / CPMG train of it over the total time
+  `T`. `G` and `T` have no default; the axis defaults to z; the gradient has no ramps. Family `'constant_gradient'`.
+  Oracles (`tests/test_constant_gradient_oracle.py`): free diffusion attenuates the echo by
+  `exp(-gamma^2 G^2 D T^3 / 12)` (Hahn 1950, `exp(-(2/3) gamma^2 G^2 D tau^3)` at `T = 2 tau`) and the `n`-echo train
+  by `exp(-gamma^2 G^2 D T^3 / (12 n^2))` (Carr and Purcell 1954); `refocus=False` (refused unless
+  `allow_unrefocused=True`) is the free-induction decay, `exp(-gamma^2 G^2 D T^3 / 3)`. `seq.b()` follows the package's
+  grid integral: a refocused echo to `2 / n_t_per_echo^2`, the unrefocused decay to `3 / n_t_per_echo`.
 - `bssfp(TR, flip_deg, *, n_dummy, phase_increment_deg=180.0, TE=None, n_t_per_TR=40)`: balanced steady-state free
   precession, `n_dummy + 1` pulses at `TR` with an RF phase increment per pulse, read at `TE` (default `TR / 2`) after
   the last. Gradients balance over each TR, so the train's EPG has one coherence order. Family `'bssfp'`; the build
