@@ -705,6 +705,27 @@ def _unit_rows(family, name, n):
     return scaled / np.linalg.norm(scaled, axis=1, keepdims=True)
 
 
+def _spin_echo_of_blocks(G_eff, dt, echo_idx, unrepresentable):
+    """The spin echo whose EFFECTIVE gradient is ``G_eff`` ``(n_m, n_t, 3)`` with the 180 at sample ``echo_idx``: the
+    physical gradient is ``G_eff`` with the 180's sign folded back. A derived overflow is refused with
+    ``unrepresentable``, never read as inf."""
+    n_t = G_eff.shape[1]
+    if not np.isfinite(2.0 * echo_idx * dt) or not np.isfinite(n_t * dt):
+        raise ValueError(unrepresentable)
+    schedule = RFSchedule([RFEvent(0.0, 90, 'Mz→Mxy'), RFEvent(echo_idx * dt, 180, 'refocus')])
+    try:
+        with np.errstate(over="raise", invalid="raise"):
+            sign = schedule.sign(np.arange(n_t) * dt)[None, :, None]   # the PHYSICAL gradient plays G_eff / sign
+            seq = from_btensor_waveform(G_eff * sign, dt, echo_idx=echo_idx)
+            btensor = seq.btensor()
+    except (FloatingPointError, OverflowError) as exc:
+        raise ValueError(unrepresentable) from exc
+    if not (np.all(np.isfinite(btensor)) and np.all(np.isfinite(seq.encoding.bvalues))
+            and np.all(np.isfinite(seq.encoding.TE))):
+        raise ValueError(unrepresentable)
+    return seq
+
+
 def dde(n1, n2, G, delta, Delta, mixing_time, *, dt):
     """Double diffusion encoding: two PGSE blocks, directions ``n1`` then ``n2``, ``mixing_time`` apart, as a spin echo.
 
@@ -779,19 +800,7 @@ def dde(n1, n2, G, delta, Delta, mixing_time, *, dt):
         G_eff[:, start + n_D:start + n_D + n_d] = -vec[:, None]
     unrepresentable = (f"dde: the echo time or b derived from dt={dt}, delta={delta}, Delta={Delta}, "
                        f"mixing_time={mixing_time} and G is not a finite float64 number")
-    if not np.isfinite(2.0 * echo_idx * dt) or not np.isfinite(n_t * dt):
-        raise ValueError(unrepresentable)
-    schedule = RFSchedule([RFEvent(0.0, 90, 'Mz→Mxy'), RFEvent(echo_idx * dt, 180, 'refocus')])
-    try:
-        with np.errstate(over="raise", invalid="raise"):               # a derived overflow is refused, never inf
-            sign = schedule.sign(np.arange(n_t) * dt)[None, :, None]   # the PHYSICAL gradient plays G_eff / sign
-            seq = from_btensor_waveform(G_eff * sign, dt, echo_idx=echo_idx)
-            btensor = seq.btensor()
-    except (FloatingPointError, OverflowError) as exc:
-        raise ValueError(unrepresentable) from exc
-    if not (np.all(np.isfinite(btensor)) and np.all(np.isfinite(seq.encoding.bvalues))
-            and np.all(np.isfinite(seq.encoding.TE))):
-        raise ValueError(unrepresentable)
+    seq = _spin_echo_of_blocks(G_eff, dt, echo_idx, unrepresentable)
     return replace(seq, family='dde',
                    build_spec=('dde', dict(n1=n1, n2=n2, G=G, delta=delta, Delta=Delta, mixing_time=mixing_time, dt=dt)))
 
@@ -902,20 +911,9 @@ def tde(n1, n2, n3, G, delta, Delta, mixing_time, *, dt, bvalues=None):
         G_eff[:, start + n_D:start + n_D + n_d] = -vec[:, None]
     unrepresentable = (f"tde: the echo time or b derived from dt={dt}, delta={delta}, Delta={Delta}, "
                        f"mixing_time={mixing_time} and the amplitudes is not a finite float64 number")
-    if not np.isfinite(2.0 * echo_idx * dt) or not np.isfinite(n_t * dt):
-        raise ValueError(unrepresentable)
-    schedule = RFSchedule([RFEvent(0.0, 90, 'Mz→Mxy'), RFEvent(echo_idx * dt, 180, 'refocus')])
-    try:
-        with np.errstate(over="raise", invalid="raise"):               # a derived overflow is refused, never inf
-            sign = schedule.sign(np.arange(n_t) * dt)[None, :, None]   # the PHYSICAL gradient plays G_eff / sign
-            seq = from_btensor_waveform(G_eff * sign, dt, echo_idx=echo_idx)
-            btensor = seq.btensor()
-            b_pair = (GAMMA * amp) ** 2 * ((n_d * dt) ** 2 * ((n_D - n_d / 3.0) * dt) + n_d * dt ** 3 / 3.0)
-    except (FloatingPointError, OverflowError) as exc:
-        raise ValueError(unrepresentable) from exc
-    if not (np.all(np.isfinite(btensor)) and np.all(np.isfinite(seq.encoding.bvalues))
-            and np.all(np.isfinite(seq.encoding.TE))):
-        raise ValueError(unrepresentable)
+    seq = _spin_echo_of_blocks(G_eff, dt, echo_idx, unrepresentable)
+    with np.errstate(over="ignore"):
+        b_pair = (GAMMA * amp) ** 2 * ((n_d * dt) ** 2 * ((n_D - n_d / 3.0) * dt) + n_d * dt ** 3 / 3.0)
     record = dict(family='tde', delta_s=n_d * dt, Delta_s=n_D * dt, mixing_times_s=[m * dt for m in n_mix],
                   pair_starts_s=[s * dt for s in starts], t180_s=echo_idx * dt, TE_s=2.0 * echo_idx * dt,
                   G_per_pair=amp.copy(), b_per_pair=b_pair,
