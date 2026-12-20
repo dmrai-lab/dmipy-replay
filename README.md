@@ -175,7 +175,8 @@ sr = saturation_recovery(0.5, TE=0.003, dt=1e-4, crusher_duration=0.004, crusher
 
 IR defaults to an ideal instantaneous 180° and SR to an ideal instantaneous 90° followed by the crusher.
 Use a Bloch propagator with longitudinal regrowth for the T1-dependent signal. The reader's vector-Bloch
-replay currently models longitudinal decay only.
+replay models longitudinal decay only, so it refuses these recovery sequences by name
+(`bloch_longitudinal_recovery`) when the tissue states a finite T1, rather than returning a wrong curve.
 
 Look-Locker would need a timed train of low-flip-angle readouts after one inversion, propagation of the
 perturbation from each readout, and a correction from apparent T1 to T1. Variable flip angle (VFA) would
