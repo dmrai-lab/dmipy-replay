@@ -193,7 +193,7 @@ def test_too_few_dummies_are_not_the_steady_state_and_enough_are():
 def test_the_pulse_count_is_the_dummies_plus_the_read_pulse():
     seq = _bssfp(0.005, 30.0, n_dummy=7)
     assert len(seq.rf) == 8
-    assert seq.encoding.n_dummy == 7
+    assert seq.build_record["n_dummy"] == 7 and seq.build_spec[1]["n_dummy"] == 7
 
 
 # ── what the sequence is: pulses, phases, balance, record ────────────────────────────────────────────────────────
@@ -292,3 +292,52 @@ def test_the_single_pathway_weight_refuses_a_steady_state_train():
     seq = _bssfp(0.004, 30.0, n_dummy=5)
     with pytest.raises(ValueError, match="bssfp"):
         pathway_weight(seq)
+
+
+# ── the shared Encoding schema is unchanged ──────────────────────────────────────────────────────────────────────
+
+MAIN_ENCODING_FIELDS = (
+    "bvalues", "gradient_directions", "TE", "qvalues", "gradient_strengths", "delta", "Delta", "delta_built",
+    "Delta_built", "minimum_te", "te_auto", "tau_perp_SE", "ste_flip_angles", "ramp_time", "oscillation_frequency",
+    "gradient_rise_time", "n_oscillation_cycles", "gradient_duration", "cpmg_n_echoes", "cpmg_TE", "cpmg_beta_deg",
+    "cpmg_refocus_axis_deg", "splice_n_echoes", "splice_TE_echo", "splice_TE_prep", "splice_beta_deg",
+    "splice_refocus_axis_deg", "n_t_per_echo", "refocused",
+)                                                   # the field list of Encoding before bssfp(), in order
+
+
+def test_encoding_schema_is_the_one_before_bssfp():
+    import dataclasses
+    from dmipy_replay.acquisition.scanner_sequence import Encoding
+    assert len(MAIN_ENCODING_FIELDS) == 29
+    assert tuple(f.name for f in dataclasses.fields(Encoding)) == MAIN_ENCODING_FIELDS
+
+
+def test_a_built_bssfp_has_the_same_encoding_shape_as_any_other():
+    import dataclasses
+    seq = _bssfp(0.005, 30.0, n_dummy=3)
+    assert tuple(f.name for f in dataclasses.fields(seq.encoding)) == MAIN_ENCODING_FIELDS
+    assert len(dataclasses.astuple(seq.encoding)) == 29 and len(dataclasses.asdict(seq.encoding)) == 29
+
+
+def test_a_pickle_of_a_built_pgse_matches_the_bytes_made_before_bssfp():
+    import hashlib
+    import pickle
+    from pathlib import Path
+    d = Path(__file__).parent / "data" / "pgse_pickle"
+    raw = (d / "pgse_main.pkl").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == (d / "pgse_main.pkl.sha256").read_text().split()[0]
+    from dmipy_replay.sequences import pgse
+    seq = pgse(np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]), 0.010, 0.030, bvalues=np.array([1e9, 2e9]), n_t=200)
+    assert pickle.dumps(seq, protocol=4) == raw
+    assert "n_dummy" not in pickle.loads(raw).encoding.__dict__
+
+
+def test_signal_reads_the_dummy_count_from_the_build_record():
+    from dataclasses import replace
+    seq = _bssfp(0.005, 30.0, n_dummy=4)
+    broken = replace(seq, build_record={k: v for k, v in seq.build_record.items() if k != "n_dummy"})
+    with pytest.raises(ValueError, match="n_dummy"):
+        _signal(broken, T1=1.0, T2=0.1, off_resonance_hz=0.0)
+    wrong = replace(seq, build_record=dict(seq.build_record, n_dummy=9))
+    with pytest.raises(ValueError, match="n_dummy"):
+        _signal(wrong, T1=1.0, T2=0.1, off_resonance_hz=0.0)

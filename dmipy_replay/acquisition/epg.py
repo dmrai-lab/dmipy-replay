@@ -104,8 +104,8 @@ def bssfp_signal(sequence, *, T1, T2, off_resonance_hz):
     a TR winds no coherence order and one order carries the whole state. The relaxation times are required and
     physical (positive, in seconds): a missing one is refused, not read as infinite.
 
-    The signal is the one after the sequence's own ``n_dummy`` pulses; it is the steady state only when that
-    count is large enough. It carries the phase of the last pulse's frame (``k * phase_increment_deg``), which a
+    The signal is the one after the sequence's own ``n_dummy`` pulses (the dummy count of its build record); it is
+    the steady state only when that count is large enough. It carries the phase of the last pulse's frame (``k * phase_increment_deg``), which a
     receiver follows: compare moduli, or phases across offsets.
     """
     from dmipy_analytic.epg import EPGState
@@ -115,6 +115,13 @@ def bssfp_signal(sequence, *, T1, T2, off_resonance_hz):
     for name, v in (("T1", T1), ("T2", T2)):
         if v is None or not np.isfinite(float(v)) or float(v) <= 0.0:
             raise ValueError(f"bssfp_signal: {name} must be a positive time in seconds, got {v!r}")
+    record = getattr(sequence, "build_record", None)
+    if not isinstance(record, dict) or "n_dummy" not in record:
+        raise ValueError("bssfp_signal: the sequence's build record does not state its dummy count (n_dummy); "
+                         "build it with dmipy_replay.sequences.bssfp")
+    if len(sequence.rf) != int(record["n_dummy"]) + 1:
+        raise ValueError(f"bssfp_signal: the RF schedule has {len(sequence.rf)} pulses but the build record states "
+                         f"n_dummy = {record['n_dummy']!r} (n_dummy + 1 pulses expected)")
     df = np.asarray(off_resonance_hz, dtype=np.float64)
     pulses = [(float(e.t_s), float(e.flip_deg), float(e.axis_deg)) for e in sequence.rf]
     t_read = float(sequence.readout[-1]) * float(sequence.dt)

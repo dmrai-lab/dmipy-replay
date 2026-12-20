@@ -537,7 +537,7 @@ def bssfp(TR, flip_deg, *, n_dummy, phase_increment_deg=180.0, TE=None, n_t_per_
     rf = RFSchedule([RFEvent(k * TR, flip_deg, 'bssfp', axis_deg=(k * inc) % 360.0) for k in range(n_dummy + 1)])
     t_read = n_dummy * TR + TE
     enc = Encoding(bvalues=np.zeros(1), gradient_directions=np.array([[0.0, 0.0, 1.0]]), TE=np.array([t_read]),
-                   refocused=True, n_dummy=n_dummy)
+                   refocused=True)
     record = dict(TR=TR, TE=TE, TE_is_default=te_default, flip_deg=flip_deg, phase_increment_deg=inc, n_dummy=n_dummy,
                   n_pulses=n_dummy + 1, dummy_duration_s=n_dummy * TR, balanced=True,
                   net_gradient_moment_per_TR=0.0,
