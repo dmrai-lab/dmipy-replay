@@ -76,13 +76,19 @@ def _assert_took_effect(name, setting, env, base_env):
             f"OPENBLAS_CORETYPE={BLAS_CORE} ran {got['architecture']}")
 
 
-@pytest.mark.parametrize("name", list(SETTINGS))
+def _cases():
+    """Every setting; one that forces the BLAS core is skipped by name where the host cannot run that core."""
+    why = cannot_run_blas_core()
+    return [pytest.param(n, marks=pytest.mark.skipif(
+        bool(why) and "OPENBLAS_CORETYPE" in SETTINGS[n],
+        reason=f"decode_band_blas_core_unsupported: {n}: OPENBLAS_CORETYPE={BLAS_CORE} cannot run here: {why}"))
+        for n in SETTINGS]
+
+
+@pytest.mark.parametrize("name", _cases())
 def test_the_decode_moves_within_the_stated_band(unset, workdir, name):
     base, base_env = unset
     setting = SETTINGS[name]
-    why = cannot_run_blas_core() if "OPENBLAS_CORETYPE" in setting else None
-    if why:
-        pytest.skip(f"decode_band_blas_core_unsupported: {name}: OPENBLAS_CORETYPE={BLAS_CORE} cannot run here: {why}")
     got, env = run(setting, workdir, name)
     _assert_took_effect(name, setting, env, base_env)
     assert set(got) == set(base), f"{name}: arrays appeared {sorted(set(got) - set(base))[:8]} " \
