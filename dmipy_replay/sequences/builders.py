@@ -22,7 +22,7 @@ cosine or trapezoidal trains), :func:`cpmg` (a refocusing train at constant or a
 gradient held from the 90 to the echo, with or without the 180, or an n-echo Carr-Purcell train of it), :func:`gre`,
 :func:`mgre` (one excitation read at several echo times), :func:`ste` and :func:`pte` (b-tensor encodings),
 :func:`dde` (two PGSE blocks along n1 and n2 with a mixing time between them), :func:`tde` (three PGSE pairs along
-n1, n2 and n3 with two mixing times), and the
+n1, n2 and n3 with two mixing times), :func:`mde` (N such pairs: the public constructor the last two are special cases of), and the
 readers of a played gradient :func:`from_waveform`, :func:`from_btensor_waveform`, :func:`from_pgste_waveform`.
 :func:`instantaneous` is a sequence's square limit, :func:`to_gradient_array` the square PGSE an analytical layer
 integrates.
@@ -923,7 +923,7 @@ def _pair_inputs(family, directions, G, bvalues, *, b_to_G=None):
     ``b_to_G`` turns the b of a square pair into its amplitude. Returns ``(dirs, G, b)``, ``G`` or ``b`` ``None``."""
     n_pairs = len(directions)
     given = [name for name, value in (("G", G), ("bvalues", bvalues)) if value is not None]
-    if bvalues is not None or family == "tde":
+    if bvalues is not None or family in ("tde", "mde"):
         if not given:
             raise ValueError(f"{family}: give G (the amplitude of each pair) or bvalues (the b of each pair)")
         if len(given) == 2:
@@ -960,15 +960,83 @@ def _pair_inputs(family, directions, G, bvalues, *, b_to_G=None):
 
 def _grid_pairs(family, dirs, amp, b, n_d, n_D, n_mix, *, dt, slew_rate, timing, TE, unrepresentable, build_spec,
                 state_amplitudes=False):
-    """The pairs of ``dde`` / ``tde`` on a ``dt`` grid, through the one pair plan: lobes of ``n_d`` steps, onsets
-    ``n_D`` steps apart, ``n_mix`` steps between pairs, one step of dead time after the excitation and before the echo."""
+    """The pairs of ``dde`` / ``tde`` / ``mde`` on a ``dt`` grid, through the one pair plan: lobes of ``n_d`` steps
+    (a count, or one per pair), onsets ``n_D`` steps apart (likewise), ``n_mix`` steps between pairs, one step of dead
+    time after the excitation and before the echo."""
     n_m, n_pairs = amp.shape if amp is not None else b.shape
+    per_pair = lambda n: np.broadcast_to(np.asarray(n, np.float64).reshape(1, -1) * dt, (n_m, n_pairs)).copy()
     seq = _spin_echo_pairs(
-        family, dirs, np.full((n_m, n_pairs), n_d * dt), np.full((n_m, n_pairs), n_D * dt),
+        family, dirs, per_pair(n_d), per_pair(n_D),
         np.tile(np.array(n_mix, np.float64) * dt, (n_m, 1)), bvalues=b, gradient_strengths=amp, TE=TE, n_t=None,
         slew_rate=slew_rate, timing=timing, build_spec=build_spec, grid_dt=dt, pad=dt, unrepresentable=unrepresentable,
         state_amplitudes=state_amplitudes)
     return seq
+
+
+def _pair_starts(n_d, n_D, n_mix, echo_idx):
+    """Where each pair starts, in samples, for pairs packed outward from the 180 at ``echo_idx`` (the plan's placement:
+    an odd count is centred on the 180, an even count has it at the midpoint of the middle mixing time)."""
+    n = len(n_mix) + 1
+    length = [int(d) + int(D_) for d, D_ in zip(np.broadcast_to(n_d, (n,)), np.broadcast_to(n_D, (n,)))]
+    start = [0.0] * n
+    if n % 2:
+        c = (n - 1) // 2
+        start[c] = echo_idx - length[c] // 2
+        first_left, first_right = c - 1, c + 1
+        left, right = start[c], start[c] + length[c]
+        for k in range(first_left, -1, -1):
+            start[k] = left - n_mix[k] - length[k]
+            left = start[k]
+        for k in range(first_right, n):
+            start[k] = right + n_mix[k - 1]
+            right = start[k] + length[k]
+    else:
+        c = n // 2 - 1
+        start[c] = echo_idx - n_mix[c] / 2.0 - length[c]
+        left, right = start[c], echo_idx + n_mix[c] / 2.0
+        for k in range(c - 1, -1, -1):
+            start[k] = left - n_mix[k] - length[k]
+            left = start[k]
+        for k in range(c + 1, n):
+            start[k] = right
+            right += length[k] + (n_mix[k] if k < n - 1 else 0)
+    return start
+
+
+def _mde_grid(family, directions, G, bvalues, n_d, n_D, n_mix, *, dt, slew_rate, timing, TE, build_spec, unrepresentable,
+              stated_defaults=None):
+    """The grid builder behind ``tde`` and ``mde`` (``dde`` uses :func:`_grid_pairs` and states no record): the amplitude
+    from ``G`` or ``bvalues`` (a ``bvalues`` pair solved for its sampled b), the pairs through :func:`_grid_pairs`, and the
+    build record -- the timings, the pair starts, the 180, TE and the amplitude and b per pair as built."""
+    square = resolve_slew(slew_rate)[1]
+
+    def square_amplitude(b):
+        # the amplitude whose SAMPLED b is the one asked for: b = (gamma G)^2 (delta^2 (Delta - delta/3) + delta dt^2/3)
+        d, D_ = n_d * dt, n_D * dt
+        with np.errstate(over="ignore"):
+            return np.sqrt(b / (GAMMA ** 2 * (d * d * (D_ - d / 3.0) + d * dt * dt / 3.0)))
+
+    dirs, amp, b = _pair_inputs(family, directions, G, bvalues, b_to_G=square_amplitude if square else None)
+    seq = _grid_pairs(family, dirs, amp, b, n_d, n_D, n_mix, dt=dt, slew_rate=slew_rate, timing=timing, TE=TE,
+                      unrepresentable=unrepresentable, state_amplitudes=b is not None, build_spec=build_spec)
+    steps = int(round(float(seq.encoding.TE[0]) / dt))
+    echo_idx = steps // 2 if steps % 2 == 0 else steps / 2.0
+    pad = 1                                        # the zero moment before pair 1 is sampled; the readout is one dt on
+    if amp is None:                                # a b target solved at a finite slew: what was played
+        played = seq.build_record
+        amp, b_pair = played["pair_gradient_strengths"], played["pair_bvalues"]
+    elif square:
+        with np.errstate(over="ignore"):
+            b_pair = (GAMMA * amp) ** 2 * ((n_d * dt) ** 2 * ((n_D - n_d / 3.0) * dt) + n_d * dt ** 3 / 3.0)
+    else:
+        b_pair = None
+    seconds = lambda n: n * dt if np.ndim(n) == 0 else [int(x) * dt for x in n]
+    record = dict(family=family, delta_s=seconds(n_d), Delta_s=seconds(n_D), mixing_times_s=[m * dt for m in n_mix],
+                  pair_starts_s=[s * dt for s in _pair_starts(n_d, n_D, n_mix, echo_idx)], t180_s=echo_idx * dt,
+                  TE_s=2.0 * echo_idx * dt, G_per_pair=np.array(amp), b_per_pair=b_pair,
+                  stated_defaults=dict(lead_in_s=pad * dt, readout_after_s=pad * dt, **stated_defaults),
+                  amplitude_from='bvalues' if G is None else 'G')
+    return replace(seq, build_record=record)
 
 
 def dde(n1, n2, G, delta, Delta, mixing_time, *, dt, slew_rate=np.inf, timing=None, TE=None):
@@ -1017,6 +1085,92 @@ def dde(n1, n2, G, delta, Delta, mixing_time, *, dt, slew_rate=np.inf, timing=No
     return _grid_pairs("dde", dirs, amp, None, n_d, n_D, [n_mix], dt=dt, slew_rate=slew_rate, timing=timing, TE=TE,
                        unrepresentable=unrepresentable,
                        build_spec=('dde', dict(n1=n1, n2=n2, G=G, delta=delta, Delta=Delta, mixing_time=mixing_time, dt=dt)))
+
+
+def _per_pair(name, value, n_pairs, dt):
+    """``value`` (seconds: a scalar for every pair, or ``(n_pairs,)``) as whole multiples of ``dt``: an int array ``(n_pairs,)``."""
+    arr = _finite_in("mde", name, value)
+    if arr.ndim == 0:
+        arr = np.repeat(arr, n_pairs)
+    if arr.shape != (n_pairs,):
+        raise ValueError(f"mde: {name} must be a scalar or one per pair ({n_pairs},), got shape {arr.shape}")
+    return np.array([_count("mde", dt, name, t) for t in arr], dtype=np.int64)
+
+
+def mde(directions, delta, Delta, mixing_times, *, G=None, bvalues=None, dt, slew_rate=np.inf, timing=None, TE=None):
+    """Multiple diffusion encoding: ``N >= 2`` PGSE pairs, one direction each, with a mixing time between each two, as a
+    spin echo. ``dde`` is ``N = 2`` and ``tde`` ``N = 3`` of this; ``pgse`` is the single pair (and has its own
+    ``n_t`` grid).
+
+    Nomenclature: the conventions for double diffusion encoding (DDE) are those of Shemesh et al., "Conventions and
+    nomenclature for double diffusion encoding NMR and MRI", Magn Reson Med 75:82-87 (2016), doi:10.1002/mrm.25901. That
+    paper's subject, as its abstract states, is DDE; "multiple diffusion encoding" (MDE) is this package's name for
+    the N-pair generalisation, not a term quoted from it.
+
+    ``directions`` is a sequence of ``N`` unit-direction arrays, each ``(3,)`` or ``(n_m, 3)`` (normalised per row;
+    single rows broadcast, several must agree on ``n_m``). ``delta`` and ``Delta`` are the lobe's half-amplitude width and the
+    onset-to-onset separation of each pair, seconds: a scalar (every pair) or ``(N,)``, whole multiples of ``dt`` with
+    ``0 < delta <= Delta``. ``mixing_times`` is a scalar or ``(N - 1,)``, seconds, positive whole multiples of ``dt``, between the end
+    of pair ``j`` and the start of pair ``j + 1``.
+
+    The amplitudes are stated as ``G`` (signed, T/m, finite float32 range) or ``bvalues`` (s/m^2, ``>= 0``, the b of each pair
+    as sampled); exactly one, each a scalar (every pair), ``(N,)`` or ``(n_m, N)``.
+
+    The 180 sits at TE/2, where the plan puts it: for an odd ``N`` the middle pair is centred on it (so its
+    ``delta + Delta`` is an even multiple of ``dt`` and ``Delta > delta``); for an even ``N`` it is the midpoint of the middle mixing time
+    (an even multiple of ``dt``). When the sides differ in length the shorter carries the difference as zero gradient.
+    Pair 1 starts one ``dt`` after the excitation and the readout follows the last pair by ``dt``. For positive amplitudes the
+    first effective lobe of each pair points along ``+n``.
+
+    The continuous b-tensor is ``B = sum_k b_k n_k n_k^T`` with ``b_k = (gamma G_k delta_k)^2 (Delta_k - delta_k / 3)``: each pair's
+    moment vanishes outside it, so there is no cross term and no dependence on the mixing times. For free diffusion
+    ``E = exp(-<B, D>)``; for restricted diffusion and mixing times long against the pore's diffusion time the encodings are
+    independent and the signal is the product of the single-encoding signals.
+
+    ``slew_rate`` (default square lobes), ``timing`` (a :class:`~dmipy_replay.acquisition.timing.SequenceTiming` budget) and ``TE``
+    (a whole multiple of ``dt`` at or above the floor) are as for ``dde`` and ``tde``. Returns the validated
+    ``ScannerSequence`` (family ``'mde'``); ``build_record`` states the timings, the pair starts, TE and the b per pair as built.
+    The named cases keep their own families (``'pgse'``, ``'dde'``, ``'tde'``) so a consumer that routes by family is unchanged.
+    """
+    dt = _step("mde", dt)
+    pairs = list(directions)
+    n_pairs = len(pairs)
+    if n_pairs < 2:
+        raise ValueError(f"mde: give the directions of at least two pairs (one pair is pgse), got {n_pairs}")
+    if any(np.ndim(n) not in (1, 2) for n in pairs):
+        raise ValueError("mde: directions must be a sequence of (3,) or (n_m, 3) direction arrays, one per pair")
+    n_d, n_D = _per_pair("delta", delta, n_pairs, dt), _per_pair("Delta", Delta, n_pairs, dt)
+    if np.any(n_d < 1):
+        raise ValueError(f"mde: delta must be at least dt, got {delta}")
+    if np.any(n_D < n_d):
+        raise ValueError(f"mde: Delta must be at least delta for every pair, got Delta={Delta}, delta={delta}")
+    tau = _finite_in("mde", "mixing_times", mixing_times)
+    if tau.ndim == 0:
+        tau = np.repeat(tau, n_pairs - 1)
+    if tau.shape != (n_pairs - 1,):
+        raise ValueError(f"mde: mixing_times must be a scalar or one per gap ({n_pairs - 1},), got shape {tau.shape}")
+    if np.any(tau <= 0.0):
+        raise ValueError(f"mde: mixing_times must be positive, got {mixing_times}")
+    n_mix = [_count("mde", dt, "mixing_times", t) for t in tau]
+    c = (n_pairs - 1) // 2
+    if n_pairs % 2:
+        if n_D[c] <= n_d[c]:
+            raise ValueError(f"mde: Delta of the middle pair must exceed its delta so the 180 sits between its lobes, "
+                             f"got Delta={Delta}, delta={delta}")
+        if (n_d[c] + n_D[c]) % 2:
+            raise ValueError("mde: delta + Delta of the middle pair must be an even multiple of dt so the 180 is on the sample grid")
+    elif n_mix[c] % 2:
+        raise ValueError(f"mde: the middle mixing time must be an even multiple of dt so the 180 is on the sample grid, "
+                         f"got {tau[c]}")
+    unrepresentable = (f"mde: the echo time or b derived from dt={dt}, delta={delta}, Delta={Delta}, "
+                       f"mixing_times={mixing_times} and the amplitudes is not a finite float64 number")
+    return _mde_grid("mde", pairs, G, bvalues, n_d, n_D, n_mix, dt=dt, slew_rate=slew_rate, timing=timing, TE=TE,
+                     unrepresentable=unrepresentable,
+                     build_spec=('mde', dict(directions=directions, delta=delta, Delta=Delta, mixing_times=mixing_times,
+                                             G=G, bvalues=bvalues, dt=dt, slew_rate=slew_rate, timing=timing, TE=TE)),
+                     stated_defaults=dict(scalar_timings='a scalar delta, Delta or mixing_times is every pair / every gap',
+                                          scalar_amplitude='a scalar G or bvalues is every pair',
+                                          unequal_sides='the shorter side is padded with zero gradient so the 180 sits at TE/2'))
 
 
 def tde(n1, n2, n3, G, delta, Delta, mixing_time, *, dt, bvalues=None, slew_rate=np.inf, timing=None, TE=None):
@@ -1074,44 +1228,15 @@ def tde(n1, n2, n3, G, delta, Delta, mixing_time, *, dt, bvalues=None, slew_rate
         raise ValueError(f"tde: mixing_time must be positive, got {mixing_time}")
     n_mix = [_count("tde", dt, "mixing_time", t) for t in tau]
 
-    square = resolve_slew(slew_rate)[1]
-
-    def square_amplitude(b):
-        # the amplitude whose SAMPLED b is the one asked for: b = (gamma G)^2 (delta^2 (Delta - delta/3) + delta dt^2/3)
-        d, D_ = n_d * dt, n_D * dt
-        with np.errstate(over="ignore"):
-            return np.sqrt(b / (GAMMA ** 2 * (d * d * (D_ - d / 3.0) + d * dt * dt / 3.0)))
-
-    dirs, amp, b = _pair_inputs("tde", (n1, n2, n3), G, bvalues, b_to_G=square_amplitude if square else None)
     unrepresentable = (f"tde: the echo time or b derived from dt={dt}, delta={delta}, Delta={Delta}, "
                        f"mixing_time={mixing_time} and the amplitudes is not a finite float64 number")
-    seq = _grid_pairs("tde", dirs, amp, b, n_d, n_D, n_mix, dt=dt, slew_rate=slew_rate, timing=timing, TE=TE,
-                      unrepresentable=unrepresentable, state_amplitudes=b is not None,
-                      build_spec=('tde', dict(n1=n1, n2=n2, n3=n3, G=G, delta=delta, Delta=Delta, mixing_time=mixing_time,
-                                              dt=dt, bvalues=bvalues)))
-    L = n_D + n_d                                  # one pair, in samples
-    steps = int(round(float(seq.encoding.TE[0]) / dt))
-    echo_idx = steps // 2 if steps % 2 == 0 else steps / 2.0
-    side = echo_idx - L // 2                       # the start of pair 2: its centre is the 180
-    starts = (side - L - n_mix[0], side, side + L + n_mix[1])
-    pad = 1                                        # the zero moment before pair 1 is sampled; the readout is one dt on
-    if amp is None:                                # a b target solved at a finite slew: what was played
-        played = seq.build_record
-        amp, b_pair = played["pair_gradient_strengths"], played["pair_bvalues"]
-    elif square:
-        with np.errstate(over="ignore"):
-            b_pair = (GAMMA * amp) ** 2 * ((n_d * dt) ** 2 * ((n_D - n_d / 3.0) * dt) + n_d * dt ** 3 / 3.0)
-    else:
-        b_pair = None
-    record = dict(family='tde', delta_s=n_d * dt, Delta_s=n_D * dt, mixing_times_s=[m * dt for m in n_mix],
-                  pair_starts_s=[s * dt for s in starts], t180_s=echo_idx * dt, TE_s=2.0 * echo_idx * dt,
-                  G_per_pair=np.array(amp), b_per_pair=b_pair,
-                  stated_defaults=dict(lead_in_s=pad * dt, readout_after_s=pad * dt,
-                                       mixing_time_pair='a scalar mixing_time is both mixing times',
-                                       G_scalar='a scalar G is all three pairs',
-                                       unequal_mixing='the shorter side is padded with zero gradient so the 180 sits at TE/2'),
-                  amplitude_from='bvalues' if G is None else 'G')
-    return replace(seq, build_record=record)
+    return _mde_grid("tde", (n1, n2, n3), G, bvalues, n_d, n_D, n_mix, dt=dt, slew_rate=slew_rate, timing=timing, TE=TE,
+                     unrepresentable=unrepresentable,
+                     build_spec=('tde', dict(n1=n1, n2=n2, n3=n3, G=G, delta=delta, Delta=Delta, mixing_time=mixing_time,
+                                             dt=dt, bvalues=bvalues)),
+                     stated_defaults=dict(mixing_time_pair='a scalar mixing_time is both mixing times',
+                                          G_scalar='a scalar G is all three pairs',
+                                          unequal_mixing='the shorter side is padded with zero gradient so the 180 sits at TE/2'))
 
 
 # ── readers of a played gradient ─────────────────────────────────────────────────────────────────────────────────

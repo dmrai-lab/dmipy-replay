@@ -14,6 +14,12 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `mde(directions, delta, Delta, mixing_times, *, G=None, bvalues=None, dt, slew_rate=np.inf, timing=None, TE=None)`:
+  multiple diffusion encoding, N >= 2 PGSE pairs (a direction, and optionally a `delta` and `Delta`, per pair) with a
+  mixing time between each two, as a spin echo; family `'mde'`. `dde` (N = 2) and `tde` (N = 3) are special cases that
+  keep their signatures, outputs and families. The docstring cites the DDE conventions of Shemesh et al., Magn Reson Med
+  75:82 (2016) and says that "MDE" is this package's name for the N-pair generalisation. Tested at N = 4 against
+  hand-assembled pairs (`tests/test_mde.py`).
 - `dde` and `tde` take `slew_rate=`, `timing=` and `TE=` (defaults: square lobes, no budget, the smallest TE: the
   sequences built so far are unchanged). A finite `slew_rate` gives every lobe ramps of `|G| / slew_rate` on top of
   `delta`, and the b-tensor is the sum of the pairs' trapezoid b (`tests/test_pair_plan.py`); `tde(bvalues=...)` then
