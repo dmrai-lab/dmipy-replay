@@ -1,10 +1,15 @@
 """The decode-band harness reports how a subprocess ended, and skips a forced BLAS core the host cannot run."""
+import importlib.util
 import signal
 import textwrap
+from pathlib import Path
 
 import pytest
 
+import decode_band_matrix as matrix
 from decode_band_matrix import cannot_run_blas_core, cpu_flags, describe_exit, run
+
+HERE = Path(__file__).resolve().parent
 
 
 def _script(tmp_path, body):
@@ -39,13 +44,56 @@ def test_describe_exit():
     assert describe_exit(-signal.SIGILL) == f"killed by SIGILL ({-signal.SIGILL})"
 
 
-@pytest.mark.parametrize("flags, expected", [
-    ({"sse2", "avx", "avx2", "fma"}, None),
-    ({"sse2", "avx", "fma"}, "the host CPU lacks avx2"),
-    ({"sse2"}, "the host CPU lacks avx2, fma"),
+@pytest.mark.parametrize("features, expected", [
+    ({"SSE2": True, "AVX2": True, "FMA3": True}, None),
+    ({"SSE2": True, "AVX2": True, "FMA3": False}, "numpy detects no fma on the host CPU"),
+    ({"SSE2": True}, "numpy detects no avx2, fma on the host CPU"),
+    (None, None),                                   # numpy does not say: do not skip, the run decides
 ])
-def test_the_forced_core_is_refused_by_name_where_the_flags_lack_it(flags, expected):
-    assert cannot_run_blas_core(flags) == expected
+def test_the_forced_core_is_refused_by_name_where_numpy_detects_none(features, expected):
+    assert cannot_run_blas_core(features) == expected
+
+
+def test_empty_cpuinfo_flags_do_not_decide_the_skip(monkeypatch):
+    """A container may mask /proc/cpuinfo; numpy's own detection decides."""
+    monkeypatch.setattr(matrix, "cpu_flags", lambda *a, **k: set())
+    monkeypatch.setattr(matrix, "cpu_features", lambda: {"AVX2": True, "FMA3": True})
+    assert cannot_run_blas_core() is None
+    monkeypatch.setattr(matrix, "cpu_features", lambda: None)
+    assert cannot_run_blas_core() is None
+
+
+def _collect_forced_core_cases(monkeypatch, features):
+    """Load a fresh copy of the real band module with numpy reporting ``features`` and return, per case name, the
+    reason its ``skipif`` marks give (``None`` where the case would run)."""
+    monkeypatch.setattr(matrix, "cpu_features", lambda: features)
+    spec = importlib.util.spec_from_file_location("_band_under_test", HERE / "test_decode_cross_setting_band.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    marks = [m for m in module.test_the_decode_moves_within_the_stated_band.pytestmark if m.name == "parametrize"]
+    assert len(marks) == 1
+    reasons = {}
+    for param in marks[0].args[1]:
+        skips = [m for m in param.marks if m.name == "skipif" and m.args[0]]
+        reasons[param.values[0]] = skips[0].kwargs["reason"] if skips else None
+    return module, reasons
+
+
+def test_the_real_parametrisation_runs_the_forced_cases_where_numpy_detects_avx2_and_fma(monkeypatch):
+    module, reasons = _collect_forced_core_cases(monkeypatch, {"AVX2": True, "FMA3": True})
+    assert set(reasons) == set(module.SETTINGS) and any("OPENBLAS_CORETYPE" in v for v in module.SETTINGS.values())
+    assert all(r is None for r in reasons.values())
+
+
+def test_the_real_parametrisation_skips_only_the_forced_cases_by_name_where_numpy_lacks_them(monkeypatch):
+    module, reasons = _collect_forced_core_cases(monkeypatch, {"AVX2": False, "FMA3": False})
+    forced = {n for n, s in module.SETTINGS.items() if "OPENBLAS_CORETYPE" in s}
+    assert forced and forced != set(module.SETTINGS)
+    for name, reason in reasons.items():
+        if name in forced:
+            assert reason.startswith(f"decode_band_blas_core_unsupported: {name}: ") and "avx2, fma" in reason
+        else:
+            assert reason is None
 
 
 def test_cpu_flags_reads_a_cpuinfo_file(tmp_path):

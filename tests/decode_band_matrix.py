@@ -42,7 +42,7 @@ def settings(dispatch):
 
 
 def cpu_flags(cpuinfo="/proc/cpuinfo"):
-    """The CPU flags of the host's first logical CPU (a set), or ``None`` where the host does not list them (not Linux)."""
+    """Diagnostics only (a failure message): the CPU flags of the host's first logical CPU (a set), or ``None`` where the host does not list them (not Linux)."""
     try:
         with open(cpuinfo) as f:
             for line in f:
@@ -53,14 +53,31 @@ def cpu_flags(cpuinfo="/proc/cpuinfo"):
     return None
 
 
-def cannot_run_blas_core(flags=None):
-    """Why this host cannot run OpenBLAS's forced ``Haswell`` kernels (they need AVX2 and FMA), or ``None`` when it
-    can, or when the host does not say (then the run itself decides)."""
-    flags = cpu_flags() if flags is None else flags
-    if flags is None:
+def cpu_features():
+    """The CPU features numpy itself detected (its ``__cpu_features__`` mapping, name -> bool), or ``None`` where this
+    numpy does not expose it. These are what a forced OpenBLAS core depends on, not the host's ``/proc/cpuinfo``,
+    which a container may empty or filter while numpy still sees the CPU."""
+    try:
+        from numpy._core._multiarray_umath import __cpu_features__ as features
+    except ImportError:
+        try:
+            from numpy.core._multiarray_umath import __cpu_features__ as features      # numpy < 2
+        except ImportError:
+            return None
+    return dict(features)
+
+
+_HOST = object()
+
+
+def cannot_run_blas_core(features=_HOST):
+    """Why this host cannot run OpenBLAS's forced ``Haswell`` kernels (they need AVX2 and FMA, as numpy names them
+    ``AVX2`` and ``FMA3``), or ``None`` when it can, or when numpy does not say (then the run itself decides)."""
+    features = cpu_features() if features is _HOST else features
+    if features is None:
         return None
-    missing = sorted({"avx2", "fma"} - flags)
-    return f"the host CPU lacks {', '.join(missing)}" if missing else None
+    missing = [name for name, key in (("avx2", "AVX2"), ("fma", "FMA3")) if not features.get(key)]
+    return f"numpy detects no {', '.join(missing)} on the host CPU" if missing else None
 
 
 def describe_exit(returncode):
@@ -86,7 +103,9 @@ def host_summary():
     except OSError:
         pass
     shown = "unlisted" if flags is None else ",".join(sorted(f for f in flags if f.startswith(("avx", "fma"))))
-    return f"cpu={model!r} flags={shown}"
+    feats = cpu_features()
+    seen = "unknown" if feats is None else ",".join(k for k in ("AVX2", "FMA3") if feats.get(k)) or "none"
+    return f"cpu={model!r} cpuinfo_flags={shown} numpy_detects={seen}"
 
 
 def run(setting, workdir, name, python=sys.executable, cases=CASES):
