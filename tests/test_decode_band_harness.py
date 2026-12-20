@@ -50,7 +50,7 @@ def test_describe_exit():
     ({"SSE2": True}, "numpy detects no avx2, fma on the host CPU"),
     (None, None),                                   # numpy does not say: do not skip, the run decides
 ])
-def test_the_forced_core_is_refused_by_name_where_numpy_detects_none(features, expected):
+def test_the_forced_core_is_refused_by_name_where_the_flags_lack_it(features, expected):
     assert cannot_run_blas_core(features) == expected
 
 
