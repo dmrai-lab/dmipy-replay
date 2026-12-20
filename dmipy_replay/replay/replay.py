@@ -1386,6 +1386,23 @@ class ReplayPack:
         w = np.asarray(self.spin_weights, np.float64)
         return w, P["pathway"] * P["ew"], planned(self._walker_phases(P, waveform), P["plan"])
 
+    def field_term_active(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None,
+                          tol=PLAN_TOL, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None):
+        """Whether :meth:`walker_phases` of ``waveform`` carries a susceptibility-field term: the pack's declared
+        field, the tissue's chi and the scanner's B0 resolve to a nonzero term (:func:`field_term`) AND the plan reads
+        a mode of it. That term does not scale with the gradient, so a phase read that assumes ``phi`` linear in the
+        gradient (:func:`~dmipy_replay.replay.orbit.phase_vectors`) must refuse when this is True. A refocused read
+        has no term to carry and answers False. Arguments as :meth:`walker_phases`."""
+        waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
+        view = self._at_tissue(tissue)
+        if view is not self:
+            return view.field_term_active(waveform, tissue=tissue, scanner=scanner, orientation=orientation,
+                                          compartment=compartment, tol=tol, K=K, modes=modes,
+                                          T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b)
+        P = self._prepare(waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
+                          read=dict(tol=tol, K=K, modes=modes), T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b)
+        return _field_term_active(P)
+
     def _check_weights(self, weights, P, orientation):
         """Validate a caller's per-position replay weights, and refuse the cases this route cannot serve.
 
@@ -1434,7 +1451,7 @@ class ReplayPack:
         :func:`~dmipy_replay.replay.study.walker_primitives` contracts, on every route and at every ``b``
         (dmipy-sim#484)."""
         phi = _band_phase(P, W=P.get("W"))                                            # (n_w, n_meas)
-        if P["B0"] is None or P["M_use"] == 0:                                       # a field term of zero (field_term), or a plan that reads no mode
+        if not _field_term_active(P):                                                # a field term of zero (field_term), or a plan that reads no mode
             return phi
         ch, b0_dir, B0, chi_aniso = P["ch"], P["b0_dir"], P["B0"], P["chi_aniso"]
         gm = ch.get("susceptibility_grid")
@@ -2505,6 +2522,12 @@ def _compile_continuous(X, dt_wf, K, T, t0, gyromagnetic_ratio=GAMMA):
     starting at ``t0`` -- what the pose routes contract one axis of the coefficients against."""
     from .compression import band_projection
     return gyromagnetic_ratio * band_projection(np.asarray(X, np.float64), float(dt_wf), float(T), int(K), t0=t0)[:, :, 0].T
+
+
+def _field_term_active(P):
+    """The one rule for a nonzero susceptibility-field term in a prepared read: B0 resolved (not zero, :func:`field_term`)
+    and a plan that reads at least one mode."""
+    return P["B0"] is not None and P["M_use"] != 0
 
 
 def _band_phase(P, W=None):
