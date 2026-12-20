@@ -11,11 +11,12 @@ Each case decodes the fixtures in a fresh process -- unset; ``OPENBLAS_CORETYPE=
 off (in the names the installed numpy accepts); both -- and asserts, for every decoded array, that its absolute
 difference to the unset run lies within the stated band times ``MARGIN``. A case first asserts its setting took
 effect (the dispatch targets gone, the BLAS core switched) and otherwise fails by name: it never passes vacuously.
-A host without AVX-512 has nothing to disable and is skipped by name.
+A host without AVX-512 has nothing to disable and is skipped by name; so is a host on which numpy detects no AVX2 or FMA for
+a case that forces OpenBLAS's ``Haswell`` kernels. A subprocess that dies is reported with its exit code or signal.
 """
 import pytest
 
-from decode_band_matrix import BLAS_CORE, abs_shift, array_class, run, settings
+from decode_band_matrix import BLAS_CORE, abs_shift, array_class, cannot_run_blas_core, run, settings
 
 #: the stated cross-CPU band, absolute: ``log_w``, and every served value. Every other decoded array (``bound``,
 #: ``qexp``, ``delta``, the second moments) is held to the served figure, the band's widest.
@@ -75,7 +76,15 @@ def _assert_took_effect(name, setting, env, base_env):
             f"OPENBLAS_CORETYPE={BLAS_CORE} ran {got['architecture']}")
 
 
-@pytest.mark.parametrize("name", list(SETTINGS))
+def _cases(why):
+    """Every setting; one that forces the BLAS core is skipped by name where ``why`` says the host cannot run it."""
+    return [pytest.param(n, marks=pytest.mark.skipif(
+        bool(why) and "OPENBLAS_CORETYPE" in SETTINGS[n],
+        reason=f"decode_band_blas_core_unsupported: {n}: OPENBLAS_CORETYPE={BLAS_CORE} cannot run here: {why}"))
+        for n in SETTINGS]
+
+
+@pytest.mark.parametrize("name", _cases(cannot_run_blas_core()))
 def test_the_decode_moves_within_the_stated_band(unset, workdir, name):
     base, base_env = unset
     setting = SETTINGS[name]
