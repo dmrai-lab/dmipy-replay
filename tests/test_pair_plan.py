@@ -135,7 +135,7 @@ def _calls(fn):
             for n in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(fn)))) if isinstance(n, ast.Call)}
 
 
-@pytest.mark.parametrize("name,pairs", [("pgse", 1), ("dde", 2), ("tde", 3)])
+@pytest.mark.parametrize("name,pairs", [("pgse", 1), ("ogse", 1), ("dde", 2), ("tde", 3)])
 def test_the_builders_run_through_the_shared_plan(monkeypatch, name, pairs):
     seen = []
     original = assemble.SpinEchoPairs.layout
@@ -146,6 +146,7 @@ def test_the_builders_run_through_the_shared_plan(monkeypatch, name, pairs):
 
     monkeypatch.setattr(assemble.SpinEchoPairs, "layout", spy)
     call = dict(pgse=lambda: dr.pgse(Z, 8e-3, 20e-3, bvalues=1e9, n_t=300),
+                ogse=lambda: dr.ogse(Z, 100.0, 0.02, bvalues=1e7, n_t=300),
                 dde=lambda: dr.dde(X, Y, 0.04, 8e-3, 20e-3, 10e-3, dt=DT),
                 tde=lambda: dr.tde(X, Y, Z, 0.04, 8e-3, 20e-3, 10e-3, dt=DT))[name]
     call()
@@ -154,7 +155,8 @@ def test_the_builders_run_through_the_shared_plan(monkeypatch, name, pairs):
 
 def test_only_the_plan_defines_a_pair():
     """pgse, dde, tde and mde place no block of their own: they hand their pairs to ``_spin_echo_pairs`` (directly or through
-    ``_grid_pairs`` / ``_mde_grid``), and nothing else in the module builds the pair assembler or a waveform for them."""
+    ``_grid_pairs`` / ``_mde_grid``), and nothing else in the module builds the pair assembler (``_play_pairs``, which
+    ``ogse`` calls too with its own lobe) or a waveform for them."""
     for name in ("pgse", "dde", "tde", "mde"):
         fn = getattr(builders, name)
         calls = _calls(fn)
@@ -168,5 +170,6 @@ def test_only_the_plan_defines_a_pair():
     module = ast.parse(inspect.getsource(builders))
     makers = {f.name for f in ast.walk(module) if isinstance(f, ast.FunctionDef)
               and any(isinstance(n, ast.Name) and n.id == "SpinEchoPairs" for n in ast.walk(f))}
-    assert makers == {"_spin_echo_pairs"}, makers
+    assert makers == {"_play_pairs"}, makers
+    assert "_play_pairs" in _calls(builders.ogse) and not _calls(builders.ogse) & {"SpinEchoPairs", "assemble"}
     assert not hasattr(builders, "_spin_echo_of_blocks")

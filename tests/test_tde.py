@@ -332,7 +332,7 @@ def test_matches_dde_when_the_third_pair_is_off():
     (dict(delta=7.1e-3), "tde: delta \\+ Delta must be an even multiple of dt"),
     (dict(mixing_time=0.0), "tde: mixing_time must be positive"),
     (dict(mixing_time=(1e-3, -1e-3)), "tde: mixing_time must be positive"),
-    (dict(mixing_time=(1e-3, 1e-3, 1e-3)), "tde: mixing_time must be a scalar or a pair"),
+    (dict(mixing_time=(1e-3, 1e-3, 1e-3)), "tde: mixing_time must be a scalar or one per gap"),
     (dict(mixing_time=1.05e-3), "tde: mixing_time must be a whole multiple of dt"),
     (dict(n3=(0.0, 0.0, 0.0)), "tde: n3 has a zero direction"),
     (dict(n2=(1.0, 0.0)), "tde: n2 must be"),

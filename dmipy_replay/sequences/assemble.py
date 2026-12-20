@@ -9,11 +9,13 @@ runs from t = 0 to TE, the PHYSICAL gradient, the schedule, the exact b, the ``E
 
 The assemblers:
 
-* :class:`SpinEcho` -- a 90, one 180 at TE/2, the echo at TE. Every row's block pair is centred on the 180:
-  the same block before and after it (what a scanner plays), which the 180 folds into ``G_eff = B, -B`` so
-  ``q(TE) = 0`` sample for sample. A row's own gap between its blocks (``Delta - delta - ramp`` for a PGSE, the
-  refocusing window for an OGSE) is kept; a TE longer than the minimum adds dead time symmetrically outside
-  the pair.
+* :class:`SpinEchoPairs` -- a 90, one 180 at TE/2, the echo at TE, with ``n_pairs`` lobe pairs (one is a PGSE or an
+  OGSE, two a DDE, three a TDE). A pair is centred on the 180 (one pair, or the middle of an odd count): the same
+  block before and after it (what a scanner plays), which the 180 folds into ``G_eff = B, -B`` so ``q(TE) = 0``
+  sample for sample. A row's own gap between its blocks (``Delta - delta - ramp`` for a PGSE, the refocusing window
+  for an OGSE) is kept; a TE longer than the minimum adds dead time symmetrically outside the pairs. The lobe's
+  SHAPE is the caller's sampler; where the pairs go, their gaps, the 180's window, the budget and TE are this class's,
+  once. (:func:`SpinEcho` is its one-pair form.)
 * :class:`StimulatedEcho` -- a 90, a store, a recall; no 180. The block before the store and the same block
   after the recall, with the time transverse before the store equal to the time transverse after the recall
   (the stimulated echo's analogue of a 180 at TE/2, so the static field refocuses at the echo) and the mixing
@@ -25,7 +27,7 @@ The assemblers:
   (Carr-Purcell either way in ``G_eff``); each contiguous stretch is one lobe with its own ramps.
 * :class:`PreparedEchoTrain` -- a diffusion preparation whose own echo forms at ``TE_prep``, then ``n_echoes``
   refocusing pulses of ``beta_deg`` every ``TE_echo``. The encoding sits either side of the preparation's 180
-  exactly as :class:`SpinEcho` places it; the train carries no gradient of its own, and what separates its
+  exactly as :class:`SpinEchoPairs` places a single pair; the train carries no gradient of its own, and what separates its
   coherence pathways is the crusher the builder declares. This is the shape a diffusion-weighted fast spin
   echo plays, and what :func:`~dmipy_replay.sequences.builders.splice` is built on.
 
@@ -58,7 +60,7 @@ from ..acquisition.waveforms import b_from_gradient
 
 __all__ = ["trapezoid", "trapezoid_train", "cosine", "sine", "bipolar", "axis_pairs",
            "SpinEcho", "SpinEchoPairs", "StimulatedEcho", "GradientEcho", "EchoTrain", "PreparedEchoTrain",
-           "assemble", "ramp_of", "pair_timings"]
+           "assemble", "ramp_of", "pair_timings", "refocus_window"]
 
 _B_ITER = 16          # ramp iterations of a builder that solves its own ramp (the FEXI filter block)
 _B_RTOL = 1e-10       # the b-target tolerance: a build is settled when its scale to the target is within it of 1
@@ -285,6 +287,12 @@ def _dur(timing, which):
     return 0.0 if timing is None else float(getattr(timing, which))
 
 
+def refocus_window(timing):
+    """The 180's window of a timing budget, seconds (``0.0`` without one): the gap a pair needs to hold the pulse, which a
+    builder whose blocks sit "against the refocusing window" (an OGSE without a ``Delta``) asks the plan for."""
+    return _dur(timing, "t_refocus")
+
+
 def _steps_before(t, dt):
     """How many steps ``[k dt, (k + 1) dt)`` end by time ``t``: the exclusive end index of a block that must be
     over by ``t``."""
@@ -297,7 +305,7 @@ def _first_step_at(t, dt):
 
 
 def _margin_cap(dt, end1_idx, start2_idx, lead, tail_bound):
-    """The largest shared length (samples) a :class:`SpinEcho`-style block pair -- one ``end``-anchored at the
+    """The largest shared length (samples) a spin echo's single block pair -- one ``end``-anchored at the
     grid index ``end1_idx`` (against the 180's gap), the other ``start``-anchored at ``start2_idx`` (against
     the same gap, on the far side) -- may have without either block's OWN far edge landing inside a budget's
     lead-in (block 1's start, against ``lead``) or readout-tail (block 2's end, against ``tail_bound``) dead
@@ -305,7 +313,7 @@ def _margin_cap(dt, end1_idx, start2_idx, lead, tail_bound):
 
     The near edge of each block (the 180's gap) is already grid-safe (``_steps_before`` / ``_first_step_at``
     round towards it); a block's LENGTH is rounded independently by its shape, and on whichever margin binds
-    with zero continuous slack (:meth:`SpinEcho.te_min`'s ``2 * max(lead, tail)``) the two roundings do not
+    with zero continuous slack (:meth:`SpinEchoPairs.te_min`'s ``2 * max(lead, tail)``) the two roundings do not
     cancel, so the discretised block can land up to about one sample past that edge (dmipy-replay#645) -- a
     genuine overlap with the dead window, not mere rounding. Both blocks are capped to the SAME length here
     (never lengthened, only shortened); :func:`assemble`'s placement loop is the one that then keeps them
@@ -325,37 +333,20 @@ def _margin_cap(dt, end1_idx, start2_idx, lead, tail_bound):
 # block's (already-truncated) array, not a second independent slice (`assemble()`'s loop, dmipy-replay#645).
 
 
-class SpinEcho:
-    """90 at 0, 180 at TE/2, echo at TE; each row's block pair centred on the 180 with its own ``gap``."""
+def _about_the_180(half, gap, cap=None):
+    """The placement of ONE lobe pair around the 180 at ``half``: the first lobe ends against the 180's gap, the second
+    starts after it (``cap``: the margin cut of :func:`_margin_cap`). Every spin echo, a preparation's included, places a
+    centred pair here and nowhere else."""
+    return [("end", half - gap / 2.0, 1.0, cap), ("start", half + gap / 2.0, 1.0, cap)]
 
-    truncates_to_margin = True            # an explicit TE's block pair is cut to the budget's margin (_margin_cap)
 
-    def __init__(self, gap, timing=None):
-        self.gap = gap                    # callable (m, g) -> seconds between the two blocks
-        self.timing = timing
-
-    def te_min(self, spans, g):
-        gaps = np.array([self.gap(m, g[m]) for m in range(len(spans))])
-        if np.any(gaps < -_EPS_T):
-            raise ValueError("the two encoding blocks overlap: Delta is shorter than the lobe with its ramp")
-        if self.timing is not None and np.any(gaps < self.timing.t_refocus - _EPS_T):
-            raise ValueError(f"the gap between the blocks, {float(np.min(gaps))*1e3:.3f} ms, is narrower than the "
-                             f"refocusing window {self.timing.t_refocus*1e3:.3f} ms: the 180 does not fit")
-        return float(np.max(2.0 * spans + gaps)) + 2.0 * max(_lead(self.timing), _tail(self.timing))
-
-    def layout(self, spans, g, TE, dt, n_t):
-        schedule = (self.timing.rf_events(TE) if self.timing is not None else
-                    RFSchedule([RFEvent(0.0, 90, 'Mz→Mxy'), RFEvent(TE / 2.0, 180, 'refocus')]))
-        placements = []
-        for m, span in enumerate(spans):
-            gap = self.gap(m, g[m])
-            end1, start2 = TE / 2.0 - gap / 2.0, TE / 2.0 + gap / 2.0
-            cap = None
-            if self.timing is not None:
-                cap = _margin_cap(dt, _steps_before(end1, dt), _first_step_at(start2, dt),
-                                  _lead(self.timing), TE - _tail(self.timing))
-            placements.append([("end", end1, 1.0, cap), ("start", start2, 1.0, cap)])
-        return schedule, placements
+def _pair_cap(timing, gap, half, TE, dt):
+    """The margin cut of a single pair centred on the 180 at ``half`` of a spin echo of echo time ``TE``: ``None`` without
+    a timing budget."""
+    if timing is None:
+        return None
+    return _margin_cap(dt, _steps_before(half - gap / 2.0, dt), _first_step_at(half + gap / 2.0, dt),
+                       _lead(timing), TE - _tail(timing))
 
 
 class SpinEchoPairs:
@@ -372,8 +363,10 @@ class SpinEchoPairs:
     The assembler works on SUB-ROWS: row ``s = m * n_pairs + k`` is pair ``k`` of measurement ``m``, with its own
     direction, lobe, gap and amplitude, so every pair has its own ramps and its own target b. ``gap(s, g)`` is the time between the
     lobes of sub-row ``s`` at amplitude ``g``; ``mixing(m, j)`` the mixing time after pair ``j`` of measurement ``m``.
-    A single pair keeps :class:`SpinEcho`'s placement and margin cuts exactly; for several pairs a block that does not
-    fit between the budget's windows is refused rather than cut (a cut would unbalance its pair).
+    A single pair is cut to the budget's margin when its block does not fit between the windows (:func:`_pair_cap`); for
+    several pairs a block that does not fit is refused rather than cut (a cut would unbalance its pair). The lobe is
+    whatever shape the caller samples (a trapezoid, an OGSE's oscillating block): placement, gaps, the 180's window, the
+    budget and TE are this class's, once.
     """
 
     def __init__(self, n_pairs, gap, mixing=None, timing=None, pad=0.0):
@@ -440,20 +433,15 @@ class SpinEchoPairs:
         for m in range(len(spans) // n):
             length, mix = self._chains(spans, g, m)
             base = m * n                                   # sub-row of pair k is base + k
-            if n == 1:                                     # a PGSE: the SpinEcho placement, cut to the budget's margin
+            if n == 1:                                     # one pair: centred on the 180, cut to the budget's margin
                 gap = self.gap(base, g[base])
-                end1, start2 = half - gap / 2.0, half + gap / 2.0
-                cap = None
-                if self.timing is not None:
-                    cap = _margin_cap(dt, _steps_before(end1, dt), _first_step_at(start2, dt),
-                                      _lead(self.timing), TE - _tail(self.timing))
-                placements[base] = [("end", end1, 1.0, cap), ("start", start2, 1.0, cap)]
+                placements[base] = _about_the_180(half, gap, _pair_cap(self.timing, gap, half, TE, dt))
                 continue
             if n % 2:                                      # the middle pair straddles the 180: same sign physically
                 gap = self.gap(base + c, g[base + c])
                 left_edge = half - gap / 2.0 - spans[base + c]
                 right_edge = half + gap / 2.0 + spans[base + c]
-                placements[base + c] = [("end", half - gap / 2.0, 1.0, None), ("start", half + gap / 2.0, 1.0, None)]
+                placements[base + c] = _about_the_180(half, gap)
                 first_left, first_right = c - 1, c + 1
             else:                                          # the 180 is the midpoint of the mixing time after pair c
                 left_edge, right_edge = half - mix[c] / 2.0, half + mix[c] / 2.0
@@ -477,6 +465,11 @@ class SpinEchoPairs:
                 placements[s] = [("start", start1, -1.0, None), ("start", start2, 1.0, None)]
                 edge = start2 + spans[s]
         return schedule, placements
+
+
+def SpinEcho(gap, timing=None):
+    """The one-pair :class:`SpinEchoPairs` (kept for callers that named it): ``gap(m, g)`` seconds between the two blocks."""
+    return SpinEchoPairs(1, gap, timing=timing)
 
 
 class StimulatedEcho:
@@ -538,7 +531,7 @@ class PreparedEchoTrain:
     """A diffusion preparation, then a refocusing train: what a diffusion-weighted fast spin echo plays.
 
     90 at 0 and the preparation's 180 at ``te_prep / 2``, with an encoding block either side of it exactly as
-    :class:`SpinEcho` places them, so the preparation's own echo forms at ``te_prep``; then ``n_echoes``
+    :class:`SpinEchoPairs` places a single pair, so the preparation's own echo forms at ``te_prep``; then ``n_echoes``
     refocusing pulses of ``beta_deg`` about ``refocus_axis_deg``, one every ``TE_echo``, so an echo forms
     halfway between consecutive pulses. ``TE_prep`` is the preparation's own echo, as a
     :class:`StimulatedEcho`'s ``TM`` is its own mixing time, and the last echo is then
@@ -561,7 +554,7 @@ class PreparedEchoTrain:
         self.timing = timing
 
     def te_min(self, spans, g):
-        prep = SpinEcho(self.gap, self.timing).te_min(spans, g)
+        prep = SpinEchoPairs(1, self.gap, timing=self.timing).te_min(spans, g)
         if self.TE_prep < prep - _EPS_T:
             raise ValueError(f"TE_prep = {self.TE_prep*1e3:.3f} ms is below the {prep*1e3:.3f} ms the "
                              "preparation's blocks, their gap and its pulse windows need")
@@ -592,8 +585,7 @@ class PreparedEchoTrain:
                        duration_s=w) for k in range(self.n_echoes)]
         placements = []
         for m, span in enumerate(spans):
-            gap = self.gap(m, g[m])
-            placements.append([("end", te_prep / 2.0 - gap / 2.0, 1.0), ("start", te_prep / 2.0 + gap / 2.0, 1.0)])
+            placements.append(_about_the_180(te_prep / 2.0, self.gap(m, g[m])))
         return RFSchedule(ev), placements
 
 
@@ -905,9 +897,13 @@ def _block_onset_separation(G, dirs, dt, bounds, square):
 
 
 def _pair_sum_sequence(G, rows, sign, dt, schedule, te, te_min, te_auto, *, family, build_spec, timing, slew, unrepresentable,
-                       amplitudes=None):
+                       amplitudes=None, bounds=None):
     """The sequence of the sum of each group's rows (the pairs of one measurement), as a b-tensor encoding states it:
-    the b of the played sum, the echo time (the floor, when TE was asked for), the unit z direction of a b-tensor waveform."""
+    the b of the played sum, the echo time (the floor, when TE was asked for), the unit z direction of a b-tensor waveform.
+
+    With ``amplitudes`` (and the placement ``bounds`` of every row's blocks) the build record states each pair AS ASSEMBLED,
+    each ``(n_measurements, n_pairs)``: the amplitude it was played at, the b of the samples it plays, and the time of its
+    first sample (the start of the first block the plan placed for it, ramps and budget included)."""
     rows = np.asarray(rows, int)
     n_g = int(rows.max()) + 1
     total = np.zeros((n_g,) + G.shape[1:])
@@ -915,10 +911,12 @@ def _pair_sum_sequence(G, rows, sign, dt, schedule, te, te_min, te_auto, *, fami
         total[m] += G[s]
     played = np.asarray(total, np.float32)
     record: Any = None
-    if amplitudes is not None:                       # the amplitude and b each pair was played at, (n_measurements, n_pairs)
+    if amplitudes is not None:
         shape = (n_g, len(rows) // n_g)
+        first = np.array([min(start for start, _ in blocks) for blocks in bounds], np.float64)
         record = dict(pair_gradient_strengths=np.asarray(amplitudes, np.float64).reshape(shape),
-                      pair_bvalues=b_from_gradient(np.asarray(G, np.float32) * sign, dt).reshape(shape))
+                      pair_bvalues=b_from_gradient(np.asarray(G, np.float32) * sign, dt).reshape(shape),
+                      pair_starts_s=(first * dt).reshape(shape))
     try:
         with np.errstate(over="raise", invalid="raise"):
             b_out = b_from_gradient(played * sign, dt)
@@ -940,7 +938,7 @@ def _pair_sum_sequence(G, rows, sign, dt, schedule, te, te_min, te_auto, *, fami
 def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_strengths=None, sample=None,
              fill=None, TE=None, n_t=1000, slew_rate=np.inf, family, build_spec, encoding=None, state_q=False,
              state_pair=False, timing=None, cuttable=True, grid_dt=None, rows=None, signed=False,
-             unrepresentable=None, state_amplitudes=False):
+             unrepresentable=None, state_pairs=False):
     """Build a validated :class:`ScannerSequence` from an assembler and a shape.
 
     ``span(m, g)`` is row ``m``'s block duration at amplitude ``g``; ``sample(m, g, dt)`` its unit block, ``(n,)``
@@ -973,8 +971,8 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
     the rows are pairs of ONE measurement each: the sequence returned sums every group's pairs and states the
     b-tensor encoding of the sum (its b, TE and directions only: the timings and amplitude of one pair
     are not one number for several), as a precomputed b-tensor waveform is; a b or TE that is not a finite
-    float64 number is refused with ``unrepresentable``; ``state_amplitudes`` adds the amplitude and the b each pair
-    was played at to ``build_record``.
+    float64 number is refused with ``unrepresentable``; ``state_pairs`` adds each pair as assembled to ``build_record``: the
+    amplitude it was played at, the b of its samples and the time of its first sample.
     """
     dirs = np.asarray(gradient_directions, dtype=np.float64)
     if dirs.ndim == 1:
@@ -1051,8 +1049,7 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
                 else:
                     i0 = _steps_before(where, dt) - blk.shape[0]
                 _place(G, m, i0, factor * amp[m] * blk)
-                if state_block:
-                    bounds[m].append((i0, i0 + len(blk)))
+                bounds[m].append((i0, i0 + len(blk)))
         sign = schedule.sign(np.arange(n) * dt)[None, :, None]
         return G, dt, schedule, sign, bounds
 
@@ -1135,7 +1132,7 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
     if rows is not None:
         return _pair_sum_sequence(G, rows, sign, dt, schedule, te, te_min, TE is None, family=family, build_spec=build_spec,
                                   timing=timing, slew=None if square else slew, unrepresentable=unrepresentable,
-                                  amplitudes=g if state_amplitudes else None)
+                                  amplitudes=g if state_pairs else None, bounds=bounds)
     b_out = b_from_gradient(G * sign, dt) if b_target is None else b_target
     extra = {} if encoding is None else dict(encoding(g_ramp, te, te_min))     # the ramps as played: g_ramp / slew
     q = _peak_q(G * sign, dirs, dt) if state_q else None

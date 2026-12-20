@@ -29,6 +29,18 @@ the project follows [Semantic Versioning](https://semver.org/).
   a pair. `pgse` is byte-identical to before; `dde` and `tde` are value-identical (the stored `G` differs only in the sign
   bit of zero samples, `-0.0` against `+0.0`, and every other field is byte-identical), swept in
   `tests/test_pairs_identity.py`.
+- `ogse` (every shape) is a pair of the same plan: its lobe is the oscillating block, so the placement, the gap checks,
+  the 180's window, the timing budget and TE exist once; the whole-lobe and sine whole-step rules stay in its sampler. Its
+  outputs are byte-identical to before, in every shape (swept against the previous release in `tests/test_pairs_identity.py`).
+  `sequences.assemble.SpinEcho` is now the one-pair `SpinEchoPairs`.
+- The `dde`, `tde` and `mde` rules for a pair on a `dt` grid (whole steps, `delta <= Delta`, positive mixing, the 180 on a
+  sample) are stated once, and one test refuses a builder that places a lobe or checks a gap of its own
+  (`tests/test_one_plan_guard.py`).
+- The `build_record` of `tde` and `mde` states each pair as assembled: `pair_starts_s` is the time of its first played
+  sample (ramps, budget and TE included; a list of `N`, or `(n_measurements, N)` when ramps place a batch's measurements
+  differently), `b_per_pair` the b of the samples it plays (stated for every slew rate, not only for a `bvalues` target;
+  it was the closed-form square b, to which it agrees within 1e-7 relative).
+- The `dde` and `tde` build specs carry `slew_rate`, `timing` and `TE`, so `instantaneous()` rebuilds the call it was given.
 - `constant_gradient(G, T, *, n_echoes=1, refocus=True, allow_unrefocused=False, gradient_directions=None,
   n_t_per_echo=100)`: a steady gradient `G` (T/m) held from the 90 at t = 0 to the echo at `T`, the 180 at `T / 2`
   (the classic steady-gradient spin echo); `n_echoes > 1` is the Carr-Purcell / CPMG train of it over the total time
