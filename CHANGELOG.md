@@ -17,6 +17,11 @@ the project follows [Semantic Versioning](https://semver.org/).
 - `dde(n1, n2, G, delta, Delta, mixing_time, *, dt)`: double diffusion encoding, two PGSE blocks along `n1` and `n2`
   separated by a mixing time, with the 180 in the middle of the mixing time. Its b-tensor is
   `b1 n1 n1^T + b2 n2 n2^T` (no cross term) and it returns the same `ScannerSequence` as the other builders.
+- `tde(n1, n2, n3, G, delta, Delta, mixing_time, *, dt, bvalues=None)`: triple diffusion encoding, three PGSE pairs along
+  `n1`, `n2`, `n3` with a mixing time between each two (`mixing_time` is a scalar or a pair), the 180 at the centre of
+  the middle pair. Each pair's amplitude is stated as `G` or as its `b` (`bvalues=`, with `G=None`). Its b-tensor is
+  `sum_k b_k n_k n_k^T` (no cross term, no dependence on the mixing times). Family `'tde'`; `build_record` states the
+  timings, the 180, TE and the b per pair as built. Refusals name `tde` and the argument.
 
 ## [0.3.4] - 2026-12-07
 
