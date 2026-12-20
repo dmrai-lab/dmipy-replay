@@ -153,12 +153,12 @@ def test_the_builders_run_through_the_shared_plan(monkeypatch, name, pairs):
 
 
 def test_only_the_plan_defines_a_pair():
-    """pgse, dde and tde place no block of their own: they hand their pairs to ``_spin_echo_pairs`` (directly or through
-    ``_grid_pairs``), and nothing else in the module builds the pair assembler or a waveform for them."""
-    for name in ("pgse", "dde", "tde"):
+    """pgse, dde, tde and mde place no block of their own: they hand their pairs to ``_spin_echo_pairs`` (directly or through
+    ``_grid_pairs`` / ``_mde_grid``), and nothing else in the module builds the pair assembler or a waveform for them."""
+    for name in ("pgse", "dde", "tde", "mde"):
         fn = getattr(builders, name)
         calls = _calls(fn)
-        assert calls & {"_spin_echo_pairs", "_grid_pairs"}, f"{name} does not call the shared pair plan"
+        assert calls & {"_spin_echo_pairs", "_grid_pairs", "_mde_grid"}, f"{name} does not call the shared pair plan"
         assert not calls & {"SpinEchoPairs", "assemble", "from_btensor_waveform", "zeros", "zeros_like", "full", "empty",
                             "trapezoid", "bipolar"}, f"{name} places a block by hand: {sorted(calls)}"
         tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
