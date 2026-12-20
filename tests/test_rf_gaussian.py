@@ -83,9 +83,19 @@ def test_narrow_sigma_stays_finite_and_exact(duration):
     assert np.degrees(np.arctan2(np.abs(mxy[0]), mz[0])) == pytest.approx(20.0, abs=1e-6)
 
 
-def test_unrepresentable_sigma_is_refused_by_name():
-    with pytest.raises(ValueError, match="too narrow"):
-        B1Pulse.gaussian(1e-3, DT, flip_deg=20.0, sigma=1e-320)
+def test_sub_dwell_sigma_has_exactly_symmetric_central_pair():
+    p = B1Pulse.gaussian(1e-3, DT, flip_deg=20.0, sigma=1e-12)
+    np.testing.assert_array_equal(p.b1, p.b1[::-1])
+    assert p.b1[249].real > 0
+
+
+@pytest.mark.parametrize("sigma", [1e-161, 1e-320])
+@pytest.mark.parametrize("n, central", [(499, [249]), (500, [249, 250])])
+def test_extreme_sigma_concentrates_flip_in_nearest_samples(sigma, n, central):
+    p = B1Pulse.gaussian(n * DT, DT, flip_deg=20.0, sigma=sigma)
+    np.testing.assert_array_equal(np.flatnonzero(p.b1), central)
+    np.testing.assert_array_equal(p.b1, p.b1[::-1])
+    assert p.nominal_flip_deg == pytest.approx(20.0, rel=1e-12)
 
 
 @pytest.mark.parametrize("duration, dt, name", [

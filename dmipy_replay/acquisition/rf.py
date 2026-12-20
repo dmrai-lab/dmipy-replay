@@ -196,9 +196,10 @@ class B1Pulse:
         ``|Mxy(f)| ≈ flip * exp(-2 pi^2 sigma^2 f^2)`` for a pulse many sigma long (untruncated
         approximation).
 
-        The weights are normalised by the largest one in the log domain, so a width far below
-        ``dt`` stays finite and the flip stays exact.  A width so narrow that the exponent itself
-        overflows is refused with a ``ValueError``."""
+        Normalising relative to the nearest midpoint keeps its weight at one for every positive
+        finite ``sigma``.  For widths far below ``dt``, the other weights round to zero and the
+        full flip is carried by the central sample (odd raster) or shared equally by the two
+        central samples (even raster)."""
         if (sigma is None) == (time_bandwidth is None):
             raise ValueError("gaussian needs exactly one of sigma or time_bandwidth")
         duration, dt = float(duration), float(dt)
@@ -216,13 +217,13 @@ class B1Pulse:
         sigma = float(sigma)
         if not (np.isfinite(sigma) and sigma > 0):
             raise ValueError("sigma must be positive and finite")
-        t = (np.arange(n) + 0.5) * dt - 0.5 * n * dt
-        with np.errstate(over="ignore"):        # a z so large it overflows is refused below
-            logw = -0.5 * (t / sigma) ** 2
-        top = np.max(logw)
-        if not np.isfinite(top):
-            raise ValueError(f"sigma {sigma} s is too narrow for dt {dt} s: the weights are not representable")
-        env = np.exp(logw - top)          # largest weight is exactly 1; the rest underflow only where they are negligible
+        t = np.abs((np.arange(n) - (n - 1) / 2) * dt)
+        nearest = t.min()
+        # Factor t**2 - nearest**2 before dividing by sigma. Separate square roots
+        # keep the product in units of time, with an exact zero at the nearest samples.
+        distance = np.sqrt(t - nearest) * np.sqrt(t + nearest)
+        with np.errstate(over="ignore", under="ignore"):  # tails below floating-point range vanish
+            env = np.exp(-0.5 * (distance / sigma) ** 2)
         amp = np.deg2rad(float(flip_deg)) / (GAMMA * np.sum(env) * dt)      # T, exact for the discretised area
         pulse = cls.from_samples(env * amp * np.exp(1j * np.deg2rad(phase_deg)), dt, label=label)
         pulse.flip_deg = float(flip_deg)
