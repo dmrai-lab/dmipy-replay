@@ -697,11 +697,11 @@ def constant_gradient(G, T, *, n_echoes=1, refocus=True, allow_unrefocused=False
     n_echoes = int(float(n_echoes))
     if n_echoes < 1:
         raise ValueError(f"constant_gradient: n_echoes must be at least 1, got {n_echoes}")
-    if (isinstance(n_t_per_echo, bool) or not isinstance(n_t_per_echo, numbers.Real) or not float(n_t_per_echo).is_integer()
-            or n_t_per_echo < 2 or int(n_t_per_echo) % 2):
+    whole = not isinstance(n_t_per_echo, bool) and isinstance(n_t_per_echo, numbers.Real) and float(n_t_per_echo).is_integer()
+    n_per = int(float(n_t_per_echo)) if whole else 0
+    if n_per < 2 or n_per % 2:
         raise ValueError(f"constant_gradient: n_t_per_echo must be an even whole number of at least 2 samples per echo "
                          f"interval (the 180 falls on a sample boundary), got {n_t_per_echo!r}")
-    n_per = int(n_t_per_echo)
     if not refocus and n_echoes != 1:
         raise ValueError(f"constant_gradient: n_echoes={n_echoes} needs refocus=True (a train is a train of 180s)")
     if not refocus and not allow_unrefocused:
