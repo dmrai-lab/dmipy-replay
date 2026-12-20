@@ -165,15 +165,41 @@ def _slab_seq(Gs, tau):
     return tde(*dirs, Gs, 4e-3, 12e-3, tau, dt=SLAB_DT)
 
 
+def _hand_pair_waveforms(Gs, tau, n_t, dt=SLAB_DT, delta=4e-3, Delta=12e-3):
+    """The three single-pair effective-gradient waveforms along x, assembled by hand on the grid of a TDE sequence of
+    ``n_t`` samples, WITHOUT calling ``tde()``. Pair k alone carries amplitude ``Gs[k]``; its first effective lobe
+    points along ``+x`` (pairs 1 and 3) or ``-x`` (pair 2), the second is the opposite, width ``delta`` and onsets
+    ``Delta`` apart. Pair 1 starts at sample 1 plus the dead time that the longer mixing time puts in front of it;
+    pair 2 starts ``tau[0]`` and pair 3 ``tau[1]`` after the previous pair ends."""
+    n_d, n_D = round(delta / dt), round(Delta / dt)
+    n_tau = [round(t / dt) for t in tau]
+    start1 = 1 + max(n_tau) - n_tau[0]
+    starts = [start1, start1 + n_D + n_d + n_tau[0]]
+    starts.append(starts[1] + n_D + n_d + n_tau[1])
+    waves = []
+    for k, (G, sign) in enumerate(zip(Gs, (1.0, -1.0, 1.0))):
+        g = np.zeros(n_t)
+        g[starts[k]:starts[k] + n_d] = sign * G
+        g[starts[k] + n_D:starts[k] + n_D + n_d] = -sign * G
+        waves.append(g)
+    return waves
+
+
 def test_long_mixing_time_signal_is_the_product_of_three_single_encodings():
+    """Mixing-time condition: both gaps between the pairs far exceed the pore's diffusion time, a^2 / (pi^2 D)
+    (here 10 and 12 a^2 / D, i.e. ~99 and ~118 a^2 / (pi^2 D)); then the spins forget their position between pairs
+    and E_TDE = E1 E2 E3. The reference E_k are solved from hand-assembled single-pair waveforms, not from tde()."""
     Gs = SLAB_GS
+    tau = (1.0, 1.2)
     slab = Slab(A_SLAB, D_SLAB)
-    seq = _slab_seq(Gs, (1.0, 1.2))                                # 10 and 12 a^2/D
+    t_pore = A_SLAB ** 2 / (np.pi ** 2 * D_SLAB)
+    assert min(tau) > 50 * t_pore                                  # both mixing times >> a^2 / (pi^2 D)
+    seq = _slab_seq(Gs, tau)
+    waves = _hand_pair_waveforms(Gs, tau, seq.G_eff.shape[1])
+    # the hand-built pairs add up to the very waveform the builder made: the layout is independent but identical
+    np.testing.assert_allclose(sum(waves), seq.G_eff[0, :, 0], atol=1e-6)
     E = slab.signal(seq.G_eff[0, :, 0], SLAB_DT)
-    singles = []
-    for k, G in enumerate(Gs):
-        one = _slab_seq(tuple(G if j == k else 0.0 for j in range(3)), (1.0, 1.2))
-        singles.append(slab.signal(one.G_eff[0, :, 0], SLAB_DT))
+    singles = [slab.signal(w, SLAB_DT) for w in waves]
     # the single encodings must actually attenuate, or the product is a vacuous check
     assert all(0.05 < s < 0.95 for s in singles), singles
     np.testing.assert_allclose(E, np.prod(singles), rtol=1e-6)
