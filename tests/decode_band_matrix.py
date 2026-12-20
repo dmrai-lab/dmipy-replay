@@ -7,6 +7,7 @@ count being one more coordinate a custody record pins.
 """
 import json
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -40,17 +41,68 @@ def settings(dispatch):
             "both": {"OPENBLAS_CORETYPE": BLAS_CORE, "NPY_DISABLE_CPU_FEATURES": off}}
 
 
-def run(setting, workdir, name, python=sys.executable):
+def cpu_flags(cpuinfo="/proc/cpuinfo"):
+    """The CPU flags of the host's first logical CPU (a set), or ``None`` where the host does not list them (not Linux)."""
+    try:
+        with open(cpuinfo) as f:
+            for line in f:
+                if line.split(":")[0].strip() in ("flags", "Features"):
+                    return set(line.split(":", 1)[1].split())
+    except OSError:
+        return None
+    return None
+
+
+def cannot_run_blas_core(flags=None):
+    """Why this host cannot run OpenBLAS's forced ``Haswell`` kernels (they need AVX2 and FMA), or ``None`` when it
+    can, or when the host does not say (then the run itself decides)."""
+    flags = cpu_flags() if flags is None else flags
+    if flags is None:
+        return None
+    missing = sorted({"avx2", "fma"} - flags)
+    return f"the host CPU lacks {', '.join(missing)}" if missing else None
+
+
+def describe_exit(returncode):
+    """``exit code N`` or, for a process a signal ended (a negative return code), ``killed by signal SIGSEGV (-11)``."""
+    if returncode < 0:
+        try:
+            name = signal.Signals(-returncode).name
+        except ValueError:
+            name = f"signal {-returncode}"
+        return f"killed by {name} ({returncode})"
+    return f"exit code {returncode}"
+
+
+def host_summary():
+    """The host's CPU model and the flags that decide the kernels in play, for a failure message."""
+    model, flags = "unknown", cpu_flags()
+    try:
+        with open("/proc/cpuinfo") as f:
+            for line in f:
+                if line.startswith("model name"):
+                    model = line.split(":", 1)[1].strip()
+                    break
+    except OSError:
+        pass
+    shown = "unlisted" if flags is None else ",".join(sorted(f for f in flags if f.startswith(("avx", "fma"))))
+    return f"cpu={model!r} flags={shown}"
+
+
+def run(setting, workdir, name, python=sys.executable, cases=CASES):
     """Decode the fixtures in a fresh process under ``setting``; return ``(arrays, environment)``."""
     env = {k: v for k, v in os.environ.items() if k not in CLEARED}
     env.update(PINNED)
     env.update(setting)
     workdir = Path(workdir)
     out = workdir / f"{name}.npz"
-    p = subprocess.run([python, str(CASES), str(out), str(workdir / "scratch")], env=env, cwd=str(workdir),
-                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    # faulthandler: a crash in native code (SIGSEGV, SIGILL, SIGBUS, SIGABRT) leaves a traceback on stderr, not nothing
+    p = subprocess.run([python, "-X", "faulthandler", str(cases), str(out), str(workdir / "scratch")], env=env,
+                       cwd=str(workdir), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     if p.returncode:
-        raise RuntimeError(f"decode_band_run_failed: {name}: {p.stderr[-3000:]}")
+        raise RuntimeError(f"decode_band_run_failed: {name}: {describe_exit(p.returncode)}; "
+                           f"{host_summary()}; setting={setting}; stdout tail={p.stdout[-500:]!r}; "
+                           f"stderr tail={p.stderr[-3000:]!r}")
     with np.load(out) as z:
         arrays = {k: z[k] for k in z.files}
     env_meta = json.loads(bytes(arrays.pop("_meta/env")).decode())
