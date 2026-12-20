@@ -113,6 +113,7 @@ def test_the_train_has_n_refocusing_pulses_and_n_echoes_and_agrees_with_cpmg():
     assert seq.refocusing_residual < 1e-6
 
 
+@pytest.mark.filterwarnings("ignore:constant_gradient:UserWarning")      # the unrefocused builds warn by design
 def test_the_grid_truncation_has_the_stated_order():
     G, T = 0.5, 0.032
     exact = GAMMA ** 2 * G ** 2 * T ** 3 / 12.0
