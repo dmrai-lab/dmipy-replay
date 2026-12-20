@@ -898,7 +898,7 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
                 with np.errstate(all="ignore"), warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     assemble(assembler, **{**call, "n_t": cand, "_hint": False})
-            except Exception:
+            except (ArithmeticError, LookupError, TypeError, ValueError):  # a failed probe: this candidate does not work
                 continue
             return f"; at this TE (TE = {te*1e3:.6f} ms), n_t={cand} would make it whole" if fixed else \
                 f"; with this call's other arguments, n_t={cand} builds"
