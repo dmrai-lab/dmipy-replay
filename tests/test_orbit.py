@@ -1,0 +1,238 @@
+"""The closed-form symmetry-orbit averages of a walker's phase read (:mod:`dmipy_replay.replay.orbit`).
+
+Oracles: (1) each form against dense angle quadrature of ``exp(i n . M)`` over its orbit, to roundoff; (2) the read on
+an isolated cylinder (``tests/data/cylinder.rpk``) and on an isolated sphere (``tests/data/sphere.rpk``) against the
+exact matrix-method signal of dmipy-analytic, within the sampling error of the walkers plus the packs' stated
+truncation; (3) the phase vectors against the pack's own oblique-direction phases (the one band contraction).
+The J0 forms and the matrix-method oracles need scipy (the ``pose`` extra: the extras lane runs them); the sinc form
+and the plumbing run on numpy alone."""
+import hashlib
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import dmipy_replay as dr
+from dmipy_replay.replay import orbit
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA = Path(__file__).parent / "data"
+SPHERE_SHA256 = "1cd01944856a595d8d06f0129db1cfd701261200286dd0467b562abb1fd50d72"   # tools/make_orbit_packs.py sphere 2000
+
+QUADRATURE_TOL = 1e-12
+"""Absolute: both quadratures converge geometrically (an entire integrand), so what is left is the roundoff of
+summing ~1e5 terms of modulus 1 weighted to 1."""
+
+
+def _sphere_quadrature(M, n_u=320, n_phi=400):
+    """``(1 / 4 pi) int exp(i n . M) dOmega``: Gauss-Legendre in ``u = cos(polar)`` (``n_u`` nodes, exact for the
+    polynomial part and geometrically convergent past ``|M|``) times the trapezoid rule in the azimuth (``n_phi``
+    nodes, geometrically convergent for a periodic integrand past ``|M|``)."""
+    u, wu = np.polynomial.legendre.leggauss(n_u)
+    phi = 2 * np.pi * np.arange(n_phi) / n_phi
+    s = np.sqrt(1 - u ** 2)[:, None]
+    n = np.stack([s * np.cos(phi), s * np.sin(phi), np.broadcast_to(u[:, None], (n_u, n_phi))], -1)
+    return (wu[:, None] * np.exp(1j * (n @ M))).sum() / (2 * n_phi)
+
+
+def _azimuth_quadrature(M, theta, axis, n_alpha=1024):
+    """``(1 / 2 pi) int exp(i n_alpha . M) d alpha`` at polar angle ``theta`` from the unit ``axis``: the trapezoid
+    rule on the periodic integrand, ``n_alpha`` nodes (geometrically convergent once ``n_alpha > |M| + 40``)."""
+    a = np.asarray(axis, float)
+    e1 = np.cross(a, [0.3, -0.5, 0.8])
+    e1 /= np.linalg.norm(e1)
+    e2 = np.cross(a, e1)
+    al = 2 * np.pi * np.arange(n_alpha) / n_alpha
+    n = np.cos(theta) * a + np.sin(theta) * (np.cos(al)[:, None] * e1 + np.sin(al)[:, None] * e2)
+    return np.exp(1j * (n @ M)).mean()
+
+
+def _vectors(rng, radii):
+    v = rng.normal(size=(len(radii), 3))
+    return v / np.linalg.norm(v, axis=1, keepdims=True) * np.asarray(radii)[:, None]
+
+
+# ---------------------------------------------------------------- quadrature oracles
+
+def test_full_orbit_matches_sphere_quadrature():
+    M = _vectors(np.random.default_rng(1), [1e-9, 1e-3, 0.3, 1.0, 2.5, 7.0, 20.0, 60.0, 120.0])
+    got = orbit.full_orbit(M)
+    want = np.array([_sphere_quadrature(m) for m in M])
+    assert np.max(np.abs(want.imag)) < QUADRATURE_TOL                            # a sphere's read is real
+    assert np.max(np.abs(got - want.real)) < QUADRATURE_TOL
+
+
+def test_axial_orbit_matches_azimuth_quadrature():
+    pytest.importorskip("scipy")
+    rng = np.random.default_rng(2)
+    M = _vectors(rng, [1e-9, 1e-3, 0.4, 1.0, 3.0, 9.0, 25.0, 80.0, 200.0, 300.0])
+    for axis in ((0.0, 0.0, 1.0), tuple(np.array([2.0, -1.0, 2.0]) / 3.0)):
+        for theta in (0.0, 0.2, np.pi / 4, 1.2, np.pi / 2, 2.4):
+            got = orbit.axial_orbit(M, theta, axis=axis)
+            want = np.array([_azimuth_quadrature(m, theta, axis) for m in M])
+            assert np.max(np.abs(got - want)) < QUADRATURE_TOL, (axis, theta)
+
+
+def test_axial_orbit_pieces_each_have_their_own_check():
+    """Both factors on their own, so that no single quadrature has to carry a plant: the phase ``exp(i cos(theta) M_a)``
+    is the whole read when ``M`` lies along the axis; ``J0(sin(theta) |M_perp|)`` is the whole read (real) when it is
+    perpendicular to it."""
+    pytest.importorskip("scipy")
+    special = pytest.importorskip("scipy.special")
+    z = (0.0, 0.0, 1.0)
+    along = np.array([[0, 0, 3.0], [0, 0, -1.7]])
+    got = orbit.axial_orbit(along, 0.7, axis=z)
+    assert np.max(np.abs(got - np.exp(1j * np.cos(0.7) * along[:, 2]))) < 1e-15
+    perp = np.array([[4.0, 0, 0], [0, -2.5, 0]])
+    got = orbit.axial_orbit(perp, 0.7, axis=z)
+    assert np.max(np.abs(got - special.j0(np.sin(0.7) * np.linalg.norm(perp, axis=1)))) < 1e-15
+
+
+# ---------------------------------------------------------------- limits, shapes, refusals
+
+def test_limits_at_zero_and_large_phase():
+    assert orbit.full_orbit(np.zeros((2, 3))).tolist() == [1.0, 1.0]
+    r = np.array([1e-300, 1e-170, 1e-8, 1e-4])
+    M = np.stack([r, 0 * r, 0 * r], -1)
+    assert np.max(np.abs(orbit.full_orbit(M) - (1 - r ** 2 / 6 + r ** 4 / 120))) < 2e-16
+    big = np.array([[1e6, 0, 0], [3e9, 4e9, 0]])
+    assert np.max(np.abs(orbit.full_orbit(big) - np.sin([1e6, 5e9]) / [1e6, 5e9])) < 1e-15
+    assert orbit.full_orbit(np.zeros(3)).shape == ()                              # one vector, no leading axes
+
+
+def test_axial_limits_at_zero_and_large_phase():
+    special = pytest.importorskip("scipy.special")
+    z = (0.0, 0.0, 1.0)
+    assert orbit.axial_orbit(np.zeros((2, 3)), 0.9, axis=z).tolist() == [1.0, 1.0]
+    r = np.array([1e-300, 1e-8, 1e-4])
+    M = np.stack([r, 0 * r, 0 * r], -1)
+    assert np.max(np.abs(orbit.axial_orbit(M, np.pi / 2, axis=z) - (1 - r ** 2 / 4 + r ** 4 / 64))) < 2e-16
+    M = np.array([[1e6, 0, 0], [0, -3e5, 4e5]])
+    got = orbit.axial_orbit(M, np.pi / 2, axis=z)
+    # cos(pi / 2) is 6e-17 in floating point: the phase 6e-17 * M_z (2e-11 here) is the read's, not an error
+    assert np.max(np.abs(got - special.j0([1e6, 3e5]))) < 1e-10
+    assert np.all(np.abs(got) < 1e-2)                                              # J0 decays as 1 / sqrt(x)
+
+
+def test_refusals():
+    pytest.importorskip("scipy")
+    z = (0.0, 0.0, 1.0)
+    for bad in (np.zeros((4, 2)), np.zeros((4, 3), int), np.array([[np.nan, 0, 0]]), np.array([[0, np.inf, 0]])):
+        with pytest.raises(ValueError, match="phase vectors"):
+            orbit.full_orbit(bad)
+        with pytest.raises(ValueError, match="phase vectors"):
+            orbit.axial_orbit(bad, 0.5, axis=z)
+    for bad in ((0, 0, 2.0), (1, 0), (np.nan, 0, 1)):
+        with pytest.raises(ValueError, match="unit 3-vector"):
+            orbit.axial_orbit(np.zeros(3), 0.5, axis=bad)
+    with pytest.raises(ValueError, match="polar angle"):
+        orbit.axial_orbit(np.zeros(3), np.nan, axis=z)
+    with pytest.raises(TypeError):
+        orbit.axial_orbit(np.zeros(3), 0.5)                                       # the axis has no default
+
+
+def test_the_j0_form_names_the_pose_extra_and_the_sinc_form_needs_no_scipy():
+    code = ("import sys\nsys.path.insert(0, %r)\n"
+            "for m in ('scipy', 'scipy.special'):\n    sys.modules[m] = None\n"
+            "import numpy as np\nfrom dmipy_replay.replay import orbit\n"
+            "print(orbit.full_orbit(np.array([[3.0, 0, 0]]))[0])\n"
+            "try:\n    orbit.axial_orbit(np.zeros(3), 0.5, axis=(0, 0, 1))\nexcept ImportError as e:\n    print(e)\n"
+            % str(ROOT))
+    r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    first, second = r.stdout.strip().splitlines()
+    assert abs(float(first) - np.sin(3.0) / 3.0) < 1e-16
+    assert "pip install 'dmipy-replay[pose]'" in second
+
+
+# ---------------------------------------------------------------- the plug-in: the pack's one band contraction
+
+PGSE = dict(delta=0.006, Delta=0.02, n_t=200)
+
+
+def _build(d, b):
+    return dr.pgse(d, PGSE["delta"], PGSE["Delta"], bvalues=b, n_t=PGSE["n_t"])
+
+
+def test_phase_vectors_are_the_phases_of_every_direction():
+    """Linearity of the one band contraction: ``n . M`` is the pack's own phase of a gradient along ``n`` at the same
+    b and the same sequence timing (a ladder's rows share one time grid, which the ramp of its largest b sets, so the
+    comparison is made b by b)."""
+    pack = dr.read_rpk(DATA / "cylinder.rpk", allow_uncertified=True)
+    n = np.array([[0.6, 0.0, 0.8], [-0.48, 0.64, 0.6]])
+    for bk in (5e8, 2e9):
+        w, ew, M = orbit.phase_vectors(pack, _build, [bk], K=pack.K)           # every band: the default plan follows the ladder's largest b
+        assert M.shape == (2000, 1, 3)
+        _, _, phi = pack.walker_phases(_build(n, np.array([bk, bk])), K=pack.K)
+        assert np.max(np.abs(phi - M[:, 0, :] @ n.T)) < 1e-6 * np.max(np.abs(phi))
+        w2, ew2, phi_x = pack.walker_phases(_build(np.eye(3)[[0]], np.array([bk])), K=pack.K)
+        assert np.max(np.abs(phi_x[:, 0] - M[:, 0, 0])) < 1e-12 and np.array_equal(w, w2) and np.array_equal(ew, ew2)
+
+
+# ---------------------------------------------------------------- the physical oracles
+
+def _se(w, z):
+    """Standard error of ``sum(w z) / sum(w)`` (complex ``z``: the root of the summed variances)."""
+    w = np.asarray(w, float)
+    zbar = (w * z).sum() / w.sum()
+    return float(np.sqrt((np.abs(w * (z - zbar)) ** 2).sum()) / w.sum())
+
+
+def test_isolated_cylinder_j0_read_against_the_matrix_method():
+    pytest.importorskip("scipy")
+    from dmipy_analytic.restricted.matrix_method import matrix_restricted_signal
+    pack = dr.read_rpk(DATA / "cylinder.rpk", allow_uncertified=True)
+    surf = pack.meta["substrate"]["walls"][0]["surface"]
+    assert surf["kind"] == "cylinder" and surf["axis"] == [0.0, 0.0, 1.0]
+    radius, D = surf["radius"], pack.meta["walk_params"]["diffusivity"]
+    b = np.array([1.5e9, 3e9])
+    w, ew, M = orbit.phase_vectors(pack, _build, b, K=pack.K)
+    for k, bk in enumerate(b):
+        g = np.asarray(_build(np.eye(3)[[0]], b[k:k + 1]).G_eff)[0, :, 0]            # the perpendicular profile at this b
+        dt = _build(np.eye(3)[[0]], b[k:k + 1]).dt
+        for theta in (np.pi / 2, np.pi / 4):
+            # exact: free diffusion along the axis (the Gaussian factor of the b along it) times the restricted signal
+            # across it at the amplitude sin(theta) g -- the reference of the symmetrised read of every walker
+            exact = np.exp(-D * bk * np.cos(theta) ** 2) * matrix_restricted_signal("cylinder", np.sin(theta) * g, dt,
+                                                                                      D, 2 * radius)
+            E = orbit.axial_orbit(M[:, k, :], theta, axis=(0.0, 0.0, 1.0))
+            got = abs((ew * E).sum() / w.sum())
+            tol = 5 * _se(ew, E) + 3e-3                                              # 5 sigma + the pack's err_truncation + err_quantisation
+            assert abs(got - exact) < tol, (bk, theta, got, exact, tol)
+
+
+def test_isolated_sphere_sinc_read_against_the_matrix_method():
+    pytest.importorskip("scipy")
+    from dmipy_analytic.restricted.matrix_method import matrix_restricted_signal
+    raw = (DATA / "sphere.rpk").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == SPHERE_SHA256
+    pack = dr.read_rpk(DATA / "sphere.rpk", allow_uncertified=True)
+    D = pack.meta["walk_params"]["diffusivity"]
+    radius = pack.meta["substrate"]["walls"][0]["surface"]["radius"]
+    assert pack.meta["substrate"]["walls"][0]["surface"]["kind"] == "sphere"
+    b = np.array([4e9, 1e10])
+    w, ew, M = orbit.phase_vectors(pack, _build, b, K=pack.K)
+    for k in range(len(b)):
+        g = np.asarray(_build(np.eye(3)[[0]], b[k:k + 1]).G_eff)[0, :, 0]
+        dt = _build(np.eye(3)[[0]], b[k:k + 1]).dt
+        exact = matrix_restricted_signal("sphere", g, dt, D, 2 * radius)
+        E = orbit.full_orbit(M[:, k, :])
+        got = abs((ew * E).sum() / w.sum())
+        assert abs(got - exact) < 5 * _se(ew, E) + 3e-3, (b[k], got, exact)
+
+
+def test_the_orbit_average_keeps_the_expectation_and_lowers_the_variance():
+    """On one walk, the mean over walkers of the orbit average and of the read at a fixed direction agree within
+    their sampling error, and the orbit average's is the smaller (the cylinder, ``n`` perpendicular to the axis)."""
+    pytest.importorskip("scipy")
+    pack = dr.read_rpk(DATA / "cylinder.rpk", allow_uncertified=True)
+    b = np.array([1e9, 3e9])
+    w, ew, M = orbit.phase_vectors(pack, _build, b, K=pack.K)
+    for k in range(len(b)):
+        naive = np.exp(1j * M[:, k, 0])
+        sym = orbit.axial_orbit(M[:, k, :], np.pi / 2, axis=(0.0, 0.0, 1.0))
+        s_naive, s_sym = _se(ew, naive), _se(ew, sym)
+        assert abs((ew * naive).sum() - (ew * sym).sum()) / w.sum() < 5 * s_naive
+        assert s_sym < s_naive

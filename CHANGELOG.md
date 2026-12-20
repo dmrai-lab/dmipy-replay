@@ -14,6 +14,13 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `dmipy_replay.replay.orbit`: the closed-form symmetry-orbit average of each walker's phase read, `axial_orbit(M, polar_angle, *, axis)`
+  (`exp(i cos(theta) M_a) J0(sin(theta) |M_perp|)`, a cylinder) and `full_orbit(M)` (`sin|M| / |M|`, a sphere), for the
+  walkers' phase vectors `M`, which `phase_vectors(pack, build, bvalues)` forms from `ReplayPack.walker_phases` (the one
+  band contraction) at the three coordinate directions. The mean over walkers of the average has the expectation of the
+  mean over walkers of `exp(i n . M)` at one direction, with less variance. `tools/measure_orbit_variance.py` measures
+  the saving on an isolated sphere and cylinder; `tools/make_orbit_packs.py` walks them. The J0 form needs scipy (the
+  `pose` extra); the sinc form needs numpy alone.
 - `mde(directions, delta, Delta, mixing_times, *, G=None, bvalues=None, dt, slew_rate=np.inf, timing=None, TE=None)`:
   multiple diffusion encoding, N >= 2 PGSE pairs (a direction, and optionally a `delta` and `Delta`, per pair) with a
   mixing time between each two, as a spin echo; family `'mde'`. `dde` (N = 2) and `tde` (N = 3) are special cases that
