@@ -16,6 +16,7 @@ integration of the definition, and check the built waveform's numerical b agains
 """
 
 import re
+import warnings
 
 import numpy as np
 import pytest
@@ -452,3 +453,47 @@ def test_sine_hint_names_the_smallest_larger_grid():
     call = lambda **k: _row_call([[1, 0, 0]], 50.0, 0.02, TE=0.04, **k)   # noqa: E731
     assert _first_building(call, 1000, 1100) == 1001
     assert _named_n_t(call) == 1001
+
+
+# ── the hint is a courtesy: it names a grid only if the whole public call builds, within a stated budget, quietly ──
+
+def test_a_named_n_t_builds_through_the_b_value_solve_and_validation():
+    """A finite slew: the layout can be whole at n_t=5 while the b-value cannot be played within the slew. The
+    refusal must not name a grid the identical call then refuses."""
+    def call(**k):
+        return dr.ogse([[1, 0, 0]], 50, 0.02, shape="sine", TE=0.04, bvalues=1e9, slew_rate=1.0, **k)
+
+    with pytest.raises(ValueError) as excinfo:
+        call(n_t=3)
+    named = re.search(r"n_t=(\d+) (?:would make it whole|builds)", str(excinfo.value))
+    assert named is None or _builds(call, int(named.group(1))), str(excinfo.value)
+    assert "no n_t found within the first" in str(excinfo.value)
+
+
+def test_an_exhausting_two_row_refusal_is_bounded_and_states_its_budget():
+    import time
+    f2 = 1 / 0.019999996
+    start = time.monotonic()
+    with pytest.raises(ValueError) as excinfo:
+        _row_call([[1, 0, 0], [1, 0, 0]], [50.0, f2], [0.02, 0.019999996], TE=0.04, n_t=1000)
+    assert time.monotonic() - start < 5.0
+    assert re.search(r"no n_t found within the first \d+ candidates above n_t=1000", str(excinfo.value))
+
+
+def _underflowing_two_rows(**k):
+    return _row_call([[1, 0, 0], [1, 0, 0]], [50.0, 47.0], [0.02, 1 / 47], TE=0.05,
+                     gradient_strengths=[1e-310, 0.005], **k)
+
+
+def test_a_failed_probe_leaks_no_warning():
+    with np.errstate(under="warn"), warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        with pytest.raises(ValueError):
+            _underflowing_two_rows()
+    assert [str(w.message) for w in seen] == []
+
+
+def test_a_failed_probe_cannot_replace_the_refusal_under_raising_errstate():
+    with np.errstate(under="raise"):
+        with pytest.raises(ValueError, match="whole number of steps"):
+            _underflowing_two_rows()
