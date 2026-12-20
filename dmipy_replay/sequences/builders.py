@@ -728,7 +728,7 @@ def _holds_masked(value):
     return False
 
 
-def _finite(family, name, value):
+def _finite_in(family, name, value):
     """``value`` as a finite real float array, or a refusal naming ``family`` and ``name``."""
     message = f"{family}: {name} must contain finite real numbers"
     # Refuse BEFORE conversion: np.asarray drops a mask (the hidden value plays), reads NaT as an integer and
@@ -760,7 +760,7 @@ def _finite(family, name, value):
 
 def _seconds(family, name, value):
     """``value`` as a finite scalar in seconds."""
-    array = _finite(family, name, value)
+    array = _finite_in(family, name, value)
     if array.ndim != 0:
         raise ValueError(f"{family}: {name} must be a scalar in seconds")
     return float(array)
@@ -768,7 +768,7 @@ def _seconds(family, name, value):
 
 def _unit_rows(family, name, n):
     """``n`` as ``(n_m, 3)`` unit directions, or a refusal naming ``family`` and ``name``."""
-    n = np.atleast_2d(_finite(family, name, n))
+    n = np.atleast_2d(_finite_in(family, name, n))
     if n.ndim != 2 or n.shape[1] != 3 or len(n) == 0:
         raise ValueError(f"{family}: {name} must be (3,) or nonempty (n_m, 3), got shape {n.shape}")
     scale = np.max(np.abs(n), axis=1, keepdims=True)
@@ -825,7 +825,7 @@ def dde(n1, n2, G, delta, Delta, mixing_time, *, dt):
     :class:`~dmipy_replay.acquisition.scanner_sequence.ScannerSequence` of the physical gradient, built through
     :func:`from_btensor_waveform`.
     """
-    finite = partial(_finite, "dde")
+    finite = partial(_finite_in, "dde")
     seconds = partial(_seconds, "dde")
 
     dt = seconds("dt", dt)
@@ -930,7 +930,7 @@ def tde(n1, n2, n3, G, delta, Delta, mixing_time, *, dt, bvalues=None):
     if (n_d + n_D) % 2:
         raise ValueError(f"tde: delta + Delta must be an even multiple of dt so the 180 is on the sample grid, "
                          f"got delta={delta}, Delta={Delta}")
-    tau = _finite("tde", "mixing_time", mixing_time)
+    tau = _finite_in("tde", "mixing_time", mixing_time)
     if tau.ndim == 0:
         tau = np.repeat(tau, 2)
     if tau.shape != (2,):
@@ -946,9 +946,9 @@ def tde(n1, n2, n3, G, delta, Delta, mixing_time, *, dt, bvalues=None):
     if G is not None and bvalues is not None:
         raise ValueError("tde: give G or bvalues, not both")
     if G is not None:
-        amp = _finite("tde", "G", G)
+        amp = _finite_in("tde", "G", G)
     else:
-        b = _finite("tde", "bvalues", bvalues)
+        b = _finite_in("tde", "bvalues", bvalues)
         if np.any(b < 0.0):
             raise ValueError("tde: bvalues must be non-negative")
         if b.ndim > 2 or (b.ndim == 2 and b.shape[1] != 3) or (b.ndim == 1 and b.shape != (3,)):
