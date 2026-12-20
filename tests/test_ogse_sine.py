@@ -17,7 +17,6 @@ integration of the definition, and check the built waveform's numerical b agains
 
 import inspect
 import re
-from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -365,11 +364,13 @@ def _named_n_t(call, **kwargs):
 
 
 def _whole_on(spans, te, n_t):
-    """The whole-step condition, restated in exact fractions: each block is k >= 2 steps of te/(n_t-1) to within 1 ns."""
-    dt = Fraction(te) / (n_t - 1)
+    """The whole-step condition as the sampler applies it, restated independently in floats: on ``dt = te / (n_t - 1)``
+    each block is ``k >= 2`` steps with ``|sigma / dt - k| dt <= 1 ns``."""
+    dt = te / (n_t - 1)
     for sigma in spans:
-        k = round(Fraction(sigma) / dt)
-        if k < 2 or abs(Fraction(sigma) - k * dt) > Fraction(1e-9):
+        n_exact = sigma / dt
+        k = round(n_exact)
+        if k < 2 or abs(n_exact - k) * dt > 1e-9:
             return False
     return True
 
@@ -458,3 +459,33 @@ def test_the_refusal_is_the_same_under_a_raising_errstate_and_leaves_the_policy_
         inside = _refusal(_underflowing_two_rows)
         assert all(v == "raise" for v in np.geterr().values())
     assert inside == plain and "n_t=1176 makes" in plain
+
+
+# The hint and the build agree at the 1 ns edge, where an exact test and the sampler's float test part ways.
+
+def _builds(te, n_t):
+    try:
+        _row_call([[1, 0, 0]], 50.0, 0.02, TE=te, n_t=n_t)
+    except ValueError:
+        return False
+    return True
+
+
+def test_edge_te_a_grid_the_message_calls_impossible_builds():
+    """TE = 0.04000000200000001, n_t = 1100: the call builds at 1101, so the message must name it."""
+    te = 0.04000000200000001
+    call = lambda **k: _row_call([[1, 0, 0]], 50.0, 0.02, TE=te, **k)   # noqa: E731
+    assert _builds(te, 1101)
+    text = _refusal(call, n_t=1100)
+    assert "No n_t from" not in text, text
+    assert _named_n_t(call, n_t=1100) == 1101
+
+
+@pytest.mark.parametrize("te,named", [(0.05027431672817955, 3025), (0.050324192042394016, 3028)])
+def test_edge_te_the_named_grid_builds_and_no_smaller_one_does(te, named):
+    """The hint named 1009 (1010) from n_t = 1000, which the build refused. It now names the first grid that builds."""
+    call = lambda **k: _row_call([[1, 0, 0]], 50.0, 0.02, TE=te, **k)   # noqa: E731
+    hint = _named_n_t(call, n_t=1000)
+    assert hint == named
+    assert _builds(te, hint)
+    assert not any(_builds(te, n) for n in range(1001, hint))

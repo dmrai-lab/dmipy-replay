@@ -46,7 +46,6 @@ constrain nothing.
 from __future__ import annotations
 
 import math
-from fractions import Fraction
 
 import numpy as np
 
@@ -177,36 +176,36 @@ def _n_t_search_stop(start):
     return min(_N_T_SEARCH_FACTOR * start, start + _N_T_SEARCH_SPAN)
 
 
+def whole_steps(sigma, dt):
+    """The one whole-step predicate, shared by :func:`sine` (the build) and :func:`whole_step_n_t` (the hint), in
+    floats, on the ``dt`` the build uses: the number of steps ``n`` of ``dt`` in a block of ``sigma`` seconds if that
+    is at least two and ``|n_exact - n| dt <= _EPS_T`` (``n_exact = sigma / dt``), else ``None``. Returns
+    ``(n, n_exact)`` so that a refusal can quote the step count."""
+    n_exact = sigma / float(dt)
+    n = int(round(n_exact))
+    ok = n >= 2 and abs(n_exact - n) * float(dt) <= _EPS_T
+    return (n if ok else None), n_exact
+
+
 def whole_step_n_t(spans, te, start, steps_of, room=0):
     """The smallest ``n_t`` above ``start``, up to ``_n_t_search_stop(start)``, on whose grid every block of ``spans``
-    (seconds, > 0) is at least two whole steps, or ``None``. Pure exact arithmetic on the floats' values (integers
-    and fractions: no clock, no numpy, no float tolerance): a block ``sigma`` is whole on the step ``dt = te / s``
-    when, for the nearest integer ``k``, ``|sigma - k dt| <= _EPS_T`` (the test :func:`sine` applies) and ``k >= 2``.
+    (seconds, > 0) is at least two whole steps, or ``None``. Acceptance is :func:`whole_steps`, the predicate
+    :func:`sine` applies, evaluated on the same float ``dt`` the build computes (``te / steps``); only the walk over
+    candidate grids is plain integer stepping.
 
-    ``steps_of(n_t)`` is the number of steps of the grid ``n_t`` gives (``n_t - 1``); with ``room`` extra steps
-    allowed (an automatic TE stretches the echo time so that the grid has ``room`` fewer steps) the grid
-    qualifies if any of ``steps_of(n_t) - j``, ``j = 0..room``, makes every block whole at ``te``."""
-    eps, te = Fraction(_EPS_T), Fraction(te)
-    blocks = [Fraction(sg) for sg in spans]
-    cache = {}
-
-    def whole(s):
-        if s not in cache:
-            cache[s] = s >= 1 and all(_is_whole(sg, te, s, eps) for sg in blocks)
-        return cache[s]
-
+    ``steps_of(n_t)`` is the number of steps of the grid ``n_t`` gives (``n_t - 1``). With ``room`` extra steps
+    allowed (an automatic TE stretches the echo time to ``te_k = te * s / (s - k)``, as the builder does, so that the
+    grid holds ``k`` fewer whole steps) the grid qualifies if, for some ``k = 0..room``, every block is whole on
+    ``dt = te_k / s``."""
+    blocks = [float(sg) for sg in spans]
+    te = float(te)
     for cand in range(start + 1, _n_t_search_stop(start) + 1):
         s = steps_of(cand)
-        if any(whole(s - j) for j in range(min(room, s - 2) + 1)):
-            return cand
+        for k in range(min(room, s - 2) + 1):
+            dt = (te if k == 0 else te * s / (s - k)) / s
+            if all(whole_steps(sg, dt)[0] is not None for sg in blocks):
+                return cand
     return None
-
-
-def _is_whole(sigma, te, s, eps):
-    """Whether ``sigma`` is at least two whole steps of ``te / s`` to within ``eps`` (exact, in integers)."""
-    steps = sigma * s / te
-    k = (2 * steps.numerator + steps.denominator) // (2 * steps.denominator)                      # the nearest integer, ties up
-    return k >= 2 and abs(sigma - k * te / s) <= eps
 
 
 def sine(n_cycles, frequency, dt):
@@ -219,9 +218,8 @@ def sine(n_cycles, frequency, dt):
     ``n_cycles / frequency`` must be a whole multiple of ``dt`` (the mid-step samples then sum to exactly zero
     moment), and a grid where it is not is refused by name rather than played with a residual moment."""
     sigma = float(n_cycles) / float(frequency)
-    n_exact = sigma / float(dt)
-    n = int(round(n_exact))
-    if n < 2 or abs(n_exact - n) * float(dt) > _EPS_T:
+    n, n_exact = whole_steps(sigma, dt)
+    if n is None:
         raise _SineGrid(f"a sine block of {sigma*1e3:.6f} ms is {n_exact:.4f} steps of dt = {dt*1e3:.6f} ms: its span "
                          f"must be a whole number of steps (at least two) so that its moment returns to zero at the "
                          f"block's end; choose TE and n_t (or the frequency) so that dt divides {sigma*1e3:.6f} ms")
