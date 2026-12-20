@@ -43,8 +43,11 @@ def canon(x):
 
 
 def fingerprint(seq):
-    """``{field: sha256 hex}`` of every stored field of ``seq``."""
-    return {name: sha256(canon(getattr(seq, name))).hexdigest() for name in FIELDS}
+    """``{field: sha256 hex}`` of every stored field of ``seq``, and ``G_values``: the sha256 of ``G + 0.0``, the played
+    gradient with the sign bit of every zero cleared (``-0.0 + 0.0 == +0.0``), which compares values only."""
+    out = {name: sha256(canon(getattr(seq, name))).hexdigest() for name in FIELDS}
+    out["G_values"] = sha256(canon(seq.G + np.float32(0.0))).hexdigest()
+    return out
 
 
 def _timing():

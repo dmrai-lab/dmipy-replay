@@ -26,4 +26,17 @@ def test_byte_identical_to_reference(name):
     got = pic.fingerprint(CASES[name]())
     want = REFERENCE[name]
     assert "error" not in want
-    assert {k: v for k, v in got.items() if v != want[k]} == {}, "fields that differ from the reference"
+    differ = {k for k, v in got.items() if v != want[k]}
+    if not name.startswith("pgse/"):
+        # dde / tde: the one stated deviation is the sign bit of a ZERO sample of G (-0.0 where the old waveform,
+        # built in the effective frame and multiplied by the 180's sign, had it); every value, and every other field,
+        # is identical
+        differ -= {"G"}
+    assert differ == set(), "fields that differ from the reference"
+
+
+@pytest.mark.parametrize("name", sorted(n for n in CASES if not n.startswith("pgse/")))
+def test_dde_tde_differ_only_in_the_sign_of_zeros(name):
+    """The G of dde / tde equals the reference's value for value: ``G + 0.0`` has no signed zero left to differ in."""
+    got = pic.fingerprint(CASES[name]())
+    assert got["G_values"] == REFERENCE[name]["G_values"]
