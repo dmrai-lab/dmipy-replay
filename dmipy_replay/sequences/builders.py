@@ -517,7 +517,7 @@ def bssfp(TR, flip_deg, *, n_dummy, phase_increment_deg=180.0, TE=None, n_t_per_
         raise ValueError(f"bssfp: flip_deg must lie in (0, 180] degrees, got {flip_deg!r}")
     if isinstance(n_dummy, bool) or not isinstance(n_dummy, numbers.Real) or not float(n_dummy).is_integer():
         raise ValueError(f"bssfp: n_dummy must be a whole number of pulses, got {n_dummy!r}")
-    n_dummy = int(n_dummy)
+    n_dummy = int(float(n_dummy))
     if n_dummy < 0:
         raise ValueError(f"bssfp: n_dummy must be >= 0, got {n_dummy}")
     if isinstance(n_t_per_TR, bool) or int(n_t_per_TR) != n_t_per_TR or n_t_per_TR < 4:

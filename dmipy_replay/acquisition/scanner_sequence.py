@@ -158,7 +158,7 @@ class Encoding:
     splice_refocus_axis_deg: float = None
     n_t_per_echo: int = None
     refocused: bool = None
-    n_dummy: int = None
+    n_dummy: int | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "bvalues", np.asarray(self.bvalues, dtype=np.float64))
