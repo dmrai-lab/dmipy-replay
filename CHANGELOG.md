@@ -20,7 +20,9 @@ the project follows [Semantic Versioning](https://semver.org/).
   band contraction) at the three coordinate directions. The mean over walkers of the average has the expectation of the
   mean over walkers of `exp(i n . M)` at one direction, with less variance. `tools/measure_orbit_variance.py` measures
   the saving on an isolated sphere and cylinder; `tools/make_orbit_packs.py` walks them. The J0 form needs scipy (the
-  `pose` extra); the sinc form needs numpy alone.
+  `pose` extra); the sinc form needs numpy alone. `phase_vectors` serves the gradient term only: a read that carries a
+  susceptibility-field term (`ReplayPack.field_term_active`, e.g. an unrefocused gradient echo with a tissue chi and a
+  scanner B0) is refused by name, because that term is the same for every direction and `n . M` would count it `sum(n)` times.
 - `mde(directions, delta, Delta, mixing_times, *, G=None, bvalues=None, dt, slew_rate=np.inf, timing=None, TE=None)`:
   multiple diffusion encoding, N >= 2 PGSE pairs (a direction, and optionally a `delta` and `Delta`, per pair) with a
   mixing time between each two, as a spin echo; family `'mde'`. `dde` (N = 2) and `tde` (N = 3) are special cases that

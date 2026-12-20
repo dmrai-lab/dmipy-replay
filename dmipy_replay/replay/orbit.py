@@ -83,10 +83,24 @@ def phase_vectors(pack, build, bvalues, **read):
     b-value, e.g. ``lambda d, b: pgse(d, delta, Delta, bvalues=b)``; it is called ONCE with the x, y and z unit
     directions at every b-value (b-major rows), so the three phases of one b are the same time profile at the same
     amplitude, and ``n . M`` is the phase of any direction at that b. ``read`` is passed to ``walker_phases``
-    (``tol=``, ``K=``, ``tissue=`` ...)."""
+    (``tol=``, ``K=``, ``tissue=`` ...).
+
+    Restriction: ``M`` by linearity holds for the gradient term only. A susceptibility-field term (the pack's field
+    with a tissue chi and a scanner B0, on a read that does not refocus it, e.g. a gradient echo) is the same for every
+    direction, so ``n . M`` would carry it ``sum(n)`` times instead of once; such a read is refused by name
+    (:meth:`~dmipy_replay.replay.replay.ReplayPack.field_term_active`). A refocused read (a spin echo) has no field
+    term and is served."""
     b = np.asarray(bvalues, np.float64).reshape(-1)
     if b.size == 0 or not np.all(np.isfinite(b)):
         raise ValueError("phase_vectors: the b-values are a non-empty list of finite numbers")
     dirs = np.tile(np.eye(3), (b.size, 1))
-    w, ew, phi = pack.walker_phases(build(dirs, np.repeat(b, 3)), **read)
+    wf = build(dirs, np.repeat(b, 3))
+    if pack.field_term_active(wf, **read):
+        raise ValueError(
+            "phase_vectors: this read carries a susceptibility-field term (the pack's field, the tissue's chi and the "
+            "scanner's B0, not refocused by the sequence). It is the same for every gradient direction, so the phase "
+            "vector M assembled from the x, y, z phases would carry it sum(n) times instead of once and n . M would not be "
+            "the phase of a gradient along n; read walker_phases / walker_signals per direction, or use a read that "
+            "refocuses the field (a spin echo) or leaves it inactive")
+    w, ew, phi = pack.walker_phases(wf, **read)
     return w, ew, np.asarray(phi, np.float64).reshape(phi.shape[0], b.size, 3)

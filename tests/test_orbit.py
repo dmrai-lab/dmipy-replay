@@ -171,6 +171,48 @@ def test_phase_vectors_are_the_phases_of_every_direction():
         assert np.max(np.abs(phi_x[:, 0] - M[:, 0, 0])) < 1e-12 and np.array_equal(w, w2) and np.array_equal(ew, ew2)
 
 
+# ---------------------------------------------------------------- an active field term is refused
+
+def _gre_build(d, b):
+    return dr.gre(0.006, gradient_directions=d, bvalues=b, delta=0.0005, Delta=0.002, n_t=200)
+
+
+def _field_read():
+    pack = dr.read_rpk(DATA / "field.rpk", allow_uncertified=True)
+    return pack, dict(tissue=dr.Tissue(chi_iso=-1e-7), scanner=3.0, K=pack.K)
+
+
+def test_an_active_field_term_is_refused_by_name():
+    """An unrefocused gradient echo on the field pack carries a direction-independent field term, which ``n . M``
+    would count ``sum(n)`` times: refused, naming the term."""
+    pack, read = _field_read()
+    assert pack.field_term_active(_gre_build(np.eye(3), np.full(3, 1e5)), **read)
+    with pytest.raises(ValueError, match="susceptibility-field term"):
+        orbit.phase_vectors(pack, _gre_build, [1e5], **read)
+
+
+def test_the_same_pack_with_the_field_inactive_matches_every_direction():
+    """No tissue chi (the bare diffusion read): no field term, so ``n . M`` is the pack's own phase along ``n`` (1e-6 relative)."""
+    pack, read = _field_read()
+    read = dict(read, tissue=None)
+    assert not pack.field_term_active(_gre_build(np.eye(3), np.full(3, 1e5)), **read)
+    n = np.array([[0.6, 0.0, 0.8], [-0.48, 0.64, 0.6]])
+    _, _, M = orbit.phase_vectors(pack, _gre_build, [1e5], **read)
+    _, _, phi = pack.walker_phases(_gre_build(n, np.array([1e5, 1e5])), **read)
+    assert np.max(np.abs(phi)) > 0 and np.max(np.abs(phi - M[:, 0, :] @ n.T)) < 1e-6 * np.max(np.abs(phi))
+
+
+def test_a_refocused_read_has_no_field_term_and_is_served():
+    """A spin echo refocuses the field: the term vanishes, ``phase_vectors`` serves it, and ``n . M`` holds."""
+    pack, read = _field_read()
+    short = lambda d, b: dr.pgse(d, 0.0005, 0.002, bvalues=b, n_t=200)     # inside the field pack's 7 ms window
+    assert not pack.field_term_active(short(np.eye(3), np.full(3, 1e5)), **read)
+    n = np.array([[0.6, 0.0, 0.8]])
+    _, _, M = orbit.phase_vectors(pack, short, [1e5], **read)
+    _, _, phi = pack.walker_phases(short(n, np.array([1e5])), **read)
+    assert np.max(np.abs(phi - M[:, 0, :] @ n.T)) < 1e-6 * np.max(np.abs(phi))
+
+
 # ---------------------------------------------------------------- the physical oracles
 
 def _se(w, z):
