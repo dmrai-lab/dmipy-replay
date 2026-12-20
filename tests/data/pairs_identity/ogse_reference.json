@@ -1,0 +1,2276 @@
+{
+ "fingerprints": {
+  "ogse/G-dirs-cosine-slew=200.0-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "30e413c145ae5aa5e1df61ad1e6e9553b97fbf147fea910a7853c9d5fca1ad74",
+   "G_values": "30e413c145ae5aa5e1df61ad1e6e9553b97fbf147fea910a7853c9d5fca1ad74",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "0e1d2700c26f1cbe4febde70ac6dedc876900bc9e12eb4006dd4a120d8a1b4b3",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "af07baa4781e6069c4b4fb00ab7f0d711b12f18658208f5613165f8ed807f250",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-cosine-slew=200.0-timing=budget-Delta=0.045-TE=None": {
+   "G": "97bad63c3d566e19f38d86c976651fc0a2c8fb1010cb97468c7ceb0123dcdfcc",
+   "G_values": "97bad63c3d566e19f38d86c976651fc0a2c8fb1010cb97468c7ceb0123dcdfcc",
+   "build_record": "82ec19e1e8e79f4beaba13bdcf25244b60b8fd779f978755486bb0d5e046589a",
+   "build_spec": "397616f4f2e96740a807c06ba15c6f5c07a83950a813ac5544a499bad9c59ad9",
+   "dt": "faf3f778400a7cffd79a3354b6176e05a92a7a08edd5fdc7c5edbec7c3a5a937",
+   "encoding": "02d10f5586fd3eacc2c9dfa2a76e663cea96288ac44314d742ca5b4b758d4424",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "ef88ddfb868bb488529e11e1c46dade3e27bf37e5a0feb2b42480a12a73c6df7",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-cosine-slew=200.0-timing=budget-Delta=None-TE=0.12": {
+   "G": "4b1184ca898b4daa63aa65ecd49459ac0aaf664f4861db4caf2516d373f2170f",
+   "G_values": "4b1184ca898b4daa63aa65ecd49459ac0aaf664f4861db4caf2516d373f2170f",
+   "build_record": "4bc9e78cc411b14d1049602408fd4aa1e714266dd4a53733bcfbced372ed4139",
+   "build_spec": "c73ca8b75e3f54ac02d7d462ad971d304d393ef0ce7fc3a13539f8a70279f48e",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "84e156ca276377bccc12657377d00ce5d4ad9a98a45a5c209c55255a086ecc8e",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-cosine-slew=200.0-timing=budget-Delta=None-TE=None": {
+   "G": "f4196a40f2f338673710e9ec67f69f9b27915333600c76d39f3794f36c4c6ac9",
+   "G_values": "f4196a40f2f338673710e9ec67f69f9b27915333600c76d39f3794f36c4c6ac9",
+   "build_record": "4524478541be600fe4a1ed558f89c72a0eeb946eca6964d0ce94fc691c962388",
+   "build_spec": "d1b543ebdc42d0b0c90587520bf2e5fa0f27024d34d1480991ca739a8037ac82",
+   "dt": "c2f9bb4439cb1ef4929c9cf27d1ed20dc728af0aebfccac8c6b5b5198bb4edfb",
+   "encoding": "bf1c12818b9e736a6ac7f2a6530d59058a1abbf7ec94f45fd575fef3c1a058b0",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "25ad9afe1423e65a092c2df395e6e18afc751d5775852dca3a7187bc8ab716bb",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-cosine-slew=200.0-timing=free-Delta=0.045-TE=0.12": {
+   "G": "30e413c145ae5aa5e1df61ad1e6e9553b97fbf147fea910a7853c9d5fca1ad74",
+   "G_values": "30e413c145ae5aa5e1df61ad1e6e9553b97fbf147fea910a7853c9d5fca1ad74",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "f3d26cbd7c690a063b319a66afbb9df2d1a9c0122e8ad5501083e4215601051e",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "483402b987872c9f4670b0d786de4768cd1cf86d4f929bc28db4e1b5e762db8d",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-cosine-slew=200.0-timing=free-Delta=0.045-TE=None": {
+   "G": "aedb8e871978df13c2fc612fb39e1bdbb20a44bc8763069c64f4c367305b509b",
+   "G_values": "aedb8e871978df13c2fc612fb39e1bdbb20a44bc8763069c64f4c367305b509b",
+   "build_record": "458c6cc692fe95f94865f69bda32a1204a21c45c4a6755d8aecc6dff2047200a",
+   "build_spec": "78dbec137326d51c37c43dbab299cd59dbad377f0d5806e6d7d45fe4939aaf4f",
+   "dt": "43e36929572a34c8b2946b9452ab944750f39e0be2522a5cde5220b604c031dc",
+   "encoding": "4e9d7202b615d0a86417e65c6a1d76b07a00b6b949e83e83270382e0e754e0ac",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "9b5d15d532363241534c72930a763c77b337035c18b209de0c1d18aa48ff7571",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-cosine-slew=200.0-timing=free-Delta=None-TE=0.12": {
+   "G": "b322bf6db8944ba80c88a1ff70f144b7e62d754a2ee12f4cfc1b6106462eff45",
+   "G_values": "b322bf6db8944ba80c88a1ff70f144b7e62d754a2ee12f4cfc1b6106462eff45",
+   "build_record": "cf42be9ebabcd902a59d1cef447242493d536005ee091a362fce5e34589d42c0",
+   "build_spec": "56a5f7e8f8bf784f0db7d99ee544ac0c6bc02eb1a6228a67bf482ce1ef124991",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "0ecbbad93a3e81a19b1b7c3bffe18d65a845b7e604330e89136cd29e80c9464b",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-cosine-slew=200.0-timing=free-Delta=None-TE=None": {
+   "G": "2d04a27eebc57921fd8c6a41a61bcf536679785ae96587b6265130665270c63a",
+   "G_values": "2d04a27eebc57921fd8c6a41a61bcf536679785ae96587b6265130665270c63a",
+   "build_record": "cf42be9ebabcd902a59d1cef447242493d536005ee091a362fce5e34589d42c0",
+   "build_spec": "3a3d5bc6816546702a910c32fcde4882f95661b186e3694302a009963ffcb5fe",
+   "dt": "20974ba921333fa864b39259823f964ffc4e526fed368b053f098e7375ccf40a",
+   "encoding": "29c498f5b57547f9bcc7dec77e753df16a9d4d79f3f369189c8a691ad49d0b85",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "d6be4313f3f8b54e321e92f8be538f79040df09d557070a28b466469881759c5",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-cosine-slew=50.0-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "893a03aa2b20ffc3296d5a8100face627403db7cf143240366887ff5178a7080",
+   "G_values": "893a03aa2b20ffc3296d5a8100face627403db7cf143240366887ff5178a7080",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "1c2cc832641456b1af7ef92b0e816df73cb973bcb8a168487803def167becc71",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "2c64333af7cad2bbc339fa431dbc760bdcebfc82eddb73cd9436d66ced4dd8a2",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-cosine-slew=50.0-timing=budget-Delta=0.045-TE=None": {
+   "G": "06964fbe2c0740c5b5fb7dc2472d16089a45591fc79c775ba8bdcce74b9720bd",
+   "G_values": "06964fbe2c0740c5b5fb7dc2472d16089a45591fc79c775ba8bdcce74b9720bd",
+   "build_record": "82ec19e1e8e79f4beaba13bdcf25244b60b8fd779f978755486bb0d5e046589a",
+   "build_spec": "810f46528a6b557af8e056ea099ba19fd717cb6f77c2444e7fbb4eede63a8cb1",
+   "dt": "faf3f778400a7cffd79a3354b6176e05a92a7a08edd5fdc7c5edbec7c3a5a937",
+   "encoding": "890084ad46afa5fe3b5e0d37f777a3b804a037a6dd73d7753dfe0f1d9fee5e56",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "ef88ddfb868bb488529e11e1c46dade3e27bf37e5a0feb2b42480a12a73c6df7",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-cosine-slew=50.0-timing=budget-Delta=None-TE=0.12": {
+   "G": "dc7e3c1fc5e5446d6bcbeff4521cbc30ec5c3abfde95107022eacdb32aa754b0",
+   "G_values": "dc7e3c1fc5e5446d6bcbeff4521cbc30ec5c3abfde95107022eacdb32aa754b0",
+   "build_record": "4bc9e78cc411b14d1049602408fd4aa1e714266dd4a53733bcfbced372ed4139",
+   "build_spec": "048e2cc36cca94468353f00965b01bdc6cc31d8aea3d8888654ffecb187b296d",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "a8a3ba90d9575d5c06c2debea0d412eecc5f916b43078dfd1cfd9adfc15bd4f3",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-cosine-slew=50.0-timing=budget-Delta=None-TE=None": {
+   "G": "cb198a1ee02947b2b3c119ad3ff225aadc4d3c4eabd57bf989fc96a8b34541bb",
+   "G_values": "cb198a1ee02947b2b3c119ad3ff225aadc4d3c4eabd57bf989fc96a8b34541bb",
+   "build_record": "7ccad88caaecd9dd62e21ce45f5708fee36f601a7385a7ea18d3ceda4004ea3d",
+   "build_spec": "1aa02247693fd34eea855cc83a4cbd4003534b2fe82059d17c2134a698f2a715",
+   "dt": "c2f9bb4439cb1ef4929c9cf27d1ed20dc728af0aebfccac8c6b5b5198bb4edfb",
+   "encoding": "0c01adc2db3c4fb0a7dc36c447ddf5ade6dc1ec2270582a8c1745d92c73eed7c",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "25ad9afe1423e65a092c2df395e6e18afc751d5775852dca3a7187bc8ab716bb",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-cosine-slew=50.0-timing=free-Delta=0.045-TE=0.12": {
+   "G": "893a03aa2b20ffc3296d5a8100face627403db7cf143240366887ff5178a7080",
+   "G_values": "893a03aa2b20ffc3296d5a8100face627403db7cf143240366887ff5178a7080",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "5bd0e1c0e42e795a74335639796da0933370b154bddf5b6bd78ec49e2f34a6e1",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "ea879a0cc1e77232c47968ea269b59c13ec1e90151b45a507f2fcb6581abbedb",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-cosine-slew=50.0-timing=free-Delta=0.045-TE=None": {
+   "G": "de6b8129e6615ccb8c30c9590576629670cb70e19e59b48542221188f7dd6b1a",
+   "G_values": "de6b8129e6615ccb8c30c9590576629670cb70e19e59b48542221188f7dd6b1a",
+   "build_record": "458c6cc692fe95f94865f69bda32a1204a21c45c4a6755d8aecc6dff2047200a",
+   "build_spec": "488e5b0d96e2f50d6e323ff0dd556c6c8fe1ef15b4ff58b5ba9787674f92b988",
+   "dt": "43e36929572a34c8b2946b9452ab944750f39e0be2522a5cde5220b604c031dc",
+   "encoding": "8e38335e823fb1e10d11fe46fb7e18700f971a0937a0dc1ae9cd60a3056a5d12",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "9b5d15d532363241534c72930a763c77b337035c18b209de0c1d18aa48ff7571",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-cosine-slew=50.0-timing=free-Delta=None-TE=0.12": {
+   "G": "b10590cbdd6b9b67159ba08b676964ba6d125234383b71c5539ecde1a42a76a0",
+   "G_values": "b10590cbdd6b9b67159ba08b676964ba6d125234383b71c5539ecde1a42a76a0",
+   "build_record": "cf42be9ebabcd902a59d1cef447242493d536005ee091a362fce5e34589d42c0",
+   "build_spec": "072f1332f166458737c5dc68cb5d6663e925e77bd037bb4047e1ff4cf5b13f0d",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "6c102471bfa4d45c8c8f5108cbde1e637f82473ebc32aeee26f00dbaef6fdaa7",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-cosine-slew=50.0-timing=free-Delta=None-TE=None": {
+   "G": "dfc486848d6739839c3b1117a41ecf32d929d3ae64da0294fd3654327de5a50d",
+   "G_values": "dfc486848d6739839c3b1117a41ecf32d929d3ae64da0294fd3654327de5a50d",
+   "build_record": "cf42be9ebabcd902a59d1cef447242493d536005ee091a362fce5e34589d42c0",
+   "build_spec": "0720ed27b3e1cc9df75db2e1e53143eabf2c12860fbc5e5f0377da519301a6c6",
+   "dt": "20974ba921333fa864b39259823f964ffc4e526fed368b053f098e7375ccf40a",
+   "encoding": "c4840df81915fa3657c564a311c13bffc5bc03233abd05cfced62d6909c129ad",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "d6be4313f3f8b54e321e92f8be538f79040df09d557070a28b466469881759c5",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-cosine-slew=inf-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "7c1010b3bab0ab04f5d9d11cfb1f3f9f57778d8ce85820939edfc604cc8217d9",
+   "G_values": "7c1010b3bab0ab04f5d9d11cfb1f3f9f57778d8ce85820939edfc604cc8217d9",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "0fd0ef1cd6a78df8e66f4ebf1dae977aba3c8e214d1ff7dc175b8f4f9c7782ff",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "9211b053f51294ea8593635ecbfb62f1f44a51e046967b7a22b80dcbcb21bd10",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-cosine-slew=inf-timing=budget-Delta=0.045-TE=None": {
+   "G": "087710fe35a75151e3bd4cd7a95c6b1ad77316c7fd81aa5d31cf7cc459d5ae1b",
+   "G_values": "087710fe35a75151e3bd4cd7a95c6b1ad77316c7fd81aa5d31cf7cc459d5ae1b",
+   "build_record": "82ec19e1e8e79f4beaba13bdcf25244b60b8fd779f978755486bb0d5e046589a",
+   "build_spec": "a65bd6b86a9128180d151d4e6e0e966406aa1a69de8c86449a06cd4e15572baa",
+   "dt": "faf3f778400a7cffd79a3354b6176e05a92a7a08edd5fdc7c5edbec7c3a5a937",
+   "encoding": "a1f0b2f9d3521e849b85b2a72e2f68b4dd8eef3f8cc92808db80fe01a4709969",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "ef88ddfb868bb488529e11e1c46dade3e27bf37e5a0feb2b42480a12a73c6df7",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-cosine-slew=inf-timing=budget-Delta=None-TE=0.12": {
+   "G": "350f96e1ac03daab0f0bdccb8b8fed26a4b4cdefe76440f3d47a9b0996e1cb77",
+   "G_values": "350f96e1ac03daab0f0bdccb8b8fed26a4b4cdefe76440f3d47a9b0996e1cb77",
+   "build_record": "4bc9e78cc411b14d1049602408fd4aa1e714266dd4a53733bcfbced372ed4139",
+   "build_spec": "2d30a0cd7f4b62c57ff83818bccc32ec0f9e73715bebe064d60c0e1f5461a608",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "f5663d562ee0a67223a10bacc5ee21ade3b47acd42bd2bed7316666d44b029d3",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-cosine-slew=inf-timing=budget-Delta=None-TE=None": {
+   "G": "350725e8f2f09e1e5ea1f94bbc92ab8582bc8a36d401907aa5d5b92762cec1ac",
+   "G_values": "350725e8f2f09e1e5ea1f94bbc92ab8582bc8a36d401907aa5d5b92762cec1ac",
+   "build_record": "09ced9ca978b6f29bcb5b3f6d17b4572d87308fd0084d69f2ff3ab95473059ff",
+   "build_spec": "8d8acdea24db4343fadb36aeb9aa4e2e6e7db290f4419124cf133b532e6c57e4",
+   "dt": "140e881ed609341c702c435fe933d457586fbbecea62fdf18ccb87219aaf07f0",
+   "encoding": "af9254378759b34e2f6066c6e74524ef3785950e5d1f6a788a884ecfae697003",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "515b1c23bc396c2f2dd0c6fa05b8e1f091fdffaa69ade58023af814c98bb1ca5",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-cosine-slew=inf-timing=free-Delta=0.045-TE=0.12": {
+   "G": "7c1010b3bab0ab04f5d9d11cfb1f3f9f57778d8ce85820939edfc604cc8217d9",
+   "G_values": "7c1010b3bab0ab04f5d9d11cfb1f3f9f57778d8ce85820939edfc604cc8217d9",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "39bf120d5a93d62560b073bd022b0345a364d121c9ea6b9e78eeea9aaad8b404",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "53a4c5bd63704ea43fbf19056c27bd644fda6c66a64999e094c2a2781dd6c1de",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-cosine-slew=inf-timing=free-Delta=0.045-TE=None": {
+   "G": "c102973a15ed60107f70ee5e52f95705a1972a70aff5b145ca42cf5a9c3473e3",
+   "G_values": "c102973a15ed60107f70ee5e52f95705a1972a70aff5b145ca42cf5a9c3473e3",
+   "build_record": "458c6cc692fe95f94865f69bda32a1204a21c45c4a6755d8aecc6dff2047200a",
+   "build_spec": "a3dcf65598ae4175ff6b6038e157fc4158324cbd280ba1a4ccba84dfd314851f",
+   "dt": "43e36929572a34c8b2946b9452ab944750f39e0be2522a5cde5220b604c031dc",
+   "encoding": "63a859a546c5039a98c9701ee11b2b8f1d83a4730341c8d2fbcbd877dafa0cb5",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "9b5d15d532363241534c72930a763c77b337035c18b209de0c1d18aa48ff7571",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-cosine-slew=inf-timing=free-Delta=None-TE=0.12": {
+   "G": "0fa9e7e42a2ecd0c0ea2f00ee1ec2ac558b50f7f92e2beeb657e8394fab2b1f1",
+   "G_values": "0fa9e7e42a2ecd0c0ea2f00ee1ec2ac558b50f7f92e2beeb657e8394fab2b1f1",
+   "build_record": "cf42be9ebabcd902a59d1cef447242493d536005ee091a362fce5e34589d42c0",
+   "build_spec": "60630148cd2813221dd63dd080b815c120525339a7102202e9cf1cadbab59977",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "978e4ec8e49860288f79b8e0dcf04683d39966d3d85d5e48b3997cc6dc145fa4",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-cosine-slew=inf-timing=free-Delta=None-TE=None": {
+   "G": "6cd90010b9dd7e163ad85dbb5b0a0f58dc90400743c0eea1da1674d4c36048ba",
+   "G_values": "6cd90010b9dd7e163ad85dbb5b0a0f58dc90400743c0eea1da1674d4c36048ba",
+   "build_record": "cf42be9ebabcd902a59d1cef447242493d536005ee091a362fce5e34589d42c0",
+   "build_spec": "304a9ffb8e4bb03f72db9e2b0340a3e514ae4a94eed21c00c0f4298510d41a27",
+   "dt": "20974ba921333fa864b39259823f964ffc4e526fed368b053f098e7375ccf40a",
+   "encoding": "16f11af6078deff5697e943cf9e6c9e08ad10d3b047fc64127dbd78e07e59cb2",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "d6be4313f3f8b54e321e92f8be538f79040df09d557070a28b466469881759c5",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-sine-slew=200.0-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "515010c31564c08c34abf109918e4a0106c8eb590ae9d9dae7055612db116d0e",
+   "G_values": "515010c31564c08c34abf109918e4a0106c8eb590ae9d9dae7055612db116d0e",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "59a90104964e4f58af074c47380d45bca51f7f70fcc009c51f0fd30bd04d9d33",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "eb70c6f6bc270ffcea417192ed95792fdcacc6935a8fdc47f2facdcc7c9352a7",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-sine-slew=200.0-timing=budget-Delta=0.045-TE=None": {
+   "G": "730bdaa1902d54bc298e287d5b9ad03253ba8881b55a04da212d1b15638d67da",
+   "G_values": "730bdaa1902d54bc298e287d5b9ad03253ba8881b55a04da212d1b15638d67da",
+   "build_record": "82ec19e1e8e79f4beaba13bdcf25244b60b8fd779f978755486bb0d5e046589a",
+   "build_spec": "e8d8238b8165cc88e34fbec657bd68ff7123544ebe665a0e1420d9afb9fefece",
+   "dt": "faf3f778400a7cffd79a3354b6176e05a92a7a08edd5fdc7c5edbec7c3a5a937",
+   "encoding": "6f75f5f5d44295ca22e9fb61c7c2ae32bc6d8b8193c9af507bd47e47a97ab927",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "ef88ddfb868bb488529e11e1c46dade3e27bf37e5a0feb2b42480a12a73c6df7",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-sine-slew=200.0-timing=budget-Delta=None-TE=0.12": {
+   "G": "cf5dbf8ae9f16c4afca85083a75188fb2a87ff40cddd7e9d840885f959c5918a",
+   "G_values": "cf5dbf8ae9f16c4afca85083a75188fb2a87ff40cddd7e9d840885f959c5918a",
+   "build_record": "3f77ac297af1a1941f1ea58d2e65e18c17d014e8db81515e8a69d38044aa6a99",
+   "build_spec": "8ce3b9e49d7b59b8541c99f73b7db817ac65e16ce1b55d21617fcf739fc7132f",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "f5ba972021b29a054a4e0127fb138808e7646cdd049311f1edb19ecc02942d91",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-sine-slew=200.0-timing=budget-Delta=None-TE=None": {
+   "error": "a sine block of 24.000000 ms is 496.5517 steps of dt = 0.048333 ms: its span must be a whole number of steps (at least two) so that its moment returns to zero at the block's end; choose TE and n_t (or the frequency) so that dt divides 24.000000 ms; the condition: every sine block must be a whole number (at least two) of steps of dt = TE / (n_t - 1). n_t=1219 makes every sine block whole at TE = 58.000000 ms, or up to 8 steps' dead time above it; other limits (slew, b-value, placement) are checked when you build"
+  },
+  "ogse/G-dirs-sine-slew=200.0-timing=free-Delta=0.045-TE=0.12": {
+   "G": "515010c31564c08c34abf109918e4a0106c8eb590ae9d9dae7055612db116d0e",
+   "G_values": "515010c31564c08c34abf109918e4a0106c8eb590ae9d9dae7055612db116d0e",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "a59e6a951da07e9718551b0e3b0fde95441df67f8d75d4e92b643c0368134285",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "8b794084a5b4309e7e82aaae6374081e45571ee09cc2b7b53e1fb6d0994eb081",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-sine-slew=200.0-timing=free-Delta=0.045-TE=None": {
+   "error": "a sine block of 24.000000 ms is 417.3913 steps of dt = 0.057500 ms: its span must be a whole number of steps (at least two) so that its moment returns to zero at the block's end; choose TE and n_t (or the frequency) so that dt divides 24.000000 ms; the condition: every sine block must be a whole number (at least two) of steps of dt = TE / (n_t - 1). n_t=1202 makes every sine block whole at TE = 69.000000 ms, or up to 8 steps' dead time above it; other limits (slew, b-value, placement) are checked when you build"
+  },
+  "ogse/G-dirs-sine-slew=200.0-timing=free-Delta=None-TE=0.12": {
+   "G": "778929d033f088246316ce633b5cfcc365b9d425a1c221d76b17617a787e87ac",
+   "G_values": "778929d033f088246316ce633b5cfcc365b9d425a1c221d76b17617a787e87ac",
+   "build_record": "cf42be9ebabcd902a59d1cef447242493d536005ee091a362fce5e34589d42c0",
+   "build_spec": "1dac5352b5afc8048be748ca3db6afb3bd9519b96b4f8ed46ea987adb70bd24c",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "82d6b0d05da5f72ea68094d7b26f85f1e205b17affcf8e029e90f83dcbac6c15",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-sine-slew=200.0-timing=free-Delta=None-TE=None": {
+   "G": "a61a8496241e6f8653a8bb88ab7baad6beb4a95d97d1e7958a524c0372ad56f2",
+   "G_values": "a61a8496241e6f8653a8bb88ab7baad6beb4a95d97d1e7958a524c0372ad56f2",
+   "build_record": "cf42be9ebabcd902a59d1cef447242493d536005ee091a362fce5e34589d42c0",
+   "build_spec": "a708559b40d8128a85ce88b7aaec99c0bb789fd6afeb9e39293677eb5c2bb243",
+   "dt": "20974ba921333fa864b39259823f964ffc4e526fed368b053f098e7375ccf40a",
+   "encoding": "1d664eb613d2e66b3f523cf0958a33f82ee2a2f4d03fd981764341a3d3becb4f",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "d6be4313f3f8b54e321e92f8be538f79040df09d557070a28b466469881759c5",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-sine-slew=50.0-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "515010c31564c08c34abf109918e4a0106c8eb590ae9d9dae7055612db116d0e",
+   "G_values": "515010c31564c08c34abf109918e4a0106c8eb590ae9d9dae7055612db116d0e",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "64146a83a09c2173bb0b9d9dba46bb3915a967b80967ea34f0453297208bc87e",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "eb70c6f6bc270ffcea417192ed95792fdcacc6935a8fdc47f2facdcc7c9352a7",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-sine-slew=50.0-timing=budget-Delta=0.045-TE=None": {
+   "G": "730bdaa1902d54bc298e287d5b9ad03253ba8881b55a04da212d1b15638d67da",
+   "G_values": "730bdaa1902d54bc298e287d5b9ad03253ba8881b55a04da212d1b15638d67da",
+   "build_record": "82ec19e1e8e79f4beaba13bdcf25244b60b8fd779f978755486bb0d5e046589a",
+   "build_spec": "e5d07b9d4804db00e4d7479aa11f0b4688dca0333c1226a5501c41b5739f0264",
+   "dt": "faf3f778400a7cffd79a3354b6176e05a92a7a08edd5fdc7c5edbec7c3a5a937",
+   "encoding": "6f75f5f5d44295ca22e9fb61c7c2ae32bc6d8b8193c9af507bd47e47a97ab927",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "ef88ddfb868bb488529e11e1c46dade3e27bf37e5a0feb2b42480a12a73c6df7",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-sine-slew=50.0-timing=budget-Delta=None-TE=0.12": {
+   "G": "cf5dbf8ae9f16c4afca85083a75188fb2a87ff40cddd7e9d840885f959c5918a",
+   "G_values": "cf5dbf8ae9f16c4afca85083a75188fb2a87ff40cddd7e9d840885f959c5918a",
+   "build_record": "3f77ac297af1a1941f1ea58d2e65e18c17d014e8db81515e8a69d38044aa6a99",
+   "build_spec": "5c161a8c1ac0551f1ce30f6175662af7eb4cfbfbb794a4bcb7fe4b886a5182f8",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "f5ba972021b29a054a4e0127fb138808e7646cdd049311f1edb19ecc02942d91",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-sine-slew=50.0-timing=budget-Delta=None-TE=None": {
+   "error": "a sine block of 24.000000 ms is 496.5517 steps of dt = 0.048333 ms: its span must be a whole number of steps (at least two) so that its moment returns to zero at the block's end; choose TE and n_t (or the frequency) so that dt divides 24.000000 ms; the condition: every sine block must be a whole number (at least two) of steps of dt = TE / (n_t - 1). n_t=1219 makes every sine block whole at TE = 58.000000 ms, or up to 8 steps' dead time above it; other limits (slew, b-value, placement) are checked when you build"
+  },
+  "ogse/G-dirs-sine-slew=50.0-timing=free-Delta=0.045-TE=0.12": {
+   "G": "515010c31564c08c34abf109918e4a0106c8eb590ae9d9dae7055612db116d0e",
+   "G_values": "515010c31564c08c34abf109918e4a0106c8eb590ae9d9dae7055612db116d0e",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "22ec9309da1ed9c1d7e56e89c35d4facc8aab72c115995e48a759d17fc0f9a9f",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "8b794084a5b4309e7e82aaae6374081e45571ee09cc2b7b53e1fb6d0994eb081",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-sine-slew=50.0-timing=free-Delta=0.045-TE=None": {
+   "error": "a sine block of 24.000000 ms is 417.3913 steps of dt = 0.057500 ms: its span must be a whole number of steps (at least two) so that its moment returns to zero at the block's end; choose TE and n_t (or the frequency) so that dt divides 24.000000 ms; the condition: every sine block must be a whole number (at least two) of steps of dt = TE / (n_t - 1). n_t=1202 makes every sine block whole at TE = 69.000000 ms, or up to 8 steps' dead time above it; other limits (slew, b-value, placement) are checked when you build"
+  },
+  "ogse/G-dirs-sine-slew=50.0-timing=free-Delta=None-TE=0.12": {
+   "G": "778929d033f088246316ce633b5cfcc365b9d425a1c221d76b17617a787e87ac",
+   "G_values": "778929d033f088246316ce633b5cfcc365b9d425a1c221d76b17617a787e87ac",
+   "build_record": "cf42be9ebabcd902a59d1cef447242493d536005ee091a362fce5e34589d42c0",
+   "build_spec": "11912cefeabfc6af6781ff7b83a5dd2b61517fe1a058e365aa262e8cb6bba393",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "82d6b0d05da5f72ea68094d7b26f85f1e205b17affcf8e029e90f83dcbac6c15",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-sine-slew=50.0-timing=free-Delta=None-TE=None": {
+   "G": "a61a8496241e6f8653a8bb88ab7baad6beb4a95d97d1e7958a524c0372ad56f2",
+   "G_values": "a61a8496241e6f8653a8bb88ab7baad6beb4a95d97d1e7958a524c0372ad56f2",
+   "build_record": "cf42be9ebabcd902a59d1cef447242493d536005ee091a362fce5e34589d42c0",
+   "build_spec": "526fcf4cbd1638f80371323b8a030858dc95f2659f6a2d1d5eb17f05842a2596",
+   "dt": "20974ba921333fa864b39259823f964ffc4e526fed368b053f098e7375ccf40a",
+   "encoding": "1d664eb613d2e66b3f523cf0958a33f82ee2a2f4d03fd981764341a3d3becb4f",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "d6be4313f3f8b54e321e92f8be538f79040df09d557070a28b466469881759c5",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-sine-slew=inf-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "515010c31564c08c34abf109918e4a0106c8eb590ae9d9dae7055612db116d0e",
+   "G_values": "515010c31564c08c34abf109918e4a0106c8eb590ae9d9dae7055612db116d0e",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "ecd7b49b9bfef1896816d0555f4fa7df330d9a543066ea9c1442fcd0a3e2910f",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "eb70c6f6bc270ffcea417192ed95792fdcacc6935a8fdc47f2facdcc7c9352a7",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-sine-slew=inf-timing=budget-Delta=0.045-TE=None": {
+   "G": "730bdaa1902d54bc298e287d5b9ad03253ba8881b55a04da212d1b15638d67da",
+   "G_values": "730bdaa1902d54bc298e287d5b9ad03253ba8881b55a04da212d1b15638d67da",
+   "build_record": "82ec19e1e8e79f4beaba13bdcf25244b60b8fd779f978755486bb0d5e046589a",
+   "build_spec": "c54ed701ef5e20462c345c2c7c9176b8ee2167146abec23ab8f815c61b70e3b5",
+   "dt": "faf3f778400a7cffd79a3354b6176e05a92a7a08edd5fdc7c5edbec7c3a5a937",
+   "encoding": "6f75f5f5d44295ca22e9fb61c7c2ae32bc6d8b8193c9af507bd47e47a97ab927",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "ef88ddfb868bb488529e11e1c46dade3e27bf37e5a0feb2b42480a12a73c6df7",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-sine-slew=inf-timing=budget-Delta=None-TE=0.12": {
+   "G": "cf5dbf8ae9f16c4afca85083a75188fb2a87ff40cddd7e9d840885f959c5918a",
+   "G_values": "cf5dbf8ae9f16c4afca85083a75188fb2a87ff40cddd7e9d840885f959c5918a",
+   "build_record": "4bc9e78cc411b14d1049602408fd4aa1e714266dd4a53733bcfbced372ed4139",
+   "build_spec": "70ec1b63b830e0cd6101373ccaad3d604384571b54036f2b7e14087975bc54f2",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "9367913bb47ab37344b25196ec03ce103cc70ef52adf6574868b819cb3e291c9",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-sine-slew=inf-timing=budget-Delta=None-TE=None": {
+   "error": "a sine block of 24.000000 ms is 496.5517 steps of dt = 0.048333 ms: its span must be a whole number of steps (at least two) so that its moment returns to zero at the block's end; choose TE and n_t (or the frequency) so that dt divides 24.000000 ms; the condition: every sine block must be a whole number (at least two) of steps of dt = TE / (n_t - 1). n_t=1219 makes every sine block whole at this TE (TE = 58.000000 ms); other limits (slew, b-value, placement) are checked when you build"
+  },
+  "ogse/G-dirs-sine-slew=inf-timing=free-Delta=0.045-TE=0.12": {
+   "G": "515010c31564c08c34abf109918e4a0106c8eb590ae9d9dae7055612db116d0e",
+   "G_values": "515010c31564c08c34abf109918e4a0106c8eb590ae9d9dae7055612db116d0e",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "7593eeb2a96c2f9f99cd828559c0407203212829b1ab8b56c329ceb110b0b023",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "8b794084a5b4309e7e82aaae6374081e45571ee09cc2b7b53e1fb6d0994eb081",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-sine-slew=inf-timing=free-Delta=0.045-TE=None": {
+   "error": "a sine block of 24.000000 ms is 417.3913 steps of dt = 0.057500 ms: its span must be a whole number of steps (at least two) so that its moment returns to zero at the block's end; choose TE and n_t (or the frequency) so that dt divides 24.000000 ms; the condition: every sine block must be a whole number (at least two) of steps of dt = TE / (n_t - 1). n_t=1220 makes every sine block whole at this TE (TE = 69.000000 ms); other limits (slew, b-value, placement) are checked when you build"
+  },
+  "ogse/G-dirs-sine-slew=inf-timing=free-Delta=None-TE=0.12": {
+   "G": "778929d033f088246316ce633b5cfcc365b9d425a1c221d76b17617a787e87ac",
+   "G_values": "778929d033f088246316ce633b5cfcc365b9d425a1c221d76b17617a787e87ac",
+   "build_record": "cf42be9ebabcd902a59d1cef447242493d536005ee091a362fce5e34589d42c0",
+   "build_spec": "6b5723a0309ef6512aa25d348efe8882e0da51577b734407548d8f5bd9939bc8",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "82d6b0d05da5f72ea68094d7b26f85f1e205b17affcf8e029e90f83dcbac6c15",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-sine-slew=inf-timing=free-Delta=None-TE=None": {
+   "G": "a61a8496241e6f8653a8bb88ab7baad6beb4a95d97d1e7958a524c0372ad56f2",
+   "G_values": "a61a8496241e6f8653a8bb88ab7baad6beb4a95d97d1e7958a524c0372ad56f2",
+   "build_record": "cf42be9ebabcd902a59d1cef447242493d536005ee091a362fce5e34589d42c0",
+   "build_spec": "146a3f4b824a11bef5261865c2549c7f7af8e67ff7ad5dcee8ee29c073edf0ec",
+   "dt": "20974ba921333fa864b39259823f964ffc4e526fed368b053f098e7375ccf40a",
+   "encoding": "1d664eb613d2e66b3f523cf0958a33f82ee2a2f4d03fd981764341a3d3becb4f",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "d6be4313f3f8b54e321e92f8be538f79040df09d557070a28b466469881759c5",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-trapezoid-slew=200.0-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "944086e1def1799a6bbf8d498ae5d8353260413c74ad45dc21d3ddce99778184",
+   "G_values": "944086e1def1799a6bbf8d498ae5d8353260413c74ad45dc21d3ddce99778184",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "1e14a88e93173bfae40020a45930c098bf5a35d8702ebc567e78a7c62bbcd825",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "0e9fa0570e6bda10be72c5029b72e23748a04e2708265a420de2575cde65613d",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-trapezoid-slew=200.0-timing=budget-Delta=0.045-TE=None": {
+   "G": "c0d3046a720273ba6f6e73a7f7ef37786d9351ad3220d52ad6d84fca4048f30c",
+   "G_values": "c0d3046a720273ba6f6e73a7f7ef37786d9351ad3220d52ad6d84fca4048f30c",
+   "build_record": "79d778b5cb167ab5561e2f287db2c9a40f60244c3719487f842956ab0d50335d",
+   "build_spec": "4b7f2d12b2dfd9b0ec9856da39dabf5771e1e805695db205610deb8d674f1a1b",
+   "dt": "faf3f778400a7cffd79a3354b6176e05a92a7a08edd5fdc7c5edbec7c3a5a937",
+   "encoding": "7d0b295c109200668b97926757df287d2788ca1ba96e8b084997a5bca8d5bc81",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "ef88ddfb868bb488529e11e1c46dade3e27bf37e5a0feb2b42480a12a73c6df7",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-trapezoid-slew=200.0-timing=budget-Delta=None-TE=0.12": {
+   "G": "e4f83dbd869cdac51dcd62903e250cf3904ddb84c4226e64e2177a48d338e89b",
+   "G_values": "e4f83dbd869cdac51dcd62903e250cf3904ddb84c4226e64e2177a48d338e89b",
+   "build_record": "4bc9e78cc411b14d1049602408fd4aa1e714266dd4a53733bcfbced372ed4139",
+   "build_spec": "6bac0a46e4e8784277b04e7dcfcab3495eee14f92376a8213c6be1560d800e18",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "f99b4368a5188ef158e39d07cc915735508741d66964aae5f8e49c5b58cb135d",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-trapezoid-slew=200.0-timing=budget-Delta=None-TE=None": {
+   "G": "2a233fa7a662c62e5107b5ac6cd74ebaac16bad4d2a94032eea257fcc9c8378e",
+   "G_values": "2a233fa7a662c62e5107b5ac6cd74ebaac16bad4d2a94032eea257fcc9c8378e",
+   "build_record": "7ccad88caaecd9dd62e21ce45f5708fee36f601a7385a7ea18d3ceda4004ea3d",
+   "build_spec": "e1f15c6a2598cbfd26c836542be89e9fb4872d06fb45dbf6049f4d20a811e103",
+   "dt": "c2f9bb4439cb1ef4929c9cf27d1ed20dc728af0aebfccac8c6b5b5198bb4edfb",
+   "encoding": "77ffcd972dede149b7da72a3f0d773c799a50663b448d0e17cdf8bff21492ab7",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "25ad9afe1423e65a092c2df395e6e18afc751d5775852dca3a7187bc8ab716bb",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-trapezoid-slew=200.0-timing=free-Delta=0.045-TE=0.12": {
+   "G": "944086e1def1799a6bbf8d498ae5d8353260413c74ad45dc21d3ddce99778184",
+   "G_values": "944086e1def1799a6bbf8d498ae5d8353260413c74ad45dc21d3ddce99778184",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "0751542b652818cf5f885aaef93f09f51f29fd06a0340589d21428b933f93d6c",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "779834c18ca9224e8cd97c7a7cb97a406946b5b90156dc2ec8d58cf7cf6a35cd",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-trapezoid-slew=200.0-timing=free-Delta=0.045-TE=None": {
+   "G": "df7b783419e4ecbf70c1e4991b14c8a07baf085311f97d576ed83ddbc0932855",
+   "G_values": "df7b783419e4ecbf70c1e4991b14c8a07baf085311f97d576ed83ddbc0932855",
+   "build_record": "458c6cc692fe95f94865f69bda32a1204a21c45c4a6755d8aecc6dff2047200a",
+   "build_spec": "bf09f7f565fde5acfdb73b27f1d0a4c7eac4970c4c4a0e9ab05f75fdfac00109",
+   "dt": "43e36929572a34c8b2946b9452ab944750f39e0be2522a5cde5220b604c031dc",
+   "encoding": "8304828fc9967bee10ff053a1d827e0f1e000b68d2a43957063362ea096dc14d",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "9b5d15d532363241534c72930a763c77b337035c18b209de0c1d18aa48ff7571",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-trapezoid-slew=200.0-timing=free-Delta=None-TE=0.12": {
+   "G": "5bfd6af8e66052d6f3a948614c0edaff52c23e843a1ac11f6180e2f3483d38b9",
+   "G_values": "5bfd6af8e66052d6f3a948614c0edaff52c23e843a1ac11f6180e2f3483d38b9",
+   "build_record": "cf42be9ebabcd902a59d1cef447242493d536005ee091a362fce5e34589d42c0",
+   "build_spec": "b6fe983502e8b9b7c86c61c3c1dc83ad39ea82701924f3baf8865b6ca311440c",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "93cd38fb138c00e3baf7213517afd734e6b11bcf1a5e225d3d84089b68f23f03",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-trapezoid-slew=200.0-timing=free-Delta=None-TE=None": {
+   "G": "2b6d6329e60eac8b89b7f3b65933bef746c6a2660d362db7f01f866704e65dad",
+   "G_values": "2b6d6329e60eac8b89b7f3b65933bef746c6a2660d362db7f01f866704e65dad",
+   "build_record": "cf42be9ebabcd902a59d1cef447242493d536005ee091a362fce5e34589d42c0",
+   "build_spec": "0576fc923e5a75bdeaa4cb66e016204ed2852e4759dd667f424ef56cee9df7ba",
+   "dt": "20974ba921333fa864b39259823f964ffc4e526fed368b053f098e7375ccf40a",
+   "encoding": "9e218db9e0449c5dbd9d0d06a9cbab4afe4b4258dc02308eaa9c72f5c3af1482",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "d6be4313f3f8b54e321e92f8be538f79040df09d557070a28b466469881759c5",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-trapezoid-slew=50.0-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "8f9707770805b48d72a6c7a8b697f0b545f01dd20a74749b88be2ef731471013",
+   "G_values": "8f9707770805b48d72a6c7a8b697f0b545f01dd20a74749b88be2ef731471013",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "ccc68642b9ed0e63fd585a311f74b54be63db3447ac454078e3081f1b8d6f18c",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "e8d547846d3d93ab5685c3a6ce4babdf36ab80a28577d5450265cf7b06ce31d1",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-trapezoid-slew=50.0-timing=budget-Delta=0.045-TE=None": {
+   "G": "cbcd4dd2463a4be973b9c638149416cdb88371f594d7a175a4c0feb960692854",
+   "G_values": "cbcd4dd2463a4be973b9c638149416cdb88371f594d7a175a4c0feb960692854",
+   "build_record": "82ec19e1e8e79f4beaba13bdcf25244b60b8fd779f978755486bb0d5e046589a",
+   "build_spec": "b2c6625357abcaa03063354471c3620ba951aad32c5c7232f97c075948466a8f",
+   "dt": "faf3f778400a7cffd79a3354b6176e05a92a7a08edd5fdc7c5edbec7c3a5a937",
+   "encoding": "ba7ad79b2bc46054285bc08221d7996a8c9da28d0fd508f8e2e299d5a8eb55ab",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "ef88ddfb868bb488529e11e1c46dade3e27bf37e5a0feb2b42480a12a73c6df7",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-trapezoid-slew=50.0-timing=budget-Delta=None-TE=0.12": {
+   "G": "b4d26253c9a9f53503653bf1ed841984682c3bea9175a1edba9d16f7def8e902",
+   "G_values": "b4d26253c9a9f53503653bf1ed841984682c3bea9175a1edba9d16f7def8e902",
+   "build_record": "4bc9e78cc411b14d1049602408fd4aa1e714266dd4a53733bcfbced372ed4139",
+   "build_spec": "6c2c1e7121bb5a45c54fd32e6cbf83b4a181fc92a8b4a607fa9a6e137923e887",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "bb5f88c68795004bd6748c0e93559a2273f2eb6010bde0d5aacabc2184c1ad3d",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-trapezoid-slew=50.0-timing=budget-Delta=None-TE=None": {
+   "G": "829d8ac8b77f3809ddaab3b6708f76b8fbd692bb817f6f627270405db609fdc2",
+   "G_values": "829d8ac8b77f3809ddaab3b6708f76b8fbd692bb817f6f627270405db609fdc2",
+   "build_record": "28d8073370c243bffe7c42c56a0f5f0b6d43b429abfc9404f03d47fb0a7f6962",
+   "build_spec": "727b5462a3111e4bc45f100e711ffe108a320c3c3f668cad6cd11b349e7fd513",
+   "dt": "c2f9bb4439cb1ef4929c9cf27d1ed20dc728af0aebfccac8c6b5b5198bb4edfb",
+   "encoding": "a9648dc42803076a60ae82de98990e694638fd227d269938bd1b249fc49989aa",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "25ad9afe1423e65a092c2df395e6e18afc751d5775852dca3a7187bc8ab716bb",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-trapezoid-slew=50.0-timing=free-Delta=0.045-TE=0.12": {
+   "G": "8f9707770805b48d72a6c7a8b697f0b545f01dd20a74749b88be2ef731471013",
+   "G_values": "8f9707770805b48d72a6c7a8b697f0b545f01dd20a74749b88be2ef731471013",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "ea0969b898c0e17689dc276145196234bd75d091b92cc53d59b3012bad3f8ab0",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "51c3ce061a96c74a4cbad38083ecab5673960c5b6e5fbbe1836652aa70aef5d2",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-trapezoid-slew=50.0-timing=free-Delta=0.045-TE=None": {
+   "G": "04d747cdf399071d90f37150c49a126c81f123ff362af62511760f31cf536e52",
+   "G_values": "04d747cdf399071d90f37150c49a126c81f123ff362af62511760f31cf536e52",
+   "build_record": "458c6cc692fe95f94865f69bda32a1204a21c45c4a6755d8aecc6dff2047200a",
+   "build_spec": "b3f00155b48d85c4f3c525c24d35847b2bf0a599173fc57da21f776e7f140046",
+   "dt": "43e36929572a34c8b2946b9452ab944750f39e0be2522a5cde5220b604c031dc",
+   "encoding": "92179544ef2747c2d6a11e2f8dcf930abed64e6c3df84bda2cb1e6c4c96ac846",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "9b5d15d532363241534c72930a763c77b337035c18b209de0c1d18aa48ff7571",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-trapezoid-slew=50.0-timing=free-Delta=None-TE=0.12": {
+   "G": "af72eb65fe2cf2f57313682c4f6e7d16cf7f2f339356c08857de607f1869613d",
+   "G_values": "af72eb65fe2cf2f57313682c4f6e7d16cf7f2f339356c08857de607f1869613d",
+   "build_record": "cf42be9ebabcd902a59d1cef447242493d536005ee091a362fce5e34589d42c0",
+   "build_spec": "6204f253342464f77f95783320c3dc57322e9a5fb3ab0da301321afd2a6b4aa5",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "79020016611b9278f3c8eb8440e17040b9d326faf7a571ed75cc09b9ae38c26c",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-trapezoid-slew=50.0-timing=free-Delta=None-TE=None": {
+   "G": "bead314208103d8e5037a8e9142f71e3417187a932b3f9c97c4de4350c98a5d7",
+   "G_values": "bead314208103d8e5037a8e9142f71e3417187a932b3f9c97c4de4350c98a5d7",
+   "build_record": "cf42be9ebabcd902a59d1cef447242493d536005ee091a362fce5e34589d42c0",
+   "build_spec": "cf5d795b0a085173d764fa23ec51b6d02fcadb5e652e75f1c742b6f9cc670a61",
+   "dt": "20974ba921333fa864b39259823f964ffc4e526fed368b053f098e7375ccf40a",
+   "encoding": "54cac6f02690c2a6475d5ec3ef885e5f883bd84186cc6eac83b454e6670d9d3e",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "d6be4313f3f8b54e321e92f8be538f79040df09d557070a28b466469881759c5",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-trapezoid-slew=inf-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "74bbf96ffd37e5337f4814a92ca3333c8617bde776c56bdc332f8436c9fc7804",
+   "G_values": "74bbf96ffd37e5337f4814a92ca3333c8617bde776c56bdc332f8436c9fc7804",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "cd0f3d9f6025a2c517524ee86e322138514bc133732b799139d51416b9f979df",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "930214a6cda0f325a42c0dc57345ba411caa761b97672c07b7c70fe486d74e6a",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-trapezoid-slew=inf-timing=budget-Delta=0.045-TE=None": {
+   "G": "6108553d7b33761c4fdb714481c88a37aa3952492ba72f9190de3d365bf6d329",
+   "G_values": "6108553d7b33761c4fdb714481c88a37aa3952492ba72f9190de3d365bf6d329",
+   "build_record": "82ec19e1e8e79f4beaba13bdcf25244b60b8fd779f978755486bb0d5e046589a",
+   "build_spec": "8f49cecb910c6b834a92c4ec33ce662e1c32d19dc3e7b29cd758e05649f650f4",
+   "dt": "faf3f778400a7cffd79a3354b6176e05a92a7a08edd5fdc7c5edbec7c3a5a937",
+   "encoding": "1d6e4bef727b1bb297a378d37b62afa47df8734bb9ed4f84384cde3389581d63",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "ef88ddfb868bb488529e11e1c46dade3e27bf37e5a0feb2b42480a12a73c6df7",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-trapezoid-slew=inf-timing=budget-Delta=None-TE=0.12": {
+   "G": "b931b796f28a41bbe405fc42efa59bb1bef0dafe7238c6e0ead5213efb61a0b7",
+   "G_values": "b931b796f28a41bbe405fc42efa59bb1bef0dafe7238c6e0ead5213efb61a0b7",
+   "build_record": "4bc9e78cc411b14d1049602408fd4aa1e714266dd4a53733bcfbced372ed4139",
+   "build_spec": "a2f84c47deff2d292f94f685264345822676b3e887cd6f3b7a9dac95918a8a8b",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "17dfd2cdf5e22100311527f8351f9af77de89cc4e823881684eac61be9be15b0",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-trapezoid-slew=inf-timing=budget-Delta=None-TE=None": {
+   "G": "72bf89bcab2be946873e1981b331ab5de3e020f7e5a7365116ad124861fde960",
+   "G_values": "72bf89bcab2be946873e1981b331ab5de3e020f7e5a7365116ad124861fde960",
+   "build_record": "897d269e56849252bede085797bcfd928e71cba20cabab815772fb2e8848beff",
+   "build_spec": "b00e86ad129c87e861db92fd93eac9d34900754688f55870f09a0be0cae3b83a",
+   "dt": "140e881ed609341c702c435fe933d457586fbbecea62fdf18ccb87219aaf07f0",
+   "encoding": "45d5844d5421576abac8f59470e883c4003ebe950f3fbe92cd523135e4253b08",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "515b1c23bc396c2f2dd0c6fa05b8e1f091fdffaa69ade58023af814c98bb1ca5",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/G-dirs-trapezoid-slew=inf-timing=free-Delta=0.045-TE=0.12": {
+   "G": "74bbf96ffd37e5337f4814a92ca3333c8617bde776c56bdc332f8436c9fc7804",
+   "G_values": "74bbf96ffd37e5337f4814a92ca3333c8617bde776c56bdc332f8436c9fc7804",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "d18a511bcb808db975ff5cc9fd85b4703cd9c646ceefc1a5dd37bdb850e82f45",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "8ab67250eda14d7baef44f101aad3a961d762811a9c5f888dbe9a9fb85d575df",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-trapezoid-slew=inf-timing=free-Delta=0.045-TE=None": {
+   "G": "daf079819533d54d2ff6d15c5a686a8fc3acca6d4f069112e955976f2d48a21d",
+   "G_values": "daf079819533d54d2ff6d15c5a686a8fc3acca6d4f069112e955976f2d48a21d",
+   "build_record": "33ac914966040a3a4a17d8a624203b2269a876f6eaae14c1819adffaeea9ffe9",
+   "build_spec": "56a56388993b11da5b778a58e955420c4af5374645119eb019e23c0cf806aed2",
+   "dt": "43e36929572a34c8b2946b9452ab944750f39e0be2522a5cde5220b604c031dc",
+   "encoding": "8443c37eb3b9f62bb312c7f2afb97d198b33f65fdc90c5594901a9f8722c4d31",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "9b5d15d532363241534c72930a763c77b337035c18b209de0c1d18aa48ff7571",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-trapezoid-slew=inf-timing=free-Delta=None-TE=0.12": {
+   "G": "1dfd897fd4413f287d8b4ecd483a0461039232c7cc1cc66b885b8d55265ebc20",
+   "G_values": "1dfd897fd4413f287d8b4ecd483a0461039232c7cc1cc66b885b8d55265ebc20",
+   "build_record": "cf42be9ebabcd902a59d1cef447242493d536005ee091a362fce5e34589d42c0",
+   "build_spec": "148c3cff24b413419d8b0f86cf264d75dc575579b861e801d96961c7c9c18d93",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "ee6b14c0f7f482eda8d073786e9eebf25919821cf71999735686483e7a2992d2",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/G-dirs-trapezoid-slew=inf-timing=free-Delta=None-TE=None": {
+   "G": "84ae05514f6bdd27a9daa5dce581ba2dc9c487b0f2eb9c4bd9311483c0fec6e3",
+   "G_values": "84ae05514f6bdd27a9daa5dce581ba2dc9c487b0f2eb9c4bd9311483c0fec6e3",
+   "build_record": "cf42be9ebabcd902a59d1cef447242493d536005ee091a362fce5e34589d42c0",
+   "build_spec": "2029071b28a9e5c3299f136376f50563d87b737bc0f4e8b3b73b9c8062a3ac35",
+   "dt": "20974ba921333fa864b39259823f964ffc4e526fed368b053f098e7375ccf40a",
+   "encoding": "26139b6b157dda46b4f67f34fad42e33d4093fae5579e3b38a6f85d629fb84bc",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "d6be4313f3f8b54e321e92f8be538f79040df09d557070a28b466469881759c5",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/abutting-cosine": {
+   "G": "917f4cf67788f091b149cf0aaa995bd50069551cb72cadee58afaf96aff2e52c",
+   "G_values": "917f4cf67788f091b149cf0aaa995bd50069551cb72cadee58afaf96aff2e52c",
+   "build_record": "a90fdefe62497d5002f414ae1bea158ba1c4e86d5c7ee47318a7fc10dec4f104",
+   "build_spec": "f76ff0f3e7309295f60d52cd1dbfd9488090fcdd14831b3db17955a1faf199cd",
+   "dt": "2e9595b0359356fa377a3ce3eaeb5fecd7101dad840606a119d4cbaa2a10051f",
+   "encoding": "3b41eeb6fb7c982ec276c0771f87e6d0579bacb3c7fc7dfbdf7948458eda06ee",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "aca77c75c36f8a4d7a468dff22da89e27af0020fb1e79cb00780ba96d5f12c4c",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/abutting-sine": {
+   "G": "0778b3d5a64d5c000f9e6efd9b824515c5fc44b48d5a4cf11396817e9fa5e928",
+   "G_values": "0778b3d5a64d5c000f9e6efd9b824515c5fc44b48d5a4cf11396817e9fa5e928",
+   "build_record": "a90fdefe62497d5002f414ae1bea158ba1c4e86d5c7ee47318a7fc10dec4f104",
+   "build_spec": "e0158794a50be797338401c0a4cbc94134d0bac9485e587a2f862c0651bd6664",
+   "dt": "2e9595b0359356fa377a3ce3eaeb5fecd7101dad840606a119d4cbaa2a10051f",
+   "encoding": "b8890476a372a552bf678d297d88ab37ab4b0190783fb846d45e110c8853e839",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "aca77c75c36f8a4d7a468dff22da89e27af0020fb1e79cb00780ba96d5f12c4c",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/abutting-trapezoid": {
+   "G": "b786c33f133ac2f42cc4acd7d208be336e873eb12206ed121dd7ff2c58bbd9bb",
+   "G_values": "b786c33f133ac2f42cc4acd7d208be336e873eb12206ed121dd7ff2c58bbd9bb",
+   "build_record": "a90fdefe62497d5002f414ae1bea158ba1c4e86d5c7ee47318a7fc10dec4f104",
+   "build_spec": "75c9967c5ef2f20536c4bbd07f6ea48bf66664f47024be4d3c9f45b169e19c94",
+   "dt": "2e9595b0359356fa377a3ce3eaeb5fecd7101dad840606a119d4cbaa2a10051f",
+   "encoding": "79b51394698b2104fbd0a3ea6388b73dd9977f5a25bfde44a6394839dfbc4c30",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "aca77c75c36f8a4d7a468dff22da89e27af0020fb1e79cb00780ba96d5f12c4c",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-cosine-slew=200.0-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "e79e63550de8fa8da3bb1b6e1ca08c7aa7cfc6f418d3146c4080a6698f25fa5c",
+   "G_values": "e79e63550de8fa8da3bb1b6e1ca08c7aa7cfc6f418d3146c4080a6698f25fa5c",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "7655ce397222d5abb3da29fd1aa85b872b646106573f3447ec6c8a3107246da0",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "c25038ef0c4611f533323e38b7e5d32a07dd821223dae90bb35f4af4b1cb230e",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-cosine-slew=200.0-timing=budget-Delta=0.045-TE=None": {
+   "G": "e93019c666be460c60c1694f06717d7cceafdef44320320432958094642603f0",
+   "G_values": "e93019c666be460c60c1694f06717d7cceafdef44320320432958094642603f0",
+   "build_record": "e6fa5ce85f557bfcd0bb903abe2b657529ab932753cb82faddcd0bf066e403dc",
+   "build_spec": "7d75699a24a48d25b94b94af867ce00685e565bddcde550f755567316af8fcba",
+   "dt": "72ee5b73abe59252502f522d95b5bfd1f19304ff37aa839a2d01500b126b8b84",
+   "encoding": "cd8f3a8006b979ce5172b70304456e7402ad93174410a0e29a4ee1d57748f114",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "b47bbbc507cc57283413db95cdeebaca8814d031c2bf9339cd5b6d89acd528a2",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-cosine-slew=200.0-timing=budget-Delta=None-TE=0.12": {
+   "G": "393c4345f9a7f8457fcdbd263c973c3188278d57ffd46bb7c73a14e7bd359632",
+   "G_values": "393c4345f9a7f8457fcdbd263c973c3188278d57ffd46bb7c73a14e7bd359632",
+   "build_record": "0e7b1c5c2e764d7007ffca473db6fb4fe987956efb7824b80f0727e41ef010db",
+   "build_spec": "d85364acba834de5ed4820add7c1c47415e91c75f4d04097455aea360c491aa1",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "bdc7c44287dea095295e655cfeb3dea23474a542b151257fb40205d1f1e3d0f1",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-cosine-slew=200.0-timing=budget-Delta=None-TE=None": {
+   "G": "f212466f0ec83610a034a22f60e9e34576e5c5116a75d96b037a2add60574fde",
+   "G_values": "f212466f0ec83610a034a22f60e9e34576e5c5116a75d96b037a2add60574fde",
+   "build_record": "728849e6a053cf1db04a624c657ce9e600215b8c5c3ef937c62a0db3b00e76ab",
+   "build_spec": "d6a766a48ffc8fefe2c4ebf5135cd936b38ca4f9a25e603f8c175b34bd964805",
+   "dt": "5822fcac88a55b67b4d9bb4a77d85bff08455a463cef23629cb237038caf88ac",
+   "encoding": "d1336a564e96159cc608fd2f712b0b7563c2cec2676001d384d4649dd4dc088c",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "3fe29e67851cb1b8991a9d21ce39da306963f9d76c21b0a14e814195395ea3c8",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-cosine-slew=200.0-timing=free-Delta=0.045-TE=0.12": {
+   "G": "e79e63550de8fa8da3bb1b6e1ca08c7aa7cfc6f418d3146c4080a6698f25fa5c",
+   "G_values": "e79e63550de8fa8da3bb1b6e1ca08c7aa7cfc6f418d3146c4080a6698f25fa5c",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "a26dbdd932f198778e0fcca43df59b916e417a5e94603e3e99732225b972b055",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "b80224fcfecefb37de7790d20a16e8ec62c00a8fdb1cde352fa83b940f3cab46",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-cosine-slew=200.0-timing=free-Delta=0.045-TE=None": {
+   "G": "f0df2a7779d9a96e83ab271220dc224a5cac73d7ede7de623a271ba57d483e95",
+   "G_values": "f0df2a7779d9a96e83ab271220dc224a5cac73d7ede7de623a271ba57d483e95",
+   "build_record": "142102bd7dd68bdd6699b11acf368b77e0f6174ac16b64b304d15c4a76626905",
+   "build_spec": "e700dfaa9445aad97e4a04da2d60d225c3695e19a1079fefec08b7b0b55a92f3",
+   "dt": "d2b7c5a3c95536716cb5399dfb3b0124032f08a421218d840d1ba7f5792a5fec",
+   "encoding": "45b6396f32dede17a73280e27fe84a3e637a25490c46bce845b38a9a49a97bd9",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "f6729ec59e49cde68006155cdf6cd2bcb41a2d295ade5c6a2f8a746c77c08076",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-cosine-slew=200.0-timing=free-Delta=None-TE=0.12": {
+   "G": "817e76e5d4a3eb6d61256c47848930c4e33fc0f5dd286d1a82c5a0a53304a254",
+   "G_values": "817e76e5d4a3eb6d61256c47848930c4e33fc0f5dd286d1a82c5a0a53304a254",
+   "build_record": "c754f1db2fa4a03d601b419e1df503c1173a53d703e662be1a2fc5dfcfa80524",
+   "build_spec": "ee5b8a335b514702baa07d80af26936174bcc93d34791f158757eb7d5ea692c9",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "885a22adb494befc7d1f4299c7ea531b3f51d10f2b0ecf48d6be9b4c460e2ec3",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-cosine-slew=200.0-timing=free-Delta=None-TE=None": {
+   "G": "ddd9426cd66c6a32d9132912adf3a88afa21ee5a93a7afae203603b306e36e9d",
+   "G_values": "ddd9426cd66c6a32d9132912adf3a88afa21ee5a93a7afae203603b306e36e9d",
+   "build_record": "0b4a26ecb95612d815dcb69d0cad753526b5ed1259a5dfcc0b2c77ad4b7ba0f2",
+   "build_spec": "38895293aed2bf04f02dfd03c800d56f2b1c2dd6b1379da8358f99976a3b36c2",
+   "dt": "1e9da1f56818b23100817974b7a360a52c3e475673f7c52c614e49521da57fde",
+   "encoding": "0145fa38357b9213390db8672c14c3aa7c1e9768040fd9953769e7a09f375f2a",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "ae57fb4d941b7e60c362020cbd8a52fa370e3cd7cb0d5412939c242f96c1b765",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-cosine-slew=50.0-timing=budget-Delta=0.045-TE=0.12": {
+   "error": "b = 2e+07 s/m^2 (row 1) cannot be played at this timing within the slew limit 50 T/m/s: the largest amplitude that builds, 0.0530516 T/m, reaches b = 1.13306e+07 s/m^2, and above it a cosine at 150.0 Hz and 0.0531 T/m slews at 50.0 T/m/s, above the 50.0 T/m/s limit: lower the amplitude or use shape='trapezoid'"
+  },
+  "ogse/b-dirs-cosine-slew=50.0-timing=budget-Delta=0.045-TE=None": {
+   "error": "b = 2e+07 s/m^2 (row 1) cannot be played at this timing within the slew limit 50 T/m/s: the largest amplitude that builds, 0.0530516 T/m, reaches b = 1.13526e+07 s/m^2, and above it a cosine at 150.0 Hz and 0.0531 T/m slews at 50.0 T/m/s, above the 50.0 T/m/s limit: lower the amplitude or use shape='trapezoid'"
+  },
+  "ogse/b-dirs-cosine-slew=50.0-timing=budget-Delta=None-TE=0.12": {
+   "error": "b = 2e+07 s/m^2 (row 1) cannot be played at this timing within the slew limit 50 T/m/s: the largest amplitude that builds, 0.0530516 T/m, reaches b = 7.31511e+06 s/m^2, and above it a cosine at 150.0 Hz and 0.0531 T/m slews at 50.0 T/m/s, above the 50.0 T/m/s limit: lower the amplitude or use shape='trapezoid'"
+  },
+  "ogse/b-dirs-cosine-slew=50.0-timing=budget-Delta=None-TE=None": {
+   "error": "b = 2e+07 s/m^2 (row 1) cannot be played at this timing within the slew limit 50 T/m/s: the largest amplitude that builds, 0.0530516 T/m, reaches b = 7.33319e+06 s/m^2, and above it a cosine at 150.0 Hz and 0.0531 T/m slews at 50.0 T/m/s, above the 50.0 T/m/s limit: lower the amplitude or use shape='trapezoid'"
+  },
+  "ogse/b-dirs-cosine-slew=50.0-timing=free-Delta=0.045-TE=0.12": {
+   "error": "b = 2e+07 s/m^2 (row 1) cannot be played at this timing within the slew limit 50 T/m/s: the largest amplitude that builds, 0.0530516 T/m, reaches b = 1.13306e+07 s/m^2, and above it a cosine at 150.0 Hz and 0.0531 T/m slews at 50.0 T/m/s, above the 50.0 T/m/s limit: lower the amplitude or use shape='trapezoid'"
+  },
+  "ogse/b-dirs-cosine-slew=50.0-timing=free-Delta=0.045-TE=None": {
+   "error": "b = 2e+07 s/m^2 (row 1) cannot be played at this timing within the slew limit 50 T/m/s: the largest amplitude that builds, 0.0530516 T/m, reaches b = 1.13596e+07 s/m^2, and above it a cosine at 150.0 Hz and 0.0531 T/m slews at 50.0 T/m/s, above the 50.0 T/m/s limit: lower the amplitude or use shape='trapezoid'"
+  },
+  "ogse/b-dirs-cosine-slew=50.0-timing=free-Delta=None-TE=0.12": {
+   "error": "b = 2e+07 s/m^2 (row 1) cannot be played at this timing within the slew limit 50 T/m/s: the largest amplitude that builds, 0.0530516 T/m, reaches b = 6.55025e+06 s/m^2, and above it a cosine at 150.0 Hz and 0.0531 T/m slews at 50.0 T/m/s, above the 50.0 T/m/s limit: lower the amplitude or use shape='trapezoid'"
+  },
+  "ogse/b-dirs-cosine-slew=50.0-timing=free-Delta=None-TE=None": {
+   "error": "b = 2e+07 s/m^2 (row 1) cannot be played at this timing within the slew limit 50 T/m/s: the largest amplitude that builds, 0.0530516 T/m, reaches b = 6.55271e+06 s/m^2, and above it a cosine at 150.0 Hz and 0.0531 T/m slews at 50.0 T/m/s, above the 50.0 T/m/s limit: lower the amplitude or use shape='trapezoid'"
+  },
+  "ogse/b-dirs-cosine-slew=inf-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "66837382496a69277a5ffbb38dccfaaaa96e2d254c5ffae48fb5e4ad7d9dba12",
+   "G_values": "66837382496a69277a5ffbb38dccfaaaa96e2d254c5ffae48fb5e4ad7d9dba12",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "a81dfc2f990ae02c63c2c611e8d9a768ec1ea198c8c355b11cfb360fbf0971e6",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "5febc874c3272316b92d3d0767028c25d901d06a151a3038e02636b28a0588ad",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-cosine-slew=inf-timing=budget-Delta=0.045-TE=None": {
+   "G": "ce7b14a2cca46df0e6ce239f69fb36185b4e6df3062b7f9fd466acdb0aaa8fa7",
+   "G_values": "ce7b14a2cca46df0e6ce239f69fb36185b4e6df3062b7f9fd466acdb0aaa8fa7",
+   "build_record": "20c7838b200a12574cfb118d46161a545f97b257bcfc46101f1bacf39b4afcc0",
+   "build_spec": "946681f63c43223a6625596a07e51e24ce81f7a5ebd2a05b874b5f8d7a53a6be",
+   "dt": "72ee5b73abe59252502f522d95b5bfd1f19304ff37aa839a2d01500b126b8b84",
+   "encoding": "f65e533002c0fee0164a237a15814e04557bc8f7cab73d392ca0d7e6fb7ebc38",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "b47bbbc507cc57283413db95cdeebaca8814d031c2bf9339cd5b6d89acd528a2",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-cosine-slew=inf-timing=budget-Delta=None-TE=0.12": {
+   "G": "3d563fa8864a2ec737ada6566cacf88f170119f2d1ae34036d226b484ed036c7",
+   "G_values": "3d563fa8864a2ec737ada6566cacf88f170119f2d1ae34036d226b484ed036c7",
+   "build_record": "0e7b1c5c2e764d7007ffca473db6fb4fe987956efb7824b80f0727e41ef010db",
+   "build_spec": "1f9471bf2cb0d7d06178aa7659767c91c42b0a19af2ec42e568027d6b3bc4519",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "a49bbd72b52e1a6219d9a9d28bf7138299a754ea8a92de2956388910c4668c36",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-cosine-slew=inf-timing=budget-Delta=None-TE=None": {
+   "G": "19a50c4f83a1cf3b722f8a015362f999af8c4a8d785089d2b40e8f5cf65322a0",
+   "G_values": "19a50c4f83a1cf3b722f8a015362f999af8c4a8d785089d2b40e8f5cf65322a0",
+   "build_record": "705e5fc83999eedb4bbc323dd1e4a9c6728a9f781ec6bfda76afa5f657efb7e3",
+   "build_spec": "917732cf9d1731bd44b3b4e119f5b58df087b0e946dff12aa14f35fa928fba6b",
+   "dt": "5822fcac88a55b67b4d9bb4a77d85bff08455a463cef23629cb237038caf88ac",
+   "encoding": "45d109ba0f7920f5090d344c5e079dcf2856ca60123a12eaf928bd81e47a56e3",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "3fe29e67851cb1b8991a9d21ce39da306963f9d76c21b0a14e814195395ea3c8",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-cosine-slew=inf-timing=free-Delta=0.045-TE=0.12": {
+   "G": "66837382496a69277a5ffbb38dccfaaaa96e2d254c5ffae48fb5e4ad7d9dba12",
+   "G_values": "66837382496a69277a5ffbb38dccfaaaa96e2d254c5ffae48fb5e4ad7d9dba12",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "b1cb49a40c675c3a4e67a3111b13a9cee5190df9fc24656a0b403dd49a7eed18",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "59e303441f79693cbab5fd4f3ad61fe0e532014b8a26bb040ea75c5adbf41d05",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-cosine-slew=inf-timing=free-Delta=0.045-TE=None": {
+   "G": "35591e8234a5d472e725a4bbc09fb98c820429fef10ca297fd92f59d5d5f661d",
+   "G_values": "35591e8234a5d472e725a4bbc09fb98c820429fef10ca297fd92f59d5d5f661d",
+   "build_record": "0418f2e2f59b8c302ef3e504da3deb32c22e062c69d0a07c4b1b7f131ca8a534",
+   "build_spec": "99e166e8dab119e1ba92b61d32b8eec755bb12f16d2badc148e7b6bb0f721084",
+   "dt": "da00a768d3e41f58ab313693c17b27a54dfb8ec92b73580ee52361160076cb45",
+   "encoding": "8ddcbd0ecd6333a3324a9e5748f36fcdda2137beacce014c3be81891681d48bb",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "1e5d3ce8de6182502e67717ccd1a25a4090f72142caab57d89a9e682e216d879",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-cosine-slew=inf-timing=free-Delta=None-TE=0.12": {
+   "G": "300b375422dcd0a70b74d2783c77c2593a903f4682d1e0cf2ff861ecfbdb1b11",
+   "G_values": "300b375422dcd0a70b74d2783c77c2593a903f4682d1e0cf2ff861ecfbdb1b11",
+   "build_record": "c754f1db2fa4a03d601b419e1df503c1173a53d703e662be1a2fc5dfcfa80524",
+   "build_spec": "e49cd412957d90639648dedf84081ce52275fc0a9e3b311cf7db737df20e10d9",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "567923728b7dc8851def9abd65ec278b6b0d3ff1952f721adfc551c47c842d1e",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-cosine-slew=inf-timing=free-Delta=None-TE=None": {
+   "G": "5e931ddc70fb644232fed5380885bc14377394cf5ec788570c1321aa40820e84",
+   "G_values": "5e931ddc70fb644232fed5380885bc14377394cf5ec788570c1321aa40820e84",
+   "build_record": "0b4a26ecb95612d815dcb69d0cad753526b5ed1259a5dfcc0b2c77ad4b7ba0f2",
+   "build_spec": "c27e515d3856ff60bb2f349452fdac3c0658c1b3aedfc0f6f02666315c76347c",
+   "dt": "1e9da1f56818b23100817974b7a360a52c3e475673f7c52c614e49521da57fde",
+   "encoding": "073d523eba53e1439c1e77f8eb12c5490a96a607d93287e62c37407a19f51943",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "ae57fb4d941b7e60c362020cbd8a52fa370e3cd7cb0d5412939c242f96c1b765",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-sine-slew=200.0-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "e79e599cda45959eb505fc5bad6414fe5e9cdc7fcd339b86528d31664d5c0a79",
+   "G_values": "e79e599cda45959eb505fc5bad6414fe5e9cdc7fcd339b86528d31664d5c0a79",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "4444bf7e1a013c408979681b6b5a5919b5d817777cc5585466cf4ded320491f3",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "82dcf570ea5c26d179a36b6534d86dd8ab7c85846eae92f087948e71581f1fd2",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-sine-slew=200.0-timing=budget-Delta=0.045-TE=None": {
+   "error": "a sine block of 20.000000 ms is 263.7363 steps of dt = 0.075833 ms: its span must be a whole number of steps (at least two) so that its moment returns to zero at the block's end; choose TE and n_t (or the frequency) so that dt divides 20.000000 ms; the condition: every sine block must be a whole number (at least two) of steps of dt = TE / (n_t - 1). n_t=1275 makes every sine block whole at TE = 91.000000 ms, or up to 8 steps' dead time above it; other limits (slew, b-value, placement) are checked when you build"
+  },
+  "ogse/b-dirs-sine-slew=200.0-timing=budget-Delta=None-TE=0.12": {
+   "G": "e0fd8293f0d48a633ae48a70d2219b6622f603a7aad14b6730362d4f61fb82cc",
+   "G_values": "e0fd8293f0d48a633ae48a70d2219b6622f603a7aad14b6730362d4f61fb82cc",
+   "build_record": "b7abdd648cc563d4ca533fd34bd9b1d565ce535308994bfc9f3346260d3f752a",
+   "build_spec": "d5f056ef855727c03752002a03e74fc4e4da5430e61e3c5eaa84904b6297c634",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "cc9f0ebd9369be03d51c5d8b2b337fd963b86d4cbb71a9111a99f38fefdcdfca",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-sine-slew=200.0-timing=budget-Delta=None-TE=None": {
+   "error": "a sine block of 20.000000 ms is 266.6667 steps of dt = 0.075000 ms: its span must be a whole number of steps (at least two) so that its moment returns to zero at the block's end; choose TE and n_t (or the frequency) so that dt divides 20.000000 ms; the condition: every sine block must be a whole number (at least two) of steps of dt = TE / (n_t - 1). n_t=1202 makes every sine block whole at TE = 90.000000 ms, or up to 8 steps' dead time above it; other limits (slew, b-value, placement) are checked when you build"
+  },
+  "ogse/b-dirs-sine-slew=200.0-timing=free-Delta=0.045-TE=0.12": {
+   "G": "e79e599cda45959eb505fc5bad6414fe5e9cdc7fcd339b86528d31664d5c0a79",
+   "G_values": "e79e599cda45959eb505fc5bad6414fe5e9cdc7fcd339b86528d31664d5c0a79",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "84007ab53c546bf89b9d1b5097d33aefbca92339d6ebcd84f59b25621879748d",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "4939ab62541a686cc52d3ace43b5e33099d35ea226abf9b3ef67bf83878daec2",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-sine-slew=200.0-timing=free-Delta=0.045-TE=None": {
+   "error": "a sine block of 20.000000 ms is 282.3529 steps of dt = 0.070833 ms: its span must be a whole number of steps (at least two) so that its moment returns to zero at the block's end; choose TE and n_t (or the frequency) so that dt divides 20.000000 ms; the condition: every sine block must be a whole number (at least two) of steps of dt = TE / (n_t - 1). n_t=1208 makes every sine block whole at TE = 85.000000 ms, or up to 8 steps' dead time above it; other limits (slew, b-value, placement) are checked when you build"
+  },
+  "ogse/b-dirs-sine-slew=200.0-timing=free-Delta=None-TE=0.12": {
+   "G": "b33a22e4905ef7585feeaa6b6d8cb5c110173d23cc3bad42e53c081f115845fc",
+   "G_values": "b33a22e4905ef7585feeaa6b6d8cb5c110173d23cc3bad42e53c081f115845fc",
+   "build_record": "c754f1db2fa4a03d601b419e1df503c1173a53d703e662be1a2fc5dfcfa80524",
+   "build_spec": "8ed8cadecdc82b2a92c8b2a7c52ff487cc8e26b8816cfcf2292b9560dde534a0",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "84cf17c7218356c1264ee4b8a40e0811d45ab3032d74e1d860f2cea917e6c28c",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-sine-slew=200.0-timing=free-Delta=None-TE=None": {
+   "G": "74b90f624969fb70309b6d839586d889f8df64d903b897ff0acd1d8e34ed120f",
+   "G_values": "74b90f624969fb70309b6d839586d889f8df64d903b897ff0acd1d8e34ed120f",
+   "build_record": "0b4a26ecb95612d815dcb69d0cad753526b5ed1259a5dfcc0b2c77ad4b7ba0f2",
+   "build_spec": "c6b0aed39bba028c184434e372bced4858ef384472070ca0bebcf6df74736d73",
+   "dt": "1e9da1f56818b23100817974b7a360a52c3e475673f7c52c614e49521da57fde",
+   "encoding": "37929e92999b60c86f7e08fb94238e029380a30fd1715a0472c89cac0a49c0cc",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "ae57fb4d941b7e60c362020cbd8a52fa370e3cd7cb0d5412939c242f96c1b765",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-sine-slew=50.0-timing=budget-Delta=0.045-TE=0.12": {
+   "error": "b = 2e+07 s/m^2 (row 1) cannot be played at this timing within the slew limit 50 T/m/s: the largest amplitude that builds, 0.0530516 T/m, reaches b = 1.3615e+07 s/m^2, and above it a sine at 150.0 Hz and 0.0531 T/m slews at 50.0 T/m/s, above the 50.0 T/m/s limit: lower the amplitude or use shape='trapezoid'"
+  },
+  "ogse/b-dirs-sine-slew=50.0-timing=budget-Delta=0.045-TE=None": {
+   "error": "a sine block of 20.000000 ms is 263.7363 steps of dt = 0.075833 ms: its span must be a whole number of steps (at least two) so that its moment returns to zero at the block's end; choose TE and n_t (or the frequency) so that dt divides 20.000000 ms; the condition: every sine block must be a whole number (at least two) of steps of dt = TE / (n_t - 1). n_t=1275 makes every sine block whole at TE = 91.000000 ms, or up to 8 steps' dead time above it; other limits (slew, b-value, placement) are checked when you build"
+  },
+  "ogse/b-dirs-sine-slew=50.0-timing=budget-Delta=None-TE=0.12": {
+   "error": "b = 2e+07 s/m^2 (row 1) cannot be played at this timing within the slew limit 50 T/m/s: the largest amplitude that builds, 0.0530516 T/m, reaches b = 1.3615e+07 s/m^2, and above it a sine at 150.0 Hz and 0.0531 T/m slews at 50.0 T/m/s, above the 50.0 T/m/s limit: lower the amplitude or use shape='trapezoid'"
+  },
+  "ogse/b-dirs-sine-slew=50.0-timing=budget-Delta=None-TE=None": {
+   "error": "a sine block of 20.000000 ms is 266.6667 steps of dt = 0.075000 ms: its span must be a whole number of steps (at least two) so that its moment returns to zero at the block's end; choose TE and n_t (or the frequency) so that dt divides 20.000000 ms; the condition: every sine block must be a whole number (at least two) of steps of dt = TE / (n_t - 1). n_t=1202 makes every sine block whole at TE = 90.000000 ms, or up to 8 steps' dead time above it; other limits (slew, b-value, placement) are checked when you build"
+  },
+  "ogse/b-dirs-sine-slew=50.0-timing=free-Delta=0.045-TE=0.12": {
+   "error": "b = 2e+07 s/m^2 (row 1) cannot be played at this timing within the slew limit 50 T/m/s: the largest amplitude that builds, 0.0530516 T/m, reaches b = 1.3615e+07 s/m^2, and above it a sine at 150.0 Hz and 0.0531 T/m slews at 50.0 T/m/s, above the 50.0 T/m/s limit: lower the amplitude or use shape='trapezoid'"
+  },
+  "ogse/b-dirs-sine-slew=50.0-timing=free-Delta=0.045-TE=None": {
+   "error": "a sine block of 20.000000 ms is 282.3529 steps of dt = 0.070833 ms: its span must be a whole number of steps (at least two) so that its moment returns to zero at the block's end; choose TE and n_t (or the frequency) so that dt divides 20.000000 ms; the condition: every sine block must be a whole number (at least two) of steps of dt = TE / (n_t - 1). n_t=1208 makes every sine block whole at TE = 85.000000 ms, or up to 8 steps' dead time above it; other limits (slew, b-value, placement) are checked when you build"
+  },
+  "ogse/b-dirs-sine-slew=50.0-timing=free-Delta=None-TE=0.12": {
+   "error": "b = 2e+07 s/m^2 (row 1) cannot be played at this timing within the slew limit 50 T/m/s: the largest amplitude that builds, 0.0530516 T/m, reaches b = 1.3615e+07 s/m^2, and above it a sine at 150.0 Hz and 0.0531 T/m slews at 50.0 T/m/s, above the 50.0 T/m/s limit: lower the amplitude or use shape='trapezoid'"
+  },
+  "ogse/b-dirs-sine-slew=50.0-timing=free-Delta=None-TE=None": {
+   "error": "b = 2e+07 s/m^2 (row 1) cannot be played at this timing within the slew limit 50 T/m/s: the largest amplitude that builds, 0.0530516 T/m, reaches b = 1.36094e+07 s/m^2, and above it a sine at 150.0 Hz and 0.0531 T/m slews at 50.0 T/m/s, above the 50.0 T/m/s limit: lower the amplitude or use shape='trapezoid'"
+  },
+  "ogse/b-dirs-sine-slew=inf-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "e79e599cda45959eb505fc5bad6414fe5e9cdc7fcd339b86528d31664d5c0a79",
+   "G_values": "e79e599cda45959eb505fc5bad6414fe5e9cdc7fcd339b86528d31664d5c0a79",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "115aaf906796bb21c6cae2783928567651a302d1ea97bf6cf89f816bdebb609a",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "82dcf570ea5c26d179a36b6534d86dd8ab7c85846eae92f087948e71581f1fd2",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-sine-slew=inf-timing=budget-Delta=0.045-TE=None": {
+   "error": "a sine block of 20.000000 ms is 263.7363 steps of dt = 0.075833 ms: its span must be a whole number of steps (at least two) so that its moment returns to zero at the block's end; choose TE and n_t (or the frequency) so that dt divides 20.000000 ms; the condition: every sine block must be a whole number (at least two) of steps of dt = TE / (n_t - 1). n_t=1275 makes every sine block whole at this TE (TE = 91.000000 ms); other limits (slew, b-value, placement) are checked when you build"
+  },
+  "ogse/b-dirs-sine-slew=inf-timing=budget-Delta=None-TE=0.12": {
+   "G": "e0fd8293f0d48a633ae48a70d2219b6622f603a7aad14b6730362d4f61fb82cc",
+   "G_values": "e0fd8293f0d48a633ae48a70d2219b6622f603a7aad14b6730362d4f61fb82cc",
+   "build_record": "0e7b1c5c2e764d7007ffca473db6fb4fe987956efb7824b80f0727e41ef010db",
+   "build_spec": "16760f8861fa8ae9d0d538113b5f52de1334872e60932cb65894c10d16173192",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "148cb80233c3827a1007c01ede4cb4754c5180443aa3b3f3541a0736694fe167",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-sine-slew=inf-timing=budget-Delta=None-TE=None": {
+   "error": "a sine block of 20.000000 ms is 266.6667 steps of dt = 0.075000 ms: its span must be a whole number of steps (at least two) so that its moment returns to zero at the block's end; choose TE and n_t (or the frequency) so that dt divides 20.000000 ms; the condition: every sine block must be a whole number (at least two) of steps of dt = TE / (n_t - 1). n_t=1207 makes every sine block whole at this TE (TE = 90.000000 ms); other limits (slew, b-value, placement) are checked when you build"
+  },
+  "ogse/b-dirs-sine-slew=inf-timing=free-Delta=0.045-TE=0.12": {
+   "G": "e79e599cda45959eb505fc5bad6414fe5e9cdc7fcd339b86528d31664d5c0a79",
+   "G_values": "e79e599cda45959eb505fc5bad6414fe5e9cdc7fcd339b86528d31664d5c0a79",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "6e8e8833a27cc74eb53b8f17b7bd173849ab0c4a27b1a60a01b97211a1b10d8a",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "4939ab62541a686cc52d3ace43b5e33099d35ea226abf9b3ef67bf83878daec2",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-sine-slew=inf-timing=free-Delta=0.045-TE=None": {
+   "error": "a sine block of 20.000000 ms is 282.3529 steps of dt = 0.070833 ms: its span must be a whole number of steps (at least two) so that its moment returns to zero at the block's end; choose TE and n_t (or the frequency) so that dt divides 20.000000 ms; the condition: every sine block must be a whole number (at least two) of steps of dt = TE / (n_t - 1). n_t=1208 makes every sine block whole at this TE (TE = 85.000000 ms); other limits (slew, b-value, placement) are checked when you build"
+  },
+  "ogse/b-dirs-sine-slew=inf-timing=free-Delta=None-TE=0.12": {
+   "G": "b33a22e4905ef7585feeaa6b6d8cb5c110173d23cc3bad42e53c081f115845fc",
+   "G_values": "b33a22e4905ef7585feeaa6b6d8cb5c110173d23cc3bad42e53c081f115845fc",
+   "build_record": "c754f1db2fa4a03d601b419e1df503c1173a53d703e662be1a2fc5dfcfa80524",
+   "build_spec": "96956775b4550bf2ec3668ac7f31ba37e471b425d3c1a0614d2db7f8e256efbb",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "84cf17c7218356c1264ee4b8a40e0811d45ab3032d74e1d860f2cea917e6c28c",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-sine-slew=inf-timing=free-Delta=None-TE=None": {
+   "G": "74b90f624969fb70309b6d839586d889f8df64d903b897ff0acd1d8e34ed120f",
+   "G_values": "74b90f624969fb70309b6d839586d889f8df64d903b897ff0acd1d8e34ed120f",
+   "build_record": "0b4a26ecb95612d815dcb69d0cad753526b5ed1259a5dfcc0b2c77ad4b7ba0f2",
+   "build_spec": "3f25f982e35f4918ec36dec918dd66dbe842fd5f684d55e84272bfa5c3ca62d2",
+   "dt": "1e9da1f56818b23100817974b7a360a52c3e475673f7c52c614e49521da57fde",
+   "encoding": "37929e92999b60c86f7e08fb94238e029380a30fd1715a0472c89cac0a49c0cc",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "ae57fb4d941b7e60c362020cbd8a52fa370e3cd7cb0d5412939c242f96c1b765",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-trapezoid-slew=200.0-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "2067dc8ff8316f0754d78aaffbf93cf20b291ce5f464c33ae7e4a3b618fe60e8",
+   "G_values": "2067dc8ff8316f0754d78aaffbf93cf20b291ce5f464c33ae7e4a3b618fe60e8",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "ce9f8d40f2438e77316164b71fb266a8947c72a7bf988ad93e1e1f9fb48d584a",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "b254bf23406c80284567865180ad73db4da653b753bfa2a2d4db3478923ba8f3",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-trapezoid-slew=200.0-timing=budget-Delta=0.045-TE=None": {
+   "G": "a2edd73627e50f2639c94b5f280cce9394f8bc962c4333fb0115640af35679e5",
+   "G_values": "a2edd73627e50f2639c94b5f280cce9394f8bc962c4333fb0115640af35679e5",
+   "build_record": "e6fa5ce85f557bfcd0bb903abe2b657529ab932753cb82faddcd0bf066e403dc",
+   "build_spec": "e44e3ba9439dbb9b911921d30d926a36c2f95273f15d67bc536ad67df7752bc9",
+   "dt": "72ee5b73abe59252502f522d95b5bfd1f19304ff37aa839a2d01500b126b8b84",
+   "encoding": "b05057ec0c060ea0c4bdec70e9c618e58dae2a34581b48f02965fdf0f5ca3599",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "b47bbbc507cc57283413db95cdeebaca8814d031c2bf9339cd5b6d89acd528a2",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-trapezoid-slew=200.0-timing=budget-Delta=None-TE=0.12": {
+   "G": "bc8c5b098ffa33fed97d7c8c56f7e51b0e7176438e68e708db0a8f9fe954c408",
+   "G_values": "bc8c5b098ffa33fed97d7c8c56f7e51b0e7176438e68e708db0a8f9fe954c408",
+   "build_record": "0e7b1c5c2e764d7007ffca473db6fb4fe987956efb7824b80f0727e41ef010db",
+   "build_spec": "582c797f8d58cae477fc71be2b9232bbf630a70c94680563b60263b372d8deb9",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "897738e1d85d103e23451e5a16ebe5978862e0749a200a71cb66ca739a81b98b",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-trapezoid-slew=200.0-timing=budget-Delta=None-TE=None": {
+   "G": "ca1fd197a34aa9eeefb93b1b845594ecd374f554a15c2c541bf26015a851790a",
+   "G_values": "ca1fd197a34aa9eeefb93b1b845594ecd374f554a15c2c541bf26015a851790a",
+   "build_record": "728849e6a053cf1db04a624c657ce9e600215b8c5c3ef937c62a0db3b00e76ab",
+   "build_spec": "fd7299d1be6afa3ae0869a8a3695e5563db22091fc4155c089929d7d5dfaab8d",
+   "dt": "5822fcac88a55b67b4d9bb4a77d85bff08455a463cef23629cb237038caf88ac",
+   "encoding": "ad19c59a8db0d9b7f33f65fe4ae2b07f29f01746029c6b39f49d7ad49d42f641",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "3fe29e67851cb1b8991a9d21ce39da306963f9d76c21b0a14e814195395ea3c8",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-trapezoid-slew=200.0-timing=free-Delta=0.045-TE=0.12": {
+   "G": "2067dc8ff8316f0754d78aaffbf93cf20b291ce5f464c33ae7e4a3b618fe60e8",
+   "G_values": "2067dc8ff8316f0754d78aaffbf93cf20b291ce5f464c33ae7e4a3b618fe60e8",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "0a3328a06b280b53c69cf888cc6025a0dcc1cf6f98109da600d6a3a5bfed04df",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "320b9b18c4d0d8ea48a07be6b544e11054cc43eb99f128ea7badd42be0cabf93",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-trapezoid-slew=200.0-timing=free-Delta=0.045-TE=None": {
+   "G": "c174a66e6fe945d5c80e35ef6c41de7a5318049e13c7044e7f92ba503580fe93",
+   "G_values": "c174a66e6fe945d5c80e35ef6c41de7a5318049e13c7044e7f92ba503580fe93",
+   "build_record": "142102bd7dd68bdd6699b11acf368b77e0f6174ac16b64b304d15c4a76626905",
+   "build_spec": "78e9e243248bbbb1f4c96cdf4ec5ce27368ff7a49f3c3bad4f491d2bacc4c3fa",
+   "dt": "d2b7c5a3c95536716cb5399dfb3b0124032f08a421218d840d1ba7f5792a5fec",
+   "encoding": "0c2d0c15657b30f083cfd2f6214db9c5de1b0f89480d4ab47becfe2294552518",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "f6729ec59e49cde68006155cdf6cd2bcb41a2d295ade5c6a2f8a746c77c08076",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-trapezoid-slew=200.0-timing=free-Delta=None-TE=0.12": {
+   "G": "12245d2f787b0bd66f885e349f170319e616acbf08589aa949078dc32e5ce683",
+   "G_values": "12245d2f787b0bd66f885e349f170319e616acbf08589aa949078dc32e5ce683",
+   "build_record": "c754f1db2fa4a03d601b419e1df503c1173a53d703e662be1a2fc5dfcfa80524",
+   "build_spec": "8318dbaea6fd7f9d3584880e75db32b6b0e7ef9006337232c7d406200f0063d5",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "e58d41b40f565c6e2a165b84d94ffeba71ec5ebfc613c6f5c3d5cf05b64b2c08",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-trapezoid-slew=200.0-timing=free-Delta=None-TE=None": {
+   "G": "c99417094f9768c073d442612e0a44fabc6156d9f6084c7e87e87f80d9379876",
+   "G_values": "c99417094f9768c073d442612e0a44fabc6156d9f6084c7e87e87f80d9379876",
+   "build_record": "ceed00dea95268214c2011ad9f5c84ea7124d086abec9e3ad53a666e185a49a1",
+   "build_spec": "e92bb9671780c464c8c111303935c9e90d9a82e2ce1434cddcde3fb71154ed6c",
+   "dt": "1e9da1f56818b23100817974b7a360a52c3e475673f7c52c614e49521da57fde",
+   "encoding": "c5149e2874d32a40f387f62b3df0158140576346d5d45be402579b7cdbddacd4",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "ae57fb4d941b7e60c362020cbd8a52fa370e3cd7cb0d5412939c242f96c1b765",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-trapezoid-slew=50.0-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "7483c1c5640fd0018f7bbaab35d207f71ae2b7281ca357e1b6aebd4726673d90",
+   "G_values": "7483c1c5640fd0018f7bbaab35d207f71ae2b7281ca357e1b6aebd4726673d90",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "735634f189115ad1ff8f02dd3a4af6490bdda62559ae411ee473ccff36ee2f43",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "28415f07395f3579ba593e644a2f34df41e7895445d848e0ae4e6574fb8229a3",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-trapezoid-slew=50.0-timing=budget-Delta=0.045-TE=None": {
+   "G": "5c3fa9d9384a82dfaa655ff49fded25646a55a05ec30d88a5d295fd3a9fd1ad8",
+   "G_values": "5c3fa9d9384a82dfaa655ff49fded25646a55a05ec30d88a5d295fd3a9fd1ad8",
+   "build_record": "e6fa5ce85f557bfcd0bb903abe2b657529ab932753cb82faddcd0bf066e403dc",
+   "build_spec": "edd77f4c9e2b72265cc6e3de8e9760ec148f0bccc178a602672d6e2bde66206d",
+   "dt": "72ee5b73abe59252502f522d95b5bfd1f19304ff37aa839a2d01500b126b8b84",
+   "encoding": "f5013eb99db9f85069150b90fd0a9f0af808dca1ef52597b5618b7f50ae8b5b6",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "b47bbbc507cc57283413db95cdeebaca8814d031c2bf9339cd5b6d89acd528a2",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-trapezoid-slew=50.0-timing=budget-Delta=None-TE=0.12": {
+   "G": "bc3a66872361be78b0c8ddec4fd8fdc1985cad4a385ddd766d43fd4b61f31b5d",
+   "G_values": "bc3a66872361be78b0c8ddec4fd8fdc1985cad4a385ddd766d43fd4b61f31b5d",
+   "build_record": "0e7b1c5c2e764d7007ffca473db6fb4fe987956efb7824b80f0727e41ef010db",
+   "build_spec": "924def24a30ff776de30304891555ab79420dba20015743464621316f262d143",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "8be562fd2515f9f57388015cf708421a740efe2e1049a4049d5db6b36893fd51",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-trapezoid-slew=50.0-timing=budget-Delta=None-TE=None": {
+   "G": "67f418e871e7d35839177a8f612bf39817685f40005e3273009d1538a53e0c0c",
+   "G_values": "67f418e871e7d35839177a8f612bf39817685f40005e3273009d1538a53e0c0c",
+   "build_record": "3986cfcbf71c5a2a99d33c6caab8e37a8c77ebde6567082c9b79bd1d4b07bfb5",
+   "build_spec": "7d3054cf331da299825a8d029582ab77e49f1432c2fa2f4d4b6e8d3e51ddc7ab",
+   "dt": "5822fcac88a55b67b4d9bb4a77d85bff08455a463cef23629cb237038caf88ac",
+   "encoding": "4499d56df3e7e68072ea8442d1fc18f501ebb8d780b8e817ff361d009028e912",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "3fe29e67851cb1b8991a9d21ce39da306963f9d76c21b0a14e814195395ea3c8",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-trapezoid-slew=50.0-timing=free-Delta=0.045-TE=0.12": {
+   "G": "7483c1c5640fd0018f7bbaab35d207f71ae2b7281ca357e1b6aebd4726673d90",
+   "G_values": "7483c1c5640fd0018f7bbaab35d207f71ae2b7281ca357e1b6aebd4726673d90",
+   "build_record": "1546f84d05bf38a2c46f4657aad3e540c00c6fe163c140403c7c0d93200f11d1",
+   "build_spec": "dd9187116abf223bd0557a46f966a7e32b548b906dccb612161b8ab60066ab2a",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "5b5421200e1c403a8d94e93f6d50fbdea07637cbb0c4d570678e958f29944ebc",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-trapezoid-slew=50.0-timing=free-Delta=0.045-TE=None": {
+   "G": "352c8233011b5b2f70cd83da41d10491abba4c997314ef1cdb5419f0d3a82d4d",
+   "G_values": "352c8233011b5b2f70cd83da41d10491abba4c997314ef1cdb5419f0d3a82d4d",
+   "build_record": "18fe5e72ddf96ad325aa52d88172dc3a6fc20907b0c9cb167558e3dcb864da0e",
+   "build_spec": "e3596b6272613aa4d00f9b019b0dc69f57a3115fdf8d40a0c70c343930a32bae",
+   "dt": "d2b7c5a3c95536716cb5399dfb3b0124032f08a421218d840d1ba7f5792a5fec",
+   "encoding": "64619d095c0e9bd777141be1cf2dd97eef48b41d056efb2fba95d684eae3eeef",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "f6729ec59e49cde68006155cdf6cd2bcb41a2d295ade5c6a2f8a746c77c08076",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-trapezoid-slew=50.0-timing=free-Delta=None-TE=0.12": {
+   "G": "1ac599ac46fc6cfe55362db1642f773eec42556da1a85ab7bf1e455ada5d5456",
+   "G_values": "1ac599ac46fc6cfe55362db1642f773eec42556da1a85ab7bf1e455ada5d5456",
+   "build_record": "c754f1db2fa4a03d601b419e1df503c1173a53d703e662be1a2fc5dfcfa80524",
+   "build_spec": "7cdacf852e0e2df7ddf9c2adebc920ab719192d935197ccbcd2d0dca3071f3f5",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "d593f53166ff44dcc1be154a76c7f6bc115e91410f92776e4572c2dab47f5bed",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-trapezoid-slew=50.0-timing=free-Delta=None-TE=None": {
+   "G": "cc4d69feceb80d6319355374d44bd1b19edf999082c14817a811d658348c98c7",
+   "G_values": "cc4d69feceb80d6319355374d44bd1b19edf999082c14817a811d658348c98c7",
+   "build_record": "0b4a26ecb95612d815dcb69d0cad753526b5ed1259a5dfcc0b2c77ad4b7ba0f2",
+   "build_spec": "bbf2dc6ab22b39b4152b76177bc1118066b168adb46dc1641dc610090177d06c",
+   "dt": "1e9da1f56818b23100817974b7a360a52c3e475673f7c52c614e49521da57fde",
+   "encoding": "114e2a3d8253341d0a1193f95de3fdb41a9e61b681a8808c1019c48b84471d25",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "ae57fb4d941b7e60c362020cbd8a52fa370e3cd7cb0d5412939c242f96c1b765",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-trapezoid-slew=inf-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "faedb015e47ceb64af899a5c77581deaf746470ca5610e19c5862db6700540d4",
+   "G_values": "faedb015e47ceb64af899a5c77581deaf746470ca5610e19c5862db6700540d4",
+   "build_record": "69ed7051ba2c6e21c8fc74af2bbbce2666210618219970c3094adbe603b1dfd5",
+   "build_spec": "edc85e1f9d2ca7ab671428c5baea58c5dfcfb741a59fa2bb8ce07b64ce7a02bf",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "c3a3422e69ba4695420f618c637c0c56bf3424ba9b5d40324ee686f6687d4896",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-trapezoid-slew=inf-timing=budget-Delta=0.045-TE=None": {
+   "G": "0bce04f4188f398f97a831d1a934d8af7be133430beb367e7e34beba1bb98d4d",
+   "G_values": "0bce04f4188f398f97a831d1a934d8af7be133430beb367e7e34beba1bb98d4d",
+   "build_record": "cc8cc4c86cb844776aa1f806f2ef925d2c5e7b6c14f194beeff7b977e3982755",
+   "build_spec": "4e9f362ce269a6e0ce7d249d932033d50a4cd98ee7f0b10c77290cf15b61204d",
+   "dt": "72ee5b73abe59252502f522d95b5bfd1f19304ff37aa839a2d01500b126b8b84",
+   "encoding": "0d979b097b2feeb719f9e0cf3d66f3cde9b8bb432df7a8a3a5beeb5fd8f48a3d",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "b47bbbc507cc57283413db95cdeebaca8814d031c2bf9339cd5b6d89acd528a2",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-trapezoid-slew=inf-timing=budget-Delta=None-TE=0.12": {
+   "G": "20d264730dbbdf32f6300cb625e4315d8862d8a690554178e0e0410f3a122ae5",
+   "G_values": "20d264730dbbdf32f6300cb625e4315d8862d8a690554178e0e0410f3a122ae5",
+   "build_record": "8ba2ac5b75508d04a08d6c374c607aa86ddae6d5fa31767a3b4cee8f33beddc0",
+   "build_spec": "db367b182ed33602f81a2c6ef3fab554049f1f5ca838b1325e9996ada8c09ba3",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "51deb233e064213785c449f7b5baf548f6f57a7c7582db5f710d620a252d4c59",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-trapezoid-slew=inf-timing=budget-Delta=None-TE=None": {
+   "G": "84cb87b9320fe953c47ad0c9158d954cd595750a2003fc67a69d137317ff0a54",
+   "G_values": "84cb87b9320fe953c47ad0c9158d954cd595750a2003fc67a69d137317ff0a54",
+   "build_record": "e673a9cee4f838fd26abe930ad0874dff27c9f409efbeedabfb7d50a4c3a3810",
+   "build_spec": "ab592a37ea63cf6b5e40d238666544013709c3dacae1a6641fc6ab3c20c34b0f",
+   "dt": "5822fcac88a55b67b4d9bb4a77d85bff08455a463cef23629cb237038caf88ac",
+   "encoding": "fbafe899335f162625e1795d6619d9efb8cb982a38e90821a93b249a0b399fd9",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "3fe29e67851cb1b8991a9d21ce39da306963f9d76c21b0a14e814195395ea3c8",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-dirs-trapezoid-slew=inf-timing=free-Delta=0.045-TE=0.12": {
+   "G": "faedb015e47ceb64af899a5c77581deaf746470ca5610e19c5862db6700540d4",
+   "G_values": "faedb015e47ceb64af899a5c77581deaf746470ca5610e19c5862db6700540d4",
+   "build_record": "69ed7051ba2c6e21c8fc74af2bbbce2666210618219970c3094adbe603b1dfd5",
+   "build_spec": "44d772c4255953abbe6b0cb3949c90f55d2d74cfa0280483fd2c3f6d0e95b6cf",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "ef2c293b43a750a796965a39f1fea5679e1e4d8a599208fa0f8b7a8fc82f520a",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-trapezoid-slew=inf-timing=free-Delta=0.045-TE=None": {
+   "G": "032b8cbc042181e1a4540af8dbf074c0d279382af1bed79a12c34cdad14ef3d9",
+   "G_values": "032b8cbc042181e1a4540af8dbf074c0d279382af1bed79a12c34cdad14ef3d9",
+   "build_record": "bdc1cb0b993db3b2373fb18172bdaac85badbd1ac40cef26cbcc7d1c968dcb57",
+   "build_spec": "3226d7400d1454e98a8e90d57fcd29053caeb196b3d2bb4cbde1827079f20c82",
+   "dt": "da00a768d3e41f58ab313693c17b27a54dfb8ec92b73580ee52361160076cb45",
+   "encoding": "aba3df628b58362e7c4e99232f2a8ce7e93c7dbce6e58a5fc1d7a70c6d08328a",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "1e5d3ce8de6182502e67717ccd1a25a4090f72142caab57d89a9e682e216d879",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-trapezoid-slew=inf-timing=free-Delta=None-TE=0.12": {
+   "G": "431aadebbbe33d8730e35a8dfc9aceb9bfd842c6943354dd45b5938461be80f6",
+   "G_values": "431aadebbbe33d8730e35a8dfc9aceb9bfd842c6943354dd45b5938461be80f6",
+   "build_record": "65cac2e103cdeb51293acdd6b42e93c64a1ecfdb6dc08c8b22f4ca494869193d",
+   "build_spec": "8c2cebb3bc36537440a9f43c6e244a706803388a3f339ff374ce491c7ba649e7",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "b9087a7142d2c79eef27691a972b1ab284ec8dab507db6632a8f5ce4294ce973",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-dirs-trapezoid-slew=inf-timing=free-Delta=None-TE=None": {
+   "G": "f6bb45e4cf67516ae92240c5246f8ffa2ddd8301ccbc222a0b416b3f12ffd562",
+   "G_values": "f6bb45e4cf67516ae92240c5246f8ffa2ddd8301ccbc222a0b416b3f12ffd562",
+   "build_record": "0b4a26ecb95612d815dcb69d0cad753526b5ed1259a5dfcc0b2c77ad4b7ba0f2",
+   "build_spec": "e7007c315f4298682476afd653446df34760eee38167c8163635b80b9057026e",
+   "dt": "1e9da1f56818b23100817974b7a360a52c3e475673f7c52c614e49521da57fde",
+   "encoding": "c1fbe3a8491e10dc66a3ea99b5fc9d067e5526fb66fb171143961ecb16772832",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "ae57fb4d941b7e60c362020cbd8a52fa370e3cd7cb0d5412939c242f96c1b765",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-cosine-slew=200.0-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "3e4140ab2dcd7b445edf9b5e0fb9d2f1e75f3a6ff9311aa8394be889451278a6",
+   "G_values": "3e4140ab2dcd7b445edf9b5e0fb9d2f1e75f3a6ff9311aa8394be889451278a6",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "717103413183d0a8c5d50a60672ead1f1f5542397680073a5d9295903e6e3223",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "da7005ee7ac133ba1a840426ec8db52bec7af0565ffcfcb17f873634e19661bd",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-cosine-slew=200.0-timing=budget-Delta=0.045-TE=None": {
+   "G": "73a90f59f9fc6c12083cb2f05618d7cef9400a74ad757af0b73e08ad66a94dd9",
+   "G_values": "73a90f59f9fc6c12083cb2f05618d7cef9400a74ad757af0b73e08ad66a94dd9",
+   "build_record": "9689f1ed81009d3328090c54bc26a1faaff223f6561c59e2b265dcff48014514",
+   "build_spec": "2152718a216d8ea644e2a679334139e533d4dd7dca73341c407547565881a2ee",
+   "dt": "7b65764b2fdd0f69b4987f63100025fb7c6c7384585cd64341490e75789a21bc",
+   "encoding": "914e0372451d21e6543c57cbcad419558fd54a3be079f2133c1ec306e37a13e9",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "912b77f3e2f6ad194e7d27950a1193da2fa3f3ba9fad71174db342d1ccade212",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-cosine-slew=200.0-timing=budget-Delta=None-TE=0.12": {
+   "G": "0edf78ba90e59cd064339af8878fb8456dd4ab0b6859ea1688d13768e18b9e72",
+   "G_values": "0edf78ba90e59cd064339af8878fb8456dd4ab0b6859ea1688d13768e18b9e72",
+   "build_record": "577416e00d2ecb97b9bb2a030b22b8fb612b71f128df4161a5acae9e807016a0",
+   "build_spec": "af21b91b3306dc575cf1f561ad776a5eace413079e85d83081146d3594594aad",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "39fc12530b6f0f950310945753ad3a6f708fbdcb90efb668e12cd2e613ca592d",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-cosine-slew=200.0-timing=budget-Delta=None-TE=None": {
+   "G": "7c07509f704ca73051fddbc10dd939f6502c638a266a505755a6e872dc98b6cb",
+   "G_values": "7c07509f704ca73051fddbc10dd939f6502c638a266a505755a6e872dc98b6cb",
+   "build_record": "c234abc172b35fa0d289b7ead37e17e1932035464436caa5e108630d59004947",
+   "build_spec": "8cbe9946aa25e5a0f3b1bebbaf98ecf40a74ff648416a2a252c489e29bd5c1ee",
+   "dt": "817feb6e1abf89915a8b44f7a2b8130f66699e6538034f5cdc6ee1300b9a8a8c",
+   "encoding": "8f891d8c7b4eeb69c19ea4fcadc1c093036502bfc515023b0077092a37b7871f",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "b24efede88231fcba90ed5b574b08938e8b93d94a3ae419763b820444d84f42b",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-cosine-slew=200.0-timing=free-Delta=0.045-TE=0.12": {
+   "G": "3e4140ab2dcd7b445edf9b5e0fb9d2f1e75f3a6ff9311aa8394be889451278a6",
+   "G_values": "3e4140ab2dcd7b445edf9b5e0fb9d2f1e75f3a6ff9311aa8394be889451278a6",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "e4f852e8c3309a14f0c3ea4d5d44777a8c2df41f1fb86b540a2e1060e96bca35",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "d5bb9edc0da5128055026e694ac33de9168352f43b627b28ffca56df1e554c26",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-cosine-slew=200.0-timing=free-Delta=0.045-TE=None": {
+   "G": "d9fe37a323f0bcf13eb4cb93bf1ac119ff56eee269f6e0786273da5176a00b97",
+   "G_values": "d9fe37a323f0bcf13eb4cb93bf1ac119ff56eee269f6e0786273da5176a00b97",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "1fba17cfe195dd5c2b9c489e7b2f6c8e82df7dfa2e2b80c30d69007ce080e911",
+   "dt": "9bfe9cab9c6b5e374787ede40140e2158204b82a245d5248dd5ee99393c44702",
+   "encoding": "a0264fdbe4d879cff449b8ca7e0610e33ad01575e1780a1205f5bb9d569e287f",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "064b2e61c8d2f014e111ae3e8898d901d90aa41365eb88743fee7b221c844c8d",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-cosine-slew=200.0-timing=free-Delta=None-TE=0.12": {
+   "G": "704c3269647836c158a24e5fc46a71bd600ce660644e5c1e43abaa67a3b78ef1",
+   "G_values": "704c3269647836c158a24e5fc46a71bd600ce660644e5c1e43abaa67a3b78ef1",
+   "build_record": "cc7cd15a6b630482d6a9cf4f431797e89c9323809c9f4028bb31355154a90a2d",
+   "build_spec": "66f037e0f6eec1d6c935a1657cf1b1aaf84823071104b71bbb24b568d3943f85",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "bff0b3f60c214afef055fc0e671e000f24abfdc2cc321ef5f4a2ea199d69fa98",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-cosine-slew=200.0-timing=free-Delta=None-TE=None": {
+   "G": "73aa468f8d798cee3e27fa520acdf4c048f10a6798ddfd051fb82a5b221fcb74",
+   "G_values": "73aa468f8d798cee3e27fa520acdf4c048f10a6798ddfd051fb82a5b221fcb74",
+   "build_record": "cc7cd15a6b630482d6a9cf4f431797e89c9323809c9f4028bb31355154a90a2d",
+   "build_spec": "5f0493779787b45ba5cfdd8f6eb069d7a6cf670998c6880a7a470363fb054fc6",
+   "dt": "8b8695e38ab4a549cb3119b0ef60320061fb702e61657572731f594150dea730",
+   "encoding": "6ca579f53159855750c7774ff5fbbe4dcb3ecae8fb57f38fc367e1c38219049d",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "9e8ecd455dee1162bb91823fd540cfd43dbdcf44e0d9ddad018bb93c1e1f014c",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-cosine-slew=50.0-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "dcbb5c5ecc109c175b7d7b09ae8b37e4b5a4f9798f308b2fc077c629743375d9",
+   "G_values": "dcbb5c5ecc109c175b7d7b09ae8b37e4b5a4f9798f308b2fc077c629743375d9",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "bb4533e0c2b17e16513c2d23cf4342c96c79c6770dd6e7251af009671cb1f396",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "06e9f00c0298ff867d837835e426b7af779f55f35a77a413ee0d76d3dc202771",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-cosine-slew=50.0-timing=budget-Delta=0.045-TE=None": {
+   "G": "86ebd39c0df00efc290260da6721e460bf4c80362a71efa4a7e94ab30387d27b",
+   "G_values": "86ebd39c0df00efc290260da6721e460bf4c80362a71efa4a7e94ab30387d27b",
+   "build_record": "9689f1ed81009d3328090c54bc26a1faaff223f6561c59e2b265dcff48014514",
+   "build_spec": "126b80377f107517e3a1c63761fcf7f150e99b167b946f572c166ec2d679879f",
+   "dt": "7b65764b2fdd0f69b4987f63100025fb7c6c7384585cd64341490e75789a21bc",
+   "encoding": "8a0879161fee5b12f392b81e08a3e0bd911b9a7a52f4e4aa1b42747e0c8fd846",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "912b77f3e2f6ad194e7d27950a1193da2fa3f3ba9fad71174db342d1ccade212",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-cosine-slew=50.0-timing=budget-Delta=None-TE=0.12": {
+   "G": "00cb544e90c1ce9c4525fd951e05044de9127370887c31042aca65149433e0ee",
+   "G_values": "00cb544e90c1ce9c4525fd951e05044de9127370887c31042aca65149433e0ee",
+   "build_record": "577416e00d2ecb97b9bb2a030b22b8fb612b71f128df4161a5acae9e807016a0",
+   "build_spec": "5828a0001557f9fcf12105fb1b37bbe38ec93ce34fb2b682bad6017af651dbf6",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "186dbb88dea59e5cf968849cf5aad2bdff4b4f1009782b7698e5fefe3d526afc",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-cosine-slew=50.0-timing=budget-Delta=None-TE=None": {
+   "G": "e823bc91dc23210fc45dca513cd95aa2eb4c8081fd9ad75dc6f9e7ada12e8d90",
+   "G_values": "e823bc91dc23210fc45dca513cd95aa2eb4c8081fd9ad75dc6f9e7ada12e8d90",
+   "build_record": "c234abc172b35fa0d289b7ead37e17e1932035464436caa5e108630d59004947",
+   "build_spec": "338317be0b6df9e5aeb03b67d9d1bbca3e5d51c96a619d87f1d09911f7e88a23",
+   "dt": "817feb6e1abf89915a8b44f7a2b8130f66699e6538034f5cdc6ee1300b9a8a8c",
+   "encoding": "0dc8d11ff862bf47da6a3253e71db45ceff2e6e7206eef0fc857cafa417816c7",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "b24efede88231fcba90ed5b574b08938e8b93d94a3ae419763b820444d84f42b",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-cosine-slew=50.0-timing=free-Delta=0.045-TE=0.12": {
+   "G": "dcbb5c5ecc109c175b7d7b09ae8b37e4b5a4f9798f308b2fc077c629743375d9",
+   "G_values": "dcbb5c5ecc109c175b7d7b09ae8b37e4b5a4f9798f308b2fc077c629743375d9",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "16ccbed8e248b9d673f273906646edc88b93729eb8592c3f8ff935d8235a8d6a",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "61109b1f6342b45eb180e55d6ce55250b56eb8894839edaba70956e4c201a6e1",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-cosine-slew=50.0-timing=free-Delta=0.045-TE=None": {
+   "G": "ac247d692f31e3eae1d24db2565de78ba487532af91b3602ae6c3f5305bf6aa0",
+   "G_values": "ac247d692f31e3eae1d24db2565de78ba487532af91b3602ae6c3f5305bf6aa0",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "d80f953fa498d9cb17d9ebf10a8e6638c9e054f7957fdc0b50aac5f2c08c77c2",
+   "dt": "9bfe9cab9c6b5e374787ede40140e2158204b82a245d5248dd5ee99393c44702",
+   "encoding": "ee53c30c40b21fb6d815a592ecc5b004c5cc3872e12acf41609d9889516812e1",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "064b2e61c8d2f014e111ae3e8898d901d90aa41365eb88743fee7b221c844c8d",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-cosine-slew=50.0-timing=free-Delta=None-TE=0.12": {
+   "G": "240d0d7087417419a99d439f94049388a4667821bf7497431846a043e2539a3d",
+   "G_values": "240d0d7087417419a99d439f94049388a4667821bf7497431846a043e2539a3d",
+   "build_record": "cc7cd15a6b630482d6a9cf4f431797e89c9323809c9f4028bb31355154a90a2d",
+   "build_spec": "5655b735eec307180a5b5686b53d7f0bf3916d2c78f08a39cb54c0ab3085acbb",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "af4961658bcd9658f81943a6144bbbe979f603fe92e9e6e3c34ed533ba3eac65",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-cosine-slew=50.0-timing=free-Delta=None-TE=None": {
+   "G": "73ab81a655bdb2a44d3f8e7b4bb2383a319caba5a672115226d10141eaa9fdc4",
+   "G_values": "73ab81a655bdb2a44d3f8e7b4bb2383a319caba5a672115226d10141eaa9fdc4",
+   "build_record": "cc7cd15a6b630482d6a9cf4f431797e89c9323809c9f4028bb31355154a90a2d",
+   "build_spec": "4f6c6fe7efc60f04911a9131676f825123e17abe9e2c8a6d2e6a030507087099",
+   "dt": "8b8695e38ab4a549cb3119b0ef60320061fb702e61657572731f594150dea730",
+   "encoding": "826dbea4dfe9a14d710b3f68c784282b1dcb00dab5ea46bbd8a30f9390328efb",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "9e8ecd455dee1162bb91823fd540cfd43dbdcf44e0d9ddad018bb93c1e1f014c",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-cosine-slew=inf-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "ec58662cd1662fac63d09a6535e3ff2b651da1d75dc4dd1958dc9938b11af433",
+   "G_values": "ec58662cd1662fac63d09a6535e3ff2b651da1d75dc4dd1958dc9938b11af433",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "7ddf24c5f943465ef23a43b5168658ff4548a5f73a15b380f5d4ee092560ab70",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "fb9f1b0e924ae949a5248832e2ec0eb6fef275202af94cfdb7ee4dd1cc70121d",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-cosine-slew=inf-timing=budget-Delta=0.045-TE=None": {
+   "G": "b69117056b6dee079504a0e0180b99ad3120a503cf5f02719f31d3dcfa0abf19",
+   "G_values": "b69117056b6dee079504a0e0180b99ad3120a503cf5f02719f31d3dcfa0abf19",
+   "build_record": "81fab7fe317ed8e807557c097238d4cb1b733ffaa80bad30012a03e77b87d1f8",
+   "build_spec": "d78fd5e9c75034fde36dc169654e472c1e1367dfffe062b7e801dd88151df4fe",
+   "dt": "c3cc3a599e095b51b6200ecd8fe9e8393077091ffa301346d1662760666502b8",
+   "encoding": "0a1c0f5fbe3910164352837b341a7fe839f2f6bd98bafc7ed5938ad95803824d",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "044d259e866cbb03e82e46e9b7d1dba3551aafba78bde108c50fb2068d830e55",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-cosine-slew=inf-timing=budget-Delta=None-TE=0.12": {
+   "G": "0bacdbe6a01f7f45ce61d40b1bb85f71ddc7f083bb7c06cc19c5c54f80f13943",
+   "G_values": "0bacdbe6a01f7f45ce61d40b1bb85f71ddc7f083bb7c06cc19c5c54f80f13943",
+   "build_record": "577416e00d2ecb97b9bb2a030b22b8fb612b71f128df4161a5acae9e807016a0",
+   "build_spec": "34d454a583662b5918653760b8b3accd7d158cf52efaa4100a150f6c96d0057a",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "8da005ba29c09cb05aa248aaf98772fce2a62b2b63fc7f18b7ecce13db032249",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-cosine-slew=inf-timing=budget-Delta=None-TE=None": {
+   "G": "9c681e06603f50dceb2948f66184b0fb288801a65d4e6b59217cf1fec9802d46",
+   "G_values": "9c681e06603f50dceb2948f66184b0fb288801a65d4e6b59217cf1fec9802d46",
+   "build_record": "92a93eaceac803ab07179ff8640ec45b5b189c3d0021a7168aba249b6873d7ec",
+   "build_spec": "57289c6b754ef5936a4ba0127ffb8738a1bf336eab106fc9d6f8e535806b4767",
+   "dt": "9a1bd86af8b9f815bbe9c77d1b2227fd65579080f1c8eb62d5e888fd0c9ad085",
+   "encoding": "4b253a8afb86bb3916dd2b5f6954fa942cd9e4bcfc28fa3c0eb9c480e4a7310c",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "cc7ecb8e5e816adb6bfb69f6760cb9113cc6d3b2f4c2f9ce4e5eaab52bdd9e9f",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-cosine-slew=inf-timing=free-Delta=0.045-TE=0.12": {
+   "G": "ec58662cd1662fac63d09a6535e3ff2b651da1d75dc4dd1958dc9938b11af433",
+   "G_values": "ec58662cd1662fac63d09a6535e3ff2b651da1d75dc4dd1958dc9938b11af433",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "28fce1a24cc39a2eba8ea9883e481dfc03d099e4f745636693a3f6805051b390",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "57a436cef9315cb0f21b5f48127a5a751ec324e7c442da555a45a570116a941a",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-cosine-slew=inf-timing=free-Delta=0.045-TE=None": {
+   "G": "f2940d8ed909ca7d5ddba9131a77867dcc8f8c6c98a660cbcca1ec290b850605",
+   "G_values": "f2940d8ed909ca7d5ddba9131a77867dcc8f8c6c98a660cbcca1ec290b850605",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "f6984ba5a0523c2ff7bb9df90a953e3b80d1e418c8afe73159929338a03dbe4e",
+   "dt": "9bfe9cab9c6b5e374787ede40140e2158204b82a245d5248dd5ee99393c44702",
+   "encoding": "316c604cb45ddec5ad1c7aa0069cbe549a5019d2643583b6ebbbd399ac5d1678",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "064b2e61c8d2f014e111ae3e8898d901d90aa41365eb88743fee7b221c844c8d",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-cosine-slew=inf-timing=free-Delta=None-TE=0.12": {
+   "G": "8a56d81d0214f5acd0865294b328ad229029021c70befd58fba013a35dac95a2",
+   "G_values": "8a56d81d0214f5acd0865294b328ad229029021c70befd58fba013a35dac95a2",
+   "build_record": "cc7cd15a6b630482d6a9cf4f431797e89c9323809c9f4028bb31355154a90a2d",
+   "build_spec": "c93e6a99020d2f3916aedfbebdc471d763405704752e0bf04f8d38e146e2b094",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "958fb676f84b1c7a5db5c7817299c79c556293d5db49601b3a063dfc573a7d2f",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-cosine-slew=inf-timing=free-Delta=None-TE=None": {
+   "G": "57edfb6585652aa6288a2780cf128ed5ac7ecbd9702b2c5b54f832d0d0d9927f",
+   "G_values": "57edfb6585652aa6288a2780cf128ed5ac7ecbd9702b2c5b54f832d0d0d9927f",
+   "build_record": "cc7cd15a6b630482d6a9cf4f431797e89c9323809c9f4028bb31355154a90a2d",
+   "build_spec": "da609580ec050ce51b399fe804ad743d6113260e76148204342a65ee9aeb2aca",
+   "dt": "8b8695e38ab4a549cb3119b0ef60320061fb702e61657572731f594150dea730",
+   "encoding": "58711471882ccc5b0d395812d2982585e6a142bbd7c9576802d244b26cc75992",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "9e8ecd455dee1162bb91823fd540cfd43dbdcf44e0d9ddad018bb93c1e1f014c",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-sine-slew=200.0-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "55e215dae38dfe44074dd220c14f93334b90fac438e1cf53d0a7ac1a6b1772c8",
+   "G_values": "55e215dae38dfe44074dd220c14f93334b90fac438e1cf53d0a7ac1a6b1772c8",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "e10bf1e55b3f87d151a4596033051b985ffa4b92ceb71215b7b631cc236a6d55",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "87c1a59f303999e8c6d5d2b5593b16e4fde8b78d1cff0f55e3753aecc33533c5",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-sine-slew=200.0-timing=budget-Delta=0.045-TE=None": {
+   "error": "a sine block of 30.000000 ms is 444.4444 steps of dt = 0.067500 ms: its span must be a whole number of steps (at least two) so that its moment returns to zero at the block's end; choose TE and n_t (or the frequency) so that dt divides 30.000000 ms; the condition: every sine block must be a whole number (at least two) of steps of dt = TE / (n_t - 1). n_t=1216 makes every sine block whole at TE = 81.000000 ms, or up to 8 steps' dead time above it; other limits (slew, b-value, placement) are checked when you build"
+  },
+  "ogse/b-one-sine-slew=200.0-timing=budget-Delta=None-TE=0.12": {
+   "G": "41d1aca44a97dc284a50bc0e36ad28be564f85294947c8d32d0ee4da508d6e68",
+   "G_values": "41d1aca44a97dc284a50bc0e36ad28be564f85294947c8d32d0ee4da508d6e68",
+   "build_record": "577416e00d2ecb97b9bb2a030b22b8fb612b71f128df4161a5acae9e807016a0",
+   "build_spec": "6ae66912f97f4e9df674a052c24c7df3208b831bb3dfb64d0c1a0f29f448c15c",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "574f8d1f23043c24ae90ca23c5121d2276953404b0152091258ce3914ec4fb0e",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-sine-slew=200.0-timing=budget-Delta=None-TE=None": {
+   "error": "a sine block of 30.000000 ms is 514.2857 steps of dt = 0.058333 ms: its span must be a whole number of steps (at least two) so that its moment returns to zero at the block's end; choose TE and n_t (or the frequency) so that dt divides 30.000000 ms; the condition: every sine block must be a whole number (at least two) of steps of dt = TE / (n_t - 1). n_t=1202 makes every sine block whole at TE = 70.000000 ms, or up to 8 steps' dead time above it; other limits (slew, b-value, placement) are checked when you build"
+  },
+  "ogse/b-one-sine-slew=200.0-timing=free-Delta=0.045-TE=0.12": {
+   "G": "55e215dae38dfe44074dd220c14f93334b90fac438e1cf53d0a7ac1a6b1772c8",
+   "G_values": "55e215dae38dfe44074dd220c14f93334b90fac438e1cf53d0a7ac1a6b1772c8",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "21a603c8ccfa8650bea263ab873da8fee29537ac1350c2dc2c8c0fbfc0cbe9f3",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "138d915f60964bf2e32b8e5482063046a3155d8d47eaffe56a6a68c35ccaac3b",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-sine-slew=200.0-timing=free-Delta=0.045-TE=None": {
+   "G": "b41816cbf6a564807c773a4474ab3657e73c152a9bdb0692ab732a4d98e0e6de",
+   "G_values": "b41816cbf6a564807c773a4474ab3657e73c152a9bdb0692ab732a4d98e0e6de",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "429bdc44ec8a96b04892e9113c4d59b503bd64c89d40a857c06eff3610a38a00",
+   "dt": "9bfe9cab9c6b5e374787ede40140e2158204b82a245d5248dd5ee99393c44702",
+   "encoding": "33e834d7c8e52c6e87c900ab5703992763709fc82a5da36c20ef36f2b7bde407",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "064b2e61c8d2f014e111ae3e8898d901d90aa41365eb88743fee7b221c844c8d",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-sine-slew=200.0-timing=free-Delta=None-TE=0.12": {
+   "G": "00aaa830c0914cee5b87cf9178065d3c889ba10f8b77942a20758049da698683",
+   "G_values": "00aaa830c0914cee5b87cf9178065d3c889ba10f8b77942a20758049da698683",
+   "build_record": "cc7cd15a6b630482d6a9cf4f431797e89c9323809c9f4028bb31355154a90a2d",
+   "build_spec": "f3fd9c21b446e708180dd15d65630f5bfd763ad3f5407531c304f3885a39fd96",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "97b5702a4cb9dea69fbe4b2212499cd6aa97d8ed2a4220ea8cf30ecee3888961",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-sine-slew=200.0-timing=free-Delta=None-TE=None": {
+   "G": "88d17f2324ca3af14bd82c627631b91ec50852461a5ec77a7bb6608fe100bfa8",
+   "G_values": "88d17f2324ca3af14bd82c627631b91ec50852461a5ec77a7bb6608fe100bfa8",
+   "build_record": "cc7cd15a6b630482d6a9cf4f431797e89c9323809c9f4028bb31355154a90a2d",
+   "build_spec": "578b9c5ec5f15c9ea05bc17805dbf231bdbd5d6c09bbc317058d87a0ac88f92e",
+   "dt": "8b8695e38ab4a549cb3119b0ef60320061fb702e61657572731f594150dea730",
+   "encoding": "79ac548d1b8c9db29494c27b33b0594bd5f8c408d97bc4cf4051a9325095b5fe",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "9e8ecd455dee1162bb91823fd540cfd43dbdcf44e0d9ddad018bb93c1e1f014c",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-sine-slew=50.0-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "55e215dae38dfe44074dd220c14f93334b90fac438e1cf53d0a7ac1a6b1772c8",
+   "G_values": "55e215dae38dfe44074dd220c14f93334b90fac438e1cf53d0a7ac1a6b1772c8",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "b7263d403bf743ae5c13c88a8995bd1bf8835ff7490fcdae84dfde7c7252f539",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "87c1a59f303999e8c6d5d2b5593b16e4fde8b78d1cff0f55e3753aecc33533c5",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-sine-slew=50.0-timing=budget-Delta=0.045-TE=None": {
+   "error": "a sine block of 30.000000 ms is 444.4444 steps of dt = 0.067500 ms: its span must be a whole number of steps (at least two) so that its moment returns to zero at the block's end; choose TE and n_t (or the frequency) so that dt divides 30.000000 ms; the condition: every sine block must be a whole number (at least two) of steps of dt = TE / (n_t - 1). n_t=1216 makes every sine block whole at TE = 81.000000 ms, or up to 8 steps' dead time above it; other limits (slew, b-value, placement) are checked when you build"
+  },
+  "ogse/b-one-sine-slew=50.0-timing=budget-Delta=None-TE=0.12": {
+   "G": "41d1aca44a97dc284a50bc0e36ad28be564f85294947c8d32d0ee4da508d6e68",
+   "G_values": "41d1aca44a97dc284a50bc0e36ad28be564f85294947c8d32d0ee4da508d6e68",
+   "build_record": "577416e00d2ecb97b9bb2a030b22b8fb612b71f128df4161a5acae9e807016a0",
+   "build_spec": "dec66b6d6043e76d5ba794958d1933312897b01c87890572e9b7499eda9de8af",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "574f8d1f23043c24ae90ca23c5121d2276953404b0152091258ce3914ec4fb0e",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-sine-slew=50.0-timing=budget-Delta=None-TE=None": {
+   "error": "a sine block of 30.000000 ms is 514.2857 steps of dt = 0.058333 ms: its span must be a whole number of steps (at least two) so that its moment returns to zero at the block's end; choose TE and n_t (or the frequency) so that dt divides 30.000000 ms; the condition: every sine block must be a whole number (at least two) of steps of dt = TE / (n_t - 1). n_t=1202 makes every sine block whole at TE = 70.000000 ms, or up to 8 steps' dead time above it; other limits (slew, b-value, placement) are checked when you build"
+  },
+  "ogse/b-one-sine-slew=50.0-timing=free-Delta=0.045-TE=0.12": {
+   "G": "55e215dae38dfe44074dd220c14f93334b90fac438e1cf53d0a7ac1a6b1772c8",
+   "G_values": "55e215dae38dfe44074dd220c14f93334b90fac438e1cf53d0a7ac1a6b1772c8",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "3b1dc2909d888bc843a2682eb0cd1271db14924e0cb7e24552328394870a1cc7",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "138d915f60964bf2e32b8e5482063046a3155d8d47eaffe56a6a68c35ccaac3b",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-sine-slew=50.0-timing=free-Delta=0.045-TE=None": {
+   "G": "b41816cbf6a564807c773a4474ab3657e73c152a9bdb0692ab732a4d98e0e6de",
+   "G_values": "b41816cbf6a564807c773a4474ab3657e73c152a9bdb0692ab732a4d98e0e6de",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "177424c74b9f06e14ef98942e4ff00670288556650940139eb5d0b53c4128e12",
+   "dt": "9bfe9cab9c6b5e374787ede40140e2158204b82a245d5248dd5ee99393c44702",
+   "encoding": "33e834d7c8e52c6e87c900ab5703992763709fc82a5da36c20ef36f2b7bde407",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "064b2e61c8d2f014e111ae3e8898d901d90aa41365eb88743fee7b221c844c8d",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-sine-slew=50.0-timing=free-Delta=None-TE=0.12": {
+   "G": "00aaa830c0914cee5b87cf9178065d3c889ba10f8b77942a20758049da698683",
+   "G_values": "00aaa830c0914cee5b87cf9178065d3c889ba10f8b77942a20758049da698683",
+   "build_record": "cc7cd15a6b630482d6a9cf4f431797e89c9323809c9f4028bb31355154a90a2d",
+   "build_spec": "bf132c543646aeb507ab6d41075c2b7446c31aae5706a558097dc3e13e433c2a",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "97b5702a4cb9dea69fbe4b2212499cd6aa97d8ed2a4220ea8cf30ecee3888961",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-sine-slew=50.0-timing=free-Delta=None-TE=None": {
+   "G": "88d17f2324ca3af14bd82c627631b91ec50852461a5ec77a7bb6608fe100bfa8",
+   "G_values": "88d17f2324ca3af14bd82c627631b91ec50852461a5ec77a7bb6608fe100bfa8",
+   "build_record": "cc7cd15a6b630482d6a9cf4f431797e89c9323809c9f4028bb31355154a90a2d",
+   "build_spec": "2afddf7f087f0305d47f46235dec8f35c2831c4767f82c46c47d09819d4d5dae",
+   "dt": "8b8695e38ab4a549cb3119b0ef60320061fb702e61657572731f594150dea730",
+   "encoding": "79ac548d1b8c9db29494c27b33b0594bd5f8c408d97bc4cf4051a9325095b5fe",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "9e8ecd455dee1162bb91823fd540cfd43dbdcf44e0d9ddad018bb93c1e1f014c",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-sine-slew=inf-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "55e215dae38dfe44074dd220c14f93334b90fac438e1cf53d0a7ac1a6b1772c8",
+   "G_values": "55e215dae38dfe44074dd220c14f93334b90fac438e1cf53d0a7ac1a6b1772c8",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "c1c6d07033f410288767bcd3fb57283c006b2ae11789d04a1b92848b2a3a6efe",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "ef0de762b2cd7d9de1d4aa15e4bf83d220170fbcf4c9d5adde4d4dd46cff4111",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-sine-slew=inf-timing=budget-Delta=0.045-TE=None": {
+   "error": "a sine block of 30.000000 ms is 444.4444 steps of dt = 0.067500 ms: its span must be a whole number of steps (at least two) so that its moment returns to zero at the block's end; choose TE and n_t (or the frequency) so that dt divides 30.000000 ms; the condition: every sine block must be a whole number (at least two) of steps of dt = TE / (n_t - 1). n_t=1216 makes every sine block whole at this TE (TE = 81.000000 ms); other limits (slew, b-value, placement) are checked when you build"
+  },
+  "ogse/b-one-sine-slew=inf-timing=budget-Delta=None-TE=0.12": {
+   "G": "41d1aca44a97dc284a50bc0e36ad28be564f85294947c8d32d0ee4da508d6e68",
+   "G_values": "41d1aca44a97dc284a50bc0e36ad28be564f85294947c8d32d0ee4da508d6e68",
+   "build_record": "577416e00d2ecb97b9bb2a030b22b8fb612b71f128df4161a5acae9e807016a0",
+   "build_spec": "af4442c1302745fddfa9dec299f32d334f6ae1eec5862b5411e83b7e1269e9f1",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "97189ed892bd32c990039651f2be160cdb2ec1d02bc86c2fb7d8e7d42d1ae528",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-sine-slew=inf-timing=budget-Delta=None-TE=None": {
+   "error": "a sine block of 30.000000 ms is 514.2857 steps of dt = 0.058333 ms: its span must be a whole number of steps (at least two) so that its moment returns to zero at the block's end; choose TE and n_t (or the frequency) so that dt divides 30.000000 ms; the condition: every sine block must be a whole number (at least two) of steps of dt = TE / (n_t - 1). n_t=1205 makes every sine block whole at this TE (TE = 70.000000 ms); other limits (slew, b-value, placement) are checked when you build"
+  },
+  "ogse/b-one-sine-slew=inf-timing=free-Delta=0.045-TE=0.12": {
+   "G": "55e215dae38dfe44074dd220c14f93334b90fac438e1cf53d0a7ac1a6b1772c8",
+   "G_values": "55e215dae38dfe44074dd220c14f93334b90fac438e1cf53d0a7ac1a6b1772c8",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "3d417ceb3db6738a5773260358a4612e5ac6981a751b5b1f9ac361869ead3f41",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "9dd32ced69647f704ba90c318345fafe2e85615d9551267b3e554bd7515888a4",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-sine-slew=inf-timing=free-Delta=0.045-TE=None": {
+   "G": "b41816cbf6a564807c773a4474ab3657e73c152a9bdb0692ab732a4d98e0e6de",
+   "G_values": "b41816cbf6a564807c773a4474ab3657e73c152a9bdb0692ab732a4d98e0e6de",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "2fc1781af4578e1d3ed81cd19691de457a155728bac6b51b218e1f0751ba3520",
+   "dt": "9bfe9cab9c6b5e374787ede40140e2158204b82a245d5248dd5ee99393c44702",
+   "encoding": "33e834d7c8e52c6e87c900ab5703992763709fc82a5da36c20ef36f2b7bde407",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "064b2e61c8d2f014e111ae3e8898d901d90aa41365eb88743fee7b221c844c8d",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-sine-slew=inf-timing=free-Delta=None-TE=0.12": {
+   "G": "00aaa830c0914cee5b87cf9178065d3c889ba10f8b77942a20758049da698683",
+   "G_values": "00aaa830c0914cee5b87cf9178065d3c889ba10f8b77942a20758049da698683",
+   "build_record": "cc7cd15a6b630482d6a9cf4f431797e89c9323809c9f4028bb31355154a90a2d",
+   "build_spec": "240483139f2e0863567e552ec1b75f55f26c26e64048e5a1bbc09fcc08e11bde",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "c1db1fb61e94d36e8871733d92102babc95e85e9c58c883271f4f11212ee98b5",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-sine-slew=inf-timing=free-Delta=None-TE=None": {
+   "G": "88d17f2324ca3af14bd82c627631b91ec50852461a5ec77a7bb6608fe100bfa8",
+   "G_values": "88d17f2324ca3af14bd82c627631b91ec50852461a5ec77a7bb6608fe100bfa8",
+   "build_record": "cc7cd15a6b630482d6a9cf4f431797e89c9323809c9f4028bb31355154a90a2d",
+   "build_spec": "205d24be34338e30444071e899a230842582f45dbd55686ec14ad9cd1cedfa0c",
+   "dt": "8b8695e38ab4a549cb3119b0ef60320061fb702e61657572731f594150dea730",
+   "encoding": "79ac548d1b8c9db29494c27b33b0594bd5f8c408d97bc4cf4051a9325095b5fe",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "9e8ecd455dee1162bb91823fd540cfd43dbdcf44e0d9ddad018bb93c1e1f014c",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-trapezoid-slew=200.0-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "431f7c9692e8a992462a3b0fc092e2d58037fe157c8bd2558efaad6408302037",
+   "G_values": "431f7c9692e8a992462a3b0fc092e2d58037fe157c8bd2558efaad6408302037",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "a3121ce6e57bf99f01eebba9c324102384694207922bdf4c02cd3c064b4f5d9a",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "0a35759589139773f54f8179c8b0477ff89cc56d27a532c03337492f178f9257",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-trapezoid-slew=200.0-timing=budget-Delta=0.045-TE=None": {
+   "G": "37f6960c7d79d05aa36ac0d35bcc5c152e011327371ec2ebcefa9274d57e3067",
+   "G_values": "37f6960c7d79d05aa36ac0d35bcc5c152e011327371ec2ebcefa9274d57e3067",
+   "build_record": "0754e5ebf58772b0a6a7f20d822c618430dac165eec3d90fc191f83789af7523",
+   "build_spec": "d5e3252d88a1fcf06a260bcc5051f33f4b4c97e308ea7585ef75502918c9e045",
+   "dt": "7b65764b2fdd0f69b4987f63100025fb7c6c7384585cd64341490e75789a21bc",
+   "encoding": "717a58b4b687c738a96b4d322204e22fd7e5d99f9eda9d7b72f12c0fc71adaea",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "912b77f3e2f6ad194e7d27950a1193da2fa3f3ba9fad71174db342d1ccade212",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-trapezoid-slew=200.0-timing=budget-Delta=None-TE=0.12": {
+   "G": "b185ef5c9957a75c5ea423fdad6cb19352db9d60a56c39b22296bce030c8538d",
+   "G_values": "b185ef5c9957a75c5ea423fdad6cb19352db9d60a56c39b22296bce030c8538d",
+   "build_record": "577416e00d2ecb97b9bb2a030b22b8fb612b71f128df4161a5acae9e807016a0",
+   "build_spec": "8ed68537f6e90b84f967b5a8fa4a5816ab390192c8bb0823f9509533d7bc7e46",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "64f9f88286e3118a057a0d3308f2066891a248dcb170d3a0ab29f2cc0ddb585c",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-trapezoid-slew=200.0-timing=budget-Delta=None-TE=None": {
+   "G": "785ffc2b3893f7170f9563a27a3ef828278c87c47e5878202f8b0ba68d073e3e",
+   "G_values": "785ffc2b3893f7170f9563a27a3ef828278c87c47e5878202f8b0ba68d073e3e",
+   "build_record": "c234abc172b35fa0d289b7ead37e17e1932035464436caa5e108630d59004947",
+   "build_spec": "e4324d43fb3cb121f8ccddd52c5be59c401181168f473464df2316dec5513f3b",
+   "dt": "817feb6e1abf89915a8b44f7a2b8130f66699e6538034f5cdc6ee1300b9a8a8c",
+   "encoding": "b084c1cb1a62cef3ce6e2e0f595e47b1943a3a3d2f469e45ffc3ebbe25ea4895",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "b24efede88231fcba90ed5b574b08938e8b93d94a3ae419763b820444d84f42b",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-trapezoid-slew=200.0-timing=free-Delta=0.045-TE=0.12": {
+   "G": "431f7c9692e8a992462a3b0fc092e2d58037fe157c8bd2558efaad6408302037",
+   "G_values": "431f7c9692e8a992462a3b0fc092e2d58037fe157c8bd2558efaad6408302037",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "5feaf552242214fc3f467f5c397433b3b3f7afd5bb34a664f24363fd3574e212",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "9394e9219d2e30d2b64109571cb52ba083bbf7dcd04b11c1d78817d604797c64",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-trapezoid-slew=200.0-timing=free-Delta=0.045-TE=None": {
+   "G": "42635c915150354d53d72c3014168d442c09ed04d90c0021bd728d504cd396a5",
+   "G_values": "42635c915150354d53d72c3014168d442c09ed04d90c0021bd728d504cd396a5",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "883dfe89cf56f8cc17155ab816033f182fd9ffbcbd0649ae29e98fa8cc48830a",
+   "dt": "9bfe9cab9c6b5e374787ede40140e2158204b82a245d5248dd5ee99393c44702",
+   "encoding": "cc034f513031859d67f9a80d5e0dbef3f016261644ad97039a8ff9e035c28b5a",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "064b2e61c8d2f014e111ae3e8898d901d90aa41365eb88743fee7b221c844c8d",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-trapezoid-slew=200.0-timing=free-Delta=None-TE=0.12": {
+   "G": "d973c998962b76771a63c278a7be15df8662e1ad4d330c06364cf24b8f76ba94",
+   "G_values": "d973c998962b76771a63c278a7be15df8662e1ad4d330c06364cf24b8f76ba94",
+   "build_record": "cc7cd15a6b630482d6a9cf4f431797e89c9323809c9f4028bb31355154a90a2d",
+   "build_spec": "d02349ca4af93890e9baada73de55eb9b075267d6901327344fd0e1e0f60ec01",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "ff7c47f42bf1c91d855dd92703df624cf16f25b50a2bdf4b8a691cc8ffaf72e9",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-trapezoid-slew=200.0-timing=free-Delta=None-TE=None": {
+   "G": "28ed7ca7425f27f2572f624a7ec1949d12dada0a6486f8814e88c64cca432fce",
+   "G_values": "28ed7ca7425f27f2572f624a7ec1949d12dada0a6486f8814e88c64cca432fce",
+   "build_record": "cc7cd15a6b630482d6a9cf4f431797e89c9323809c9f4028bb31355154a90a2d",
+   "build_spec": "0aa2e8b3c0b2900d636331a407c23183172b3263efa08efb32332c0891dafe22",
+   "dt": "8b8695e38ab4a549cb3119b0ef60320061fb702e61657572731f594150dea730",
+   "encoding": "084b4393929baff524af43358992351e10ff4a21d7c676357d61eef38061b284",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "9e8ecd455dee1162bb91823fd540cfd43dbdcf44e0d9ddad018bb93c1e1f014c",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-trapezoid-slew=50.0-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "c31bd86e2d29a9ddfcbd86b6a24ede4136f444c7eb8473e2c9886fc06c79f34c",
+   "G_values": "c31bd86e2d29a9ddfcbd86b6a24ede4136f444c7eb8473e2c9886fc06c79f34c",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "d265f86beb9d736475088ba1f2d9fb790bcfa82150e2fd9aec91e87013f5a08a",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "87695d7d341c4146c370b573c42851d0eb095884420b8dddffcbe9cdeb046f51",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-trapezoid-slew=50.0-timing=budget-Delta=0.045-TE=None": {
+   "G": "d8bdc7ec07f6a2e072c4fa008a1b61988e9b88d56f3b39020c53b3f0d0bbc5e5",
+   "G_values": "d8bdc7ec07f6a2e072c4fa008a1b61988e9b88d56f3b39020c53b3f0d0bbc5e5",
+   "build_record": "0754e5ebf58772b0a6a7f20d822c618430dac165eec3d90fc191f83789af7523",
+   "build_spec": "be9251c59077add374f45c43fa02ebbe2c55a9910eb80fcc0e966caae60161be",
+   "dt": "7b65764b2fdd0f69b4987f63100025fb7c6c7384585cd64341490e75789a21bc",
+   "encoding": "33469bfcd516641c7de7ee78b219e60a44d851b8132f685e6acccaac7f9f0994",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "912b77f3e2f6ad194e7d27950a1193da2fa3f3ba9fad71174db342d1ccade212",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-trapezoid-slew=50.0-timing=budget-Delta=None-TE=0.12": {
+   "G": "10e680ce89c78c59b3216ddfc17c4a89e34589be6f3f4cdec2d001720a466d4a",
+   "G_values": "10e680ce89c78c59b3216ddfc17c4a89e34589be6f3f4cdec2d001720a466d4a",
+   "build_record": "577416e00d2ecb97b9bb2a030b22b8fb612b71f128df4161a5acae9e807016a0",
+   "build_spec": "2db9bf976fc4e2906194da730f619faa264527df172e9c7ef53be5fa3578a29a",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "2ad8ecc1bba29048d9926263f92b779337f267c33f4b4cb42ae3dd3810202679",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-trapezoid-slew=50.0-timing=budget-Delta=None-TE=None": {
+   "G": "4ff9c79af75d8f6017a6ad2e60bb03636c0cef532064cfda87609ef5d51bd7d1",
+   "G_values": "4ff9c79af75d8f6017a6ad2e60bb03636c0cef532064cfda87609ef5d51bd7d1",
+   "build_record": "c234abc172b35fa0d289b7ead37e17e1932035464436caa5e108630d59004947",
+   "build_spec": "3b41bfb0b0163b1268a85f367613285d4ff80a7936b4ea4e51c2d43f247d293e",
+   "dt": "817feb6e1abf89915a8b44f7a2b8130f66699e6538034f5cdc6ee1300b9a8a8c",
+   "encoding": "03db7d11ae634a59444d4e601e4b60e86e4a13e5fa09ba0a46c1e5315805c5ba",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "b24efede88231fcba90ed5b574b08938e8b93d94a3ae419763b820444d84f42b",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-trapezoid-slew=50.0-timing=free-Delta=0.045-TE=0.12": {
+   "G": "c31bd86e2d29a9ddfcbd86b6a24ede4136f444c7eb8473e2c9886fc06c79f34c",
+   "G_values": "c31bd86e2d29a9ddfcbd86b6a24ede4136f444c7eb8473e2c9886fc06c79f34c",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "f9423dede8c2089a935f5da643e875429795f80d4b900381addd3aeac8212c12",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "b34b61a9fb49a5e046384aaa721bbcbef9509b6d754d4eb4fc58d565121bad96",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-trapezoid-slew=50.0-timing=free-Delta=0.045-TE=None": {
+   "G": "584baf661023da83015044874812f485bd55af48465fd39da0d8996c37804633",
+   "G_values": "584baf661023da83015044874812f485bd55af48465fd39da0d8996c37804633",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "d7fdc0c9863ae2e836f0a6175445d6e28e8bf1438653060158a3c15a0aada6af",
+   "dt": "9bfe9cab9c6b5e374787ede40140e2158204b82a245d5248dd5ee99393c44702",
+   "encoding": "163679292b16b0aaad5fe9829415e5b83d72bdf5049e218ab59140fd834a6e63",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "064b2e61c8d2f014e111ae3e8898d901d90aa41365eb88743fee7b221c844c8d",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-trapezoid-slew=50.0-timing=free-Delta=None-TE=0.12": {
+   "G": "d342c12fb79f14c791bc5df5e72fe9aead75e6ac9e21211606bd57331170fa8c",
+   "G_values": "d342c12fb79f14c791bc5df5e72fe9aead75e6ac9e21211606bd57331170fa8c",
+   "build_record": "cc7cd15a6b630482d6a9cf4f431797e89c9323809c9f4028bb31355154a90a2d",
+   "build_spec": "5346f53dbdae1c1bc673466af865549111a46012479079791b2746a633b218b5",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "23c59abd213d5995945037954f66af3d937711b387cd4487932163f079d80ac6",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-trapezoid-slew=50.0-timing=free-Delta=None-TE=None": {
+   "G": "9e7e33676dd6518b883af87bf0a214932f33d4bbd4adce7413e983a01d54a05f",
+   "G_values": "9e7e33676dd6518b883af87bf0a214932f33d4bbd4adce7413e983a01d54a05f",
+   "build_record": "cc7cd15a6b630482d6a9cf4f431797e89c9323809c9f4028bb31355154a90a2d",
+   "build_spec": "7ac41f2117deeb39fedd8717aec53de0e062baca15e67408648fa2f29f59ac22",
+   "dt": "8b8695e38ab4a549cb3119b0ef60320061fb702e61657572731f594150dea730",
+   "encoding": "a8e0006a23c49feaedf4aaa11a3b062641af96993c2333085bace83c4f641fa0",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "9e8ecd455dee1162bb91823fd540cfd43dbdcf44e0d9ddad018bb93c1e1f014c",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-trapezoid-slew=inf-timing=budget-Delta=0.045-TE=0.12": {
+   "G": "94c0c5606a1a1668e3eadb56a33558934581ad466c829f808c953e5e181ec9c6",
+   "G_values": "94c0c5606a1a1668e3eadb56a33558934581ad466c829f808c953e5e181ec9c6",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "c07e5c6a13c1cad108952ee16551e4d0b7d8463a2c99fa8bc48f9c47e12ade2f",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "786023f3b901515d81ff09397f65a523862203367a46965c86643cde96a0b39c",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-trapezoid-slew=inf-timing=budget-Delta=0.045-TE=None": {
+   "G": "bb5e9f8fddcf7e759f25dfba8c7f32d2146a67d470ec831bc6b53b80b8b47bcc",
+   "G_values": "bb5e9f8fddcf7e759f25dfba8c7f32d2146a67d470ec831bc6b53b80b8b47bcc",
+   "build_record": "81fab7fe317ed8e807557c097238d4cb1b733ffaa80bad30012a03e77b87d1f8",
+   "build_spec": "17622c0e4b5da292826c05140054a3a94c1a2b2545cc754387bfc56b51d15867",
+   "dt": "c3cc3a599e095b51b6200ecd8fe9e8393077091ffa301346d1662760666502b8",
+   "encoding": "e8c29cd1e8bdb3efe14a4d964e21856b175a8cc2f59028a8e6ac974468e09a98",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "044d259e866cbb03e82e46e9b7d1dba3551aafba78bde108c50fb2068d830e55",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-trapezoid-slew=inf-timing=budget-Delta=None-TE=0.12": {
+   "G": "536ca68f960345685ad3dbe5680b0afe9764b8cf7655e046466d8b4496fe6927",
+   "G_values": "536ca68f960345685ad3dbe5680b0afe9764b8cf7655e046466d8b4496fe6927",
+   "build_record": "577416e00d2ecb97b9bb2a030b22b8fb612b71f128df4161a5acae9e807016a0",
+   "build_spec": "b7733392d834808a3bf780f0ce70b6c5e8ac43c593ce4de5243488643f4d2a7d",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "2567067a2a35702123e3a1f1a7e8135eab6b54e3696d0af9b107942a9dcc45a2",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "e7a17d13fc213bb8ebfe31397615e5fcf26a146cca525f2c3166dc0619932b49",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-trapezoid-slew=inf-timing=budget-Delta=None-TE=None": {
+   "G": "fd1508bdd94f52c8cbc15a03e485fd8dd949218f5f8b12c9391ec5afd71ba4d0",
+   "G_values": "fd1508bdd94f52c8cbc15a03e485fd8dd949218f5f8b12c9391ec5afd71ba4d0",
+   "build_record": "5b43d8527f2ce90f03dd6ad3dcb6a0bcfe0290422361c1f46ef54e47f8328fb1",
+   "build_spec": "e337995dfb581810b54d30a9e672d62169ae458b088a89d317a8226f50c4dccc",
+   "dt": "9a1bd86af8b9f815bbe9c77d1b2227fd65579080f1c8eb62d5e888fd0c9ad085",
+   "encoding": "7cb747d8ca34c3e936baab604d066001fca2664f2e9649cab412dc31b3e9b129",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "cc7ecb8e5e816adb6bfb69f6760cb9113cc6d3b2f4c2f9ce4e5eaab52bdd9e9f",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/b-one-trapezoid-slew=inf-timing=free-Delta=0.045-TE=0.12": {
+   "G": "94c0c5606a1a1668e3eadb56a33558934581ad466c829f808c953e5e181ec9c6",
+   "G_values": "94c0c5606a1a1668e3eadb56a33558934581ad466c829f808c953e5e181ec9c6",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "a1bc1fea6d0c9da38aabe91ce0d99f2b664622847948a1fd77f63943cdac4e3b",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "c856724e63b907ff3065378ef92f16ad05caed1c553f6c5ed27e60d978fd560e",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-trapezoid-slew=inf-timing=free-Delta=0.045-TE=None": {
+   "G": "b34cd1f63ae7b7ab6a5059f75e6b4654047492fca838124fc703c47a87142610",
+   "G_values": "b34cd1f63ae7b7ab6a5059f75e6b4654047492fca838124fc703c47a87142610",
+   "build_record": "21dfe6d800b632ee2eb380c3555a3d53e8595525c15440ce5137114c86efc77d",
+   "build_spec": "41e03e58302b1e2ffb2b49f5584f390d62f24213d8bdae3b007d0ff31422ea1a",
+   "dt": "9bfe9cab9c6b5e374787ede40140e2158204b82a245d5248dd5ee99393c44702",
+   "encoding": "eac4bc660aa324d8fda37cea0a0520f2222fdde78e3793b9d62cd4e6c55dec95",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "064b2e61c8d2f014e111ae3e8898d901d90aa41365eb88743fee7b221c844c8d",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-trapezoid-slew=inf-timing=free-Delta=None-TE=0.12": {
+   "G": "aff048d1f2f7794f4577b940c50134a155f2e18646149e2b0992933a003f4ebf",
+   "G_values": "aff048d1f2f7794f4577b940c50134a155f2e18646149e2b0992933a003f4ebf",
+   "build_record": "cc7cd15a6b630482d6a9cf4f431797e89c9323809c9f4028bb31355154a90a2d",
+   "build_spec": "3744c1092fc98c7d1e7ce1b637851090b35233bf4097db6c14951b3df94843c0",
+   "dt": "15beb7d3e400761240d1415deece4da13588242767c31b6e0aba3d35a2bbbdcc",
+   "encoding": "b55d7bd2acf81cb387e22e767f50022f8b75150cfb19f11538650bb523754f5b",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "0af29f14e6895ff66a11afb70fe475b48859c9e314465b733d77da8222e573b6",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/b-one-trapezoid-slew=inf-timing=free-Delta=None-TE=None": {
+   "G": "72633e33e66d9aea89f5a8327102edee00b398e1c6e9f015965635f9cb9508b6",
+   "G_values": "72633e33e66d9aea89f5a8327102edee00b398e1c6e9f015965635f9cb9508b6",
+   "build_record": "cc7cd15a6b630482d6a9cf4f431797e89c9323809c9f4028bb31355154a90a2d",
+   "build_spec": "0cfac22aedf743d05b95e5c29eeac7329d4c8be1fd16e533e7f4f2a13014c769",
+   "dt": "8b8695e38ab4a549cb3119b0ef60320061fb702e61657572731f594150dea730",
+   "encoding": "044fa9acc018c7f363e4258e8ca4fc24d0ec9b1be35af619dff440bed1652360",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "9e8ecd455dee1162bb91823fd540cfd43dbdcf44e0d9ddad018bb93c1e1f014c",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/budget-explicit-TE-cuts-the-block": {
+   "G": "bce2baae2d6522bbb5509a02d7b80ab5e4312f36476f4e5ce46e0b9f55575054",
+   "G_values": "bce2baae2d6522bbb5509a02d7b80ab5e4312f36476f4e5ce46e0b9f55575054",
+   "build_record": "3d147f5e73753fdd079c0836c831d54c231763c0bc905ec3a703d5f1493139c5",
+   "build_spec": "d6ddf5c4c6139b3d12a834ea13ef98e9f9aabf7d30116b16d2a2f31b74d9dbc7",
+   "dt": "25b7b5eede0e0528d3f19a293c5841cbda9a55d19b58c90d516c1f468a24e24f",
+   "encoding": "4c0a5b866179334c4343ce19f3dabfa62d2f10af7e9d86a7bcd560cf78a0fde8",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "80ed7bf010920309f7be34d939949c352b75a6a23203fd2fd1a8f68664bd1cfd",
+   "timing": "a127fc7fa8e3dfb2ae7083db9614af4d4d7e93c8f8a89e55ebbac7f16125ee94"
+  },
+  "ogse/default-directions-cosine": {
+   "G": "489034054c72265061b17e0a8c289ea3e0555676086beb9389df1172f2603beb",
+   "G_values": "489034054c72265061b17e0a8c289ea3e0555676086beb9389df1172f2603beb",
+   "build_record": "3a14c2839ccc4d59d4cb452181096449baf4e01df7b7db34fb4655515ab3919a",
+   "build_spec": "6a0386846452ccc1bf63c2efe434940696b261e3c7728eb5aa689b33c384a5ac",
+   "dt": "2e9595b0359356fa377a3ce3eaeb5fecd7101dad840606a119d4cbaa2a10051f",
+   "encoding": "2394f8137881d33f7bd338127e221e31e427f51658d37a4f5cdf59e40678c3f6",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "aca77c75c36f8a4d7a468dff22da89e27af0020fb1e79cb00780ba96d5f12c4c",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/default-directions-sine": {
+   "G": "94a8d2c6d2db5c04d6c9bc8c779ce7ad07bc6d0d07aaf003c64822e103b61ee1",
+   "G_values": "94a8d2c6d2db5c04d6c9bc8c779ce7ad07bc6d0d07aaf003c64822e103b61ee1",
+   "build_record": "3a14c2839ccc4d59d4cb452181096449baf4e01df7b7db34fb4655515ab3919a",
+   "build_spec": "7d704a35bf96506a03e8f92e01383cd408b4ca01b7cd68587ac96ea9cc28fc4b",
+   "dt": "2e9595b0359356fa377a3ce3eaeb5fecd7101dad840606a119d4cbaa2a10051f",
+   "encoding": "767325ad9a9db37e63610e441cc574b4905c9c65a8d15e46210c7ec7287c8025",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "aca77c75c36f8a4d7a468dff22da89e27af0020fb1e79cb00780ba96d5f12c4c",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/default-directions-trapezoid": {
+   "G": "2f62cb71c04c71c8434eeebdd621d1622b2e6bb133cc078f0138472106943330",
+   "G_values": "2f62cb71c04c71c8434eeebdd621d1622b2e6bb133cc078f0138472106943330",
+   "build_record": "3a14c2839ccc4d59d4cb452181096449baf4e01df7b7db34fb4655515ab3919a",
+   "build_spec": "82fb9907acfdff32fac714780bfa2863afce565d00a83402cfd5d5724e27c4c5",
+   "dt": "2e9595b0359356fa377a3ce3eaeb5fecd7101dad840606a119d4cbaa2a10051f",
+   "encoding": "979d86f2cd130a15f83652552ea5f8342aa89c59442a25ed9faf2b712780d19d",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "aca77c75c36f8a4d7a468dff22da89e27af0020fb1e79cb00780ba96d5f12c4c",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/no-block-row-cosine": {
+   "G": "ac449cd6e1846d57464a9c86fb1edc22fdec7e518e19a20df5645398edecb446",
+   "G_values": "ac449cd6e1846d57464a9c86fb1edc22fdec7e518e19a20df5645398edecb446",
+   "build_record": "77a95c51acc7ecb5eec49969f19d19bcbb3517f34f36e30e2541919945c79a9c",
+   "build_spec": "b8efe125268ded298c993d4283598841004e15895d42d5c09981b362de6f8018",
+   "dt": "2e9595b0359356fa377a3ce3eaeb5fecd7101dad840606a119d4cbaa2a10051f",
+   "encoding": "79c6a304402eb4876e143058a503d503663f5bc28cb72a479747eb12feb42ff0",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "aca77c75c36f8a4d7a468dff22da89e27af0020fb1e79cb00780ba96d5f12c4c",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/no-block-row-sine": {
+   "G": "49fb38008c7fcf08d4520477a29e6b091d6fb1c775eccc8765c06c7923796255",
+   "G_values": "49fb38008c7fcf08d4520477a29e6b091d6fb1c775eccc8765c06c7923796255",
+   "build_record": "77a95c51acc7ecb5eec49969f19d19bcbb3517f34f36e30e2541919945c79a9c",
+   "build_spec": "dbbb42996b409bd55d2fa26737591ff6d3a945f064d981195d76e5558d48d801",
+   "dt": "2e9595b0359356fa377a3ce3eaeb5fecd7101dad840606a119d4cbaa2a10051f",
+   "encoding": "0394a851fbebef1af73275dad96f95ee710f49ca9e07fb9694960e2b3807e92c",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "aca77c75c36f8a4d7a468dff22da89e27af0020fb1e79cb00780ba96d5f12c4c",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/no-block-row-trapezoid": {
+   "G": "ea60786266ddddf7c167451b75051c24ec7d60c9edb9005ac81c9bf43c7a6608",
+   "G_values": "ea60786266ddddf7c167451b75051c24ec7d60c9edb9005ac81c9bf43c7a6608",
+   "build_record": "77a95c51acc7ecb5eec49969f19d19bcbb3517f34f36e30e2541919945c79a9c",
+   "build_spec": "ee642be54d056ca845c9cce0c6290d53347197250e8b1894911523a978ccf92c",
+   "dt": "2e9595b0359356fa377a3ce3eaeb5fecd7101dad840606a119d4cbaa2a10051f",
+   "encoding": "c7d6e4fbe7871b6675d1e063dee551e2528f138d6f4f7732ee00f885422f728e",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "aca77c75c36f8a4d7a468dff22da89e27af0020fb1e79cb00780ba96d5f12c4c",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/overlap-cosine": {
+   "error": "the two encoding blocks overlap: Delta is shorter than the lobe with its ramp"
+  },
+  "ogse/overlap-sine": {
+   "error": "the two encoding blocks overlap: Delta is shorter than the lobe with its ramp"
+  },
+  "ogse/overlap-trapezoid": {
+   "error": "the two encoding blocks overlap: Delta is shorter than the lobe with its ramp"
+  },
+  "ogse/sine-off-grid": {
+   "error": "the number of periods f sigma of a sine OGSE block must be whole, got [2.9899999999999998]: choose the frequency or the duration so the block holds a whole number"
+  },
+  "ogse/too-narrow-gap-cosine": {
+   "error": "the gap between the blocks, 3.000 ms, is narrower than the refocusing window 4.000 ms: the 180 does not fit"
+  },
+  "ogse/too-narrow-gap-sine": {
+   "error": "the gap between the blocks, 3.000 ms, is narrower than the refocusing window 4.000 ms: the 180 does not fit"
+  },
+  "ogse/too-narrow-gap-trapezoid": {
+   "error": "the gap between the blocks, 3.000 ms, is narrower than the refocusing window 4.000 ms: the 180 does not fit"
+  },
+  "ogse/trapezoid-fractional-lobes": {
+   "error": "the number of lobes 2 f sigma of a trapezoidal OGSE block must be whole, got [5.9799999999999995]: choose the frequency or the duration so the block holds a whole number"
+  },
+  "ogse/zero-b-with-block-cosine": {
+   "G": "ac449cd6e1846d57464a9c86fb1edc22fdec7e518e19a20df5645398edecb446",
+   "G_values": "ac449cd6e1846d57464a9c86fb1edc22fdec7e518e19a20df5645398edecb446",
+   "build_record": "a551b5ce440d6b59a01351967f0e591467f13e81239ccf489a14e8c3de0f02c3",
+   "build_spec": "c766b3b4173a60e346c0f44f1b7d9b64a6ffc851ee0361c2ff2c6b95edc5cb8f",
+   "dt": "2e9595b0359356fa377a3ce3eaeb5fecd7101dad840606a119d4cbaa2a10051f",
+   "encoding": "d72f20b0523ee4a8e07b400a6f47fc547c367811165b324b76a6cec7bab66cd9",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "aca77c75c36f8a4d7a468dff22da89e27af0020fb1e79cb00780ba96d5f12c4c",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/zero-b-with-block-sine": {
+   "G": "49fb38008c7fcf08d4520477a29e6b091d6fb1c775eccc8765c06c7923796255",
+   "G_values": "49fb38008c7fcf08d4520477a29e6b091d6fb1c775eccc8765c06c7923796255",
+   "build_record": "a551b5ce440d6b59a01351967f0e591467f13e81239ccf489a14e8c3de0f02c3",
+   "build_spec": "b5a4885afe6f041756c643c7aedfc4486df549a8e64952a501a1728d23516ae5",
+   "dt": "2e9595b0359356fa377a3ce3eaeb5fecd7101dad840606a119d4cbaa2a10051f",
+   "encoding": "921dcdfbfa19ff4f08ad5c77a4190a41953c76eaf2c5ba8209060ad8868ab83d",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "aca77c75c36f8a4d7a468dff22da89e27af0020fb1e79cb00780ba96d5f12c4c",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  },
+  "ogse/zero-b-with-block-trapezoid": {
+   "G": "ea60786266ddddf7c167451b75051c24ec7d60c9edb9005ac81c9bf43c7a6608",
+   "G_values": "ea60786266ddddf7c167451b75051c24ec7d60c9edb9005ac81c9bf43c7a6608",
+   "build_record": "a551b5ce440d6b59a01351967f0e591467f13e81239ccf489a14e8c3de0f02c3",
+   "build_spec": "84a1e7bd56ff4b6612494e252e02843ef6c5e1f05629886181056d98ffce200c",
+   "dt": "2e9595b0359356fa377a3ce3eaeb5fecd7101dad840606a119d4cbaa2a10051f",
+   "encoding": "4c2a88daaeaa81c40987eb1a25502670eadf08fd10e471c7c3c377e16e1e6943",
+   "family": "bfefa713036c5176a9ab6d4d133d53c42d515bf0307d77363f559ca889ac8d2c",
+   "rf": "aca77c75c36f8a4d7a468dff22da89e27af0020fb1e79cb00780ba96d5f12c4c",
+   "timing": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b"
+  }
+ },
+ "made_from_commit": "8acfafe"
+}

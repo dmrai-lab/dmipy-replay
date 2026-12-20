@@ -109,19 +109,61 @@ def _tde_cases():
     return out
 
 
-def cases():
-    """``{name: zero-argument builder}`` of every case of the identity sweep."""
+def _ogse_cases():
+    """OGSE of every shape: ramped and square, with and without a timing budget, a Delta or the budget's window, an explicit
+    TE, b targets and amplitudes, rows without a block, an abutting block pair and the whole-step refusals of the sine."""
+    D = [[1, 0, 0], [0, 1, 0], [0.6, 0.0, 0.8]]
     out = {}
-    for family, group in (("pgse", _pgse_cases()), ("dde", _dde_cases()), ("tde", _tde_cases())):
+    for shape in ("trapezoid", "cosine", "sine"):
+        for slew in (np.inf, 200.0, 50.0):
+            for tm_name, tm in (("free", None), ("budget", _timing())):
+                tag = f"{shape}-slew={slew}-timing={tm_name}"
+                for Delta in (None, 0.045):
+                    for TE in (None, 0.12):
+                        t = f"{tag}-Delta={Delta}-TE={TE}"
+                        out[f"b-dirs-{t}"] = lambda a=(shape, slew, tm, Delta, TE): dr.ogse(
+                            D, [100.0, 150.0, 100.0], [0.02, 0.02, 0.04], shape=a[0], Delta=a[3], bvalues=[0.0, 2e7, 5e7],
+                            TE=a[4], n_t=1201, slew_rate=a[1], timing=a[2])
+                        out[f"G-dirs-{t}"] = lambda a=(shape, slew, tm, Delta, TE): dr.ogse(
+                            D, 125.0, 0.024, shape=a[0], Delta=a[3], gradient_strengths=[0.0, 0.02, 0.04], TE=a[4],
+                            n_t=1201, slew_rate=a[1], timing=a[2])
+                        out[f"b-one-{t}"] = lambda a=(shape, slew, tm, Delta, TE): dr.ogse(
+                            [0, 0, 1], 100.0, 0.03, shape=a[0], Delta=a[3], bvalues=3e7, TE=a[4], n_t=1201, slew_rate=a[1],
+                            timing=a[2])
+    for shape in ("trapezoid", "cosine", "sine"):
+        out[f"no-block-row-{shape}"] = lambda s=shape: dr.ogse(
+            D[:2], [0.0, 100.0], [0.0, 0.02], shape=s, bvalues=[0.0, 1e7], n_t=801, slew_rate=200.0)
+        out[f"zero-b-with-block-{shape}"] = lambda s=shape: dr.ogse(
+            D[:2], 100.0, 0.02, shape=s, bvalues=[0.0, 1e7], n_t=801, slew_rate=200.0)
+        out[f"abutting-{shape}"] = lambda s=shape: dr.ogse(
+            [0, 0, 1], 100.0, 0.02, shape=s, Delta=0.02, gradient_strengths=0.02, n_t=801, slew_rate=np.inf)
+        out[f"default-directions-{shape}"] = lambda s=shape: dr.ogse(
+            None, [100.0, 100.0], [0.02, 0.02], shape=s, bvalues=[1e7, 2e7], n_t=801)
+        out[f"too-narrow-gap-{shape}"] = lambda s=shape: dr.ogse(
+            [0, 0, 1], 100.0, 0.02, shape=s, Delta=0.023, bvalues=1e8, slew_rate=200.0, timing=_timing())
+        out[f"overlap-{shape}"] = lambda s=shape: dr.ogse(
+            [0, 0, 1], 100.0, 0.02, shape=s, Delta=0.015, bvalues=1e8, slew_rate=200.0)
+    out["sine-off-grid"] = lambda: dr.ogse([0, 0, 1], 130.0, 0.023, shape="sine", bvalues=1e8, n_t=777)
+    out["trapezoid-fractional-lobes"] = lambda: dr.ogse([0, 0, 1], 130.0, 0.023, bvalues=1e8, n_t=777)
+    out["budget-explicit-TE-cuts-the-block"] = lambda: dr.ogse(
+        [0, 0, 1], 100.0, 0.03, shape="trapezoid", bvalues=3e7, TE=0.1, slew_rate=200.0, timing=_timing())
+    return out
+
+
+def cases(families=("pgse", "dde", "tde")):
+    """``{name: zero-argument builder}`` of every case of the identity sweep (the pair builders; ``families`` adds ``ogse``)."""
+    out = {}
+    groups = dict(pgse=_pgse_cases, dde=_dde_cases, tde=_tde_cases, ogse=_ogse_cases)
+    for family, group in ((f, groups[f]()) for f in families):
         for name, make in group.items():
             out[f"{family}/{name}"] = make
     return out
 
 
-def fingerprints():
+def fingerprints(families=("pgse", "dde", "tde")):
     """``{name: fingerprint}`` for every case; a case that refuses records ``{"error": message}``."""
     out = {}
-    for name, make in cases().items():
+    for name, make in cases(families).items():
         try:
             out[name] = fingerprint(make())
         except ValueError as exc:
