@@ -180,6 +180,40 @@ class B1Pulse:
         b1 = (env * amp).astype(np.complex128) * np.exp(1j * np.deg2rad(phase_deg))
         return cls(b1=b1, dt=dt, label=label, flip_deg=float(flip_deg))
 
+    @classmethod
+    def gaussian(cls, duration, dt, *, flip_deg, sigma=None, time_bandwidth=None, phase_deg=0.0,
+                 label="gaussian"):
+        """Gaussian envelope ``exp(-t^2 / 2 sigma^2)`` centred in ``duration``, truncated at its ends.
+
+        Give exactly one of ``sigma`` (s) or ``time_bandwidth``.  ``time_bandwidth`` is the
+        duration times the full width at half maximum of the *untruncated* spectrum,
+        ``TBW = duration * sqrt(2 ln 2) / (pi * sigma)``, so ``sigma = duration * sqrt(2 ln 2) /
+        (pi * TBW)``.  Samples sit at the raster-cell midpoints, ``n = round(duration / dt)`` of them,
+        and go through :meth:`from_samples`.  The amplitude is solved on the *truncated, discretised*
+        area, ``gamma * sum(B1) * dt = flip``, so the requested flip holds after truncation.
+
+        In the small-tip regime the profile is the Fourier transform of the envelope:
+        ``|Mxy(f)| = flip * exp(-2 pi^2 sigma^2 f^2)`` for a pulse many sigma long."""
+        if (sigma is None) == (time_bandwidth is None):
+            raise ValueError("gaussian needs exactly one of sigma or time_bandwidth")
+        duration, dt = float(duration), float(dt)
+        n = int(round(duration / dt))
+        if n < 3:
+            raise ValueError(f"duration {duration} s holds fewer than 3 samples of dt {dt} s")
+        if sigma is None:
+            if not time_bandwidth > 0:
+                raise ValueError("time_bandwidth must be positive")
+            sigma = duration * np.sqrt(2.0 * np.log(2.0)) / (np.pi * float(time_bandwidth))
+        sigma = float(sigma)
+        if not sigma > 0:
+            raise ValueError("sigma must be positive")
+        t = (np.arange(n) + 0.5) * dt - 0.5 * n * dt
+        env = np.exp(-0.5 * (t / sigma) ** 2)
+        amp = np.deg2rad(float(flip_deg)) / (GAMMA * np.sum(env) * dt)      # T, exact for the discretised area
+        pulse = cls.from_samples(env * amp * np.exp(1j * np.deg2rad(phase_deg)), dt, label=label)
+        pulse.flip_deg = float(flip_deg)
+        return pulse
+
     # ── adiabatic / composite shapes (B1-robust) ──────────────────────────────
     @classmethod
     def adiabatic_hs(cls, duration, dt, *, peak_b1, mu=4.0, beta=5.3, label="adiabatic_hs"):
