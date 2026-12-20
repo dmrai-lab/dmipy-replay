@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import numpy as np
 
-__all__ = ["pathway_weight", "transmit_amplitude"]
+__all__ = ["pathway_weight", "transmit_amplitude", "bssfp_signal"]
 
 
 def pathway_weight(sequence):
@@ -37,6 +37,9 @@ def pathway_weight(sequence):
     from dmipy_analytic.epg import Pulse, Schedule, Winding, enumerate_pathways, ste_amplitude
 
     from .rf import role_of
+    if getattr(sequence, "family", None) == "bssfp":
+        raise ValueError("a bssfp readout is the steady state of a pulse train, a sum over the pathways of every pulse "
+                         "before it, so no single amplitude describes it: use dmipy_replay.acquisition.epg.bssfp_signal")
     rf = getattr(sequence, "rf", None) or ()
     if getattr(sequence, "stimulated_echo", False):
         flips = {}
@@ -88,6 +91,45 @@ def transmit_amplitude(sequence, kappa):
     amp = np.array([pathway_weight(replace(sequence, rf=RFSchedule(replace(e, flip_deg=float(e.flip_deg) * float(u)) for e in rf)))
                     for u in uniq])
     return amp[np.asarray(inv).reshape(-1)]
+
+
+def bssfp_signal(sequence, *, T1, T2, off_resonance_hz):
+    """The complex signal a built :func:`~dmipy_replay.sequences.builders.bssfp` train reads, by the extended phase
+    graph (:class:`dmipy_analytic.epg.EPGState`), at equilibrium magnetisation 1.
+
+    Only the sequence's own RF schedule and readout are read: every pulse is applied at its flip and B1 phase,
+    the interval between pulses (and from the last pulse to the readout) relaxes at ``T1`` / ``T2`` and
+    precesses at ``off_resonance_hz`` (Hz, a scalar or an array; positive advances the phase counter-clockwise,
+    the convention of :meth:`~dmipy_analytic.epg.EPGState.off_resonance`). The gradients balance over each TR, so
+    a TR winds no coherence order and one order carries the whole state. The relaxation times are required and
+    physical (positive, in seconds): a missing one is refused, not read as infinite.
+
+    The signal is the one after the sequence's own ``n_dummy`` pulses; it is the steady state only when that
+    count is large enough. It carries the phase of the last pulse's frame (``k * phase_increment_deg``), which a
+    receiver follows: compare moduli, or phases across offsets.
+    """
+    from dmipy_analytic.epg import EPGState
+
+    if getattr(sequence, "family", None) != "bssfp":
+        raise ValueError(f"bssfp_signal reads a bssfp-family sequence, got family {getattr(sequence, 'family', None)!r}")
+    for name, v in (("T1", T1), ("T2", T2)):
+        if v is None or not np.isfinite(float(v)) or float(v) <= 0.0:
+            raise ValueError(f"bssfp_signal: {name} must be a positive time in seconds, got {v!r}")
+    df = np.asarray(off_resonance_hz, dtype=np.float64)
+    pulses = [(float(e.t_s), float(e.flip_deg), float(e.axis_deg)) for e in sequence.rf]
+    t_read = float(sequence.readout[-1]) * float(sequence.dt)
+    out = np.empty(df.shape, dtype=np.complex128)
+    for idx in np.ndindex(df.shape):
+        dw = 2.0 * np.pi * float(df[idx])
+        st, t_prev = EPGState.equilibrium(1), pulses[0][0]
+        for t, flip, phase in pulses:
+            if t > t_prev:
+                st.off_resonance(t - t_prev, dw).relax(t - t_prev, float(T1), float(T2))
+            st.pulse(flip, phase)
+            t_prev = t
+        st.off_resonance(t_read - t_prev, dw).relax(t_read - t_prev, float(T1), float(T2))
+        out[idx] = st.signal
+    return out if df.ndim else out[()]
 
 
 def __getattr__(name):

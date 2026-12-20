@@ -120,29 +120,38 @@ def test_the_complex_signal_is_the_oracles_not_only_its_magnitude():
 
 # ── the banding profile ──────────────────────────────────────────────────────────────────────────────────────────
 
-def test_the_band_sits_at_half_over_TR_and_the_profile_repeats_every_over_TR():
-    T1, T2, TR, flip = 1.0, 0.2, 0.005, 60.0
-    seq = _bssfp(TR, flip, n_dummy=_dummies(T1, TR), phase_increment_deg=0.0)
-    df = np.linspace(0.0, 1.0, 201) / TR
+def test_with_alternating_phase_the_band_sits_at_half_over_TR_and_the_profile_repeats_every_over_TR():
+    T1, T2, TR, flip = 0.5, 0.05, 0.005, 60.0
+    seq = _bssfp(TR, flip, n_dummy=_dummies(T1, TR), phase_increment_deg=180.0)
+    df = np.linspace(0.0, 1.0, 101) / TR
     s = abs(_signal(seq, T1=T1, T2=T2, off_resonance_hz=df))
     assert df[np.argmin(s)] == pytest.approx(0.5 / TR)                       # the null: theta = pi
-    assert df[np.argmax(s)] in (0.0, pytest.approx(1.0 / TR))                # the peak: on resonance
+    assert np.argmax(s) in (0, len(df) - 1)                                  # the peak: on resonance
     assert s[0] == pytest.approx(s[-1], rel=1e-9)                            # one band period is 1/TR
     assert s.min() < 0.1 * s.max()                                           # a deep band, not a ripple
-    # and the closed form puts the null in the same place
-    want = abs(freeman_hill(T1, T2, TR, flip, df))
+    want = abs(freeman_hill(T1, T2, TR, flip, df, 180.0))                    # the closed form puts the null in the same place
     assert df[np.argmin(want)] == df[np.argmin(s)]
 
 
-def test_alternating_phase_moves_the_band_to_resonance():
-    T1, T2, TR, flip = 1.0, 0.2, 0.005, 60.0
+def test_with_constant_phase_the_band_is_on_resonance():
+    T1, T2, TR, flip = 0.5, 0.05, 0.005, 60.0
+    seq = _bssfp(TR, flip, n_dummy=_dummies(T1, TR), phase_increment_deg=0.0)
+    df = np.linspace(0.0, 1.0, 101) / TR
+    s = abs(_signal(seq, T1=T1, T2=T2, off_resonance_hz=df))
+    assert np.argmin(s) in (0, len(df) - 1)                                  # the null on resonance ...
+    assert df[np.argmax(s)] == pytest.approx(0.5 / TR)                       # ... and the peak half a band away
+    assert s.min() < 0.1 * s.max()
+
+
+def test_alternating_phase_shifts_the_profile_by_half_a_band():
+    T1, T2, TR, flip = 0.5, 0.05, 0.005, 60.0
     plain = _bssfp(TR, flip, n_dummy=_dummies(T1, TR), phase_increment_deg=0.0)
     alt = _bssfp(TR, flip, n_dummy=_dummies(T1, TR), phase_increment_deg=180.0)
     df = np.array([0.0, 0.5 / TR])
     s_plain = abs(_signal(plain, T1=T1, T2=T2, off_resonance_hz=df))
     s_alt = abs(_signal(alt, T1=T1, T2=T2, off_resonance_hz=df))
     np.testing.assert_allclose(s_alt, s_plain[::-1], rtol=1e-9)             # the profile shifted by 1/(2 TR)
-    assert s_alt[0] < 0.1 * s_alt[1]                                         # band on resonance
+    assert s_alt[1] < 0.1 * s_alt[0]                                         # the band moved off resonance
 
 
 # ── the on-resonance closed form and the published short-TR optimum ──────────────────────────────────────────────
@@ -249,7 +258,7 @@ def test_the_builder_is_exported_at_the_top_level():
     (dict(TR=0.004, flip_deg=30.0, n_dummy=5, TE=0.0), "TE"),
     (dict(TR=0.004, flip_deg=30.0, n_dummy=5, TE=0.005), "TE"),
     (dict(TR=0.004, flip_deg=30.0, n_dummy=5, n_t_per_TR=3), "n_t_per_TR"),
-    (dict(TR=0.004, flip_deg=30.0, n_dummy=5, n_t_per_TR=40, TE=0.0013), "TE"),         # between samples of the grid
+    (dict(TR=0.004, flip_deg=30.0, n_dummy=5, n_t_per_TR=40, TE=0.00133), "TE"),        # between samples of the grid
     (dict(TR=0.004, flip_deg=30.0, n_dummy=5, phase_increment_deg=float("inf")), "phase_increment_deg"),
 ])
 def test_bad_inputs_are_refused_naming_the_argument(kw, needle):
