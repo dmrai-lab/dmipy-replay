@@ -5,6 +5,13 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `from_pgste_waveform` returns a sequence of family `'waveform'`, not `'pgste'`. It accepts any designed gradient
+  waveform, so labelling it `'pgste'` made a consumer that routes by family (a PGSE closed form for `pgse`/`pgste`)
+  treat it as a canonical PGSTE. Only `pgste(...)` carries `'pgste'`. The stimulated-echo structure is unchanged
+  (`stimulated_echo`, `TM`, `encoding.ste_flip_angles`). Nothing in this package reads family `'pgste'`.
+
 ### Added
 
 - `dde(n1, n2, G, delta, Delta, mixing_time, *, dt)`: double diffusion encoding, two PGSE blocks along `n1` and `n2`

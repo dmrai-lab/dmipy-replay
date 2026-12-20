@@ -878,7 +878,10 @@ def from_pgste_waveform(G, dt, *, store_idx, recall_idx, gradient_directions=Non
     gradient-off mixing time ``TM`` on z.
 
     ``store_idx`` / ``recall_idx`` are the samples of the store and recall pulses and set ``TM``.
-    ``delta`` and ``Delta`` are measured from the lobes. With a ``timing`` budget the three pulses are finite
+    ``delta`` and ``Delta`` are measured from the lobes. The sequence's ``family`` is ``'waveform'``, not
+    ``'pgste'``: it is built from sampled gradients, not from a gradient strength and timings, so it is not a
+    PGSTE a closed form applies to (its stimulated-echo structure stays on ``stimulated_echo``, ``TM`` and
+    ``encoding.ste_flip_angles``). With a ``timing`` budget the three pulses are finite
     (``t_excite`` each) and the sequence carries the budget.
     """
     G = np.asarray(G, dtype=np.float32)
@@ -915,7 +918,7 @@ def from_pgste_waveform(G, dt, *, store_idx, recall_idx, gradient_directions=Non
     fields = dict(delta=delta_, Delta=delta_ + TM)
     record = _state_timings(fields, delta=width, Delta=separation)
     return ScannerSequence(
-        G=G, dt=dt, rf=schedule, timing=timing, family='pgste',
+        G=G, dt=dt, rf=schedule, timing=timing, family='waveform',
         encoding=Encoding(bvalues=bvalues_num, gradient_directions=gradient_directions, TE=TE_,
                           delta_built=fields["delta"], Delta_built=fields["Delta"], minimum_te=T_total,
                           te_auto=te_auto, ste_flip_angles=(a1, a2, a3), **fields),
