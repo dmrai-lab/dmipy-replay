@@ -108,6 +108,62 @@ def host_summary():
     return f"cpu={model!r} cpuinfo_flags={shown} numpy_detects={seen}"
 
 
+#: Run in a child under the same environment as the failed run (diagnostics only: ``probe_child``). Every read is
+#: guarded, so one missing piece is reported by name instead of hiding the rest.
+PROBE = r"""
+import ctypes, json, os, sys
+out = {"cpu_count": os.cpu_count()}
+try:
+    out["affinity_cpus"] = len(os.sched_getaffinity(0))
+except AttributeError:
+    out["affinity_cpus"] = "unavailable (no os.sched_getaffinity on this platform)"
+import numpy as np
+out["numpy"] = np.__version__
+try:
+    cfg = np.show_config(mode="dicts")
+    blas = cfg.get("Build Dependencies", {}).get("blas", {})
+    out["numpy_blas"] = {k: blas.get(k) for k in ("name", "version", "openblas configuration")}
+except Exception as exc:
+    out["numpy_blas"] = f"unavailable ({type(exc).__name__}: {exc})"
+try:
+    import threadpoolctl
+except ImportError:
+    out["threadpoolctl"] = "not importable"
+else:
+    pools = []
+    for p in threadpoolctl.threadpool_info():
+        pool = {k: p.get(k) for k in ("internal_api", "version", "architecture", "num_threads")}
+        if p.get("internal_api") == "openblas":
+            try:
+                lib = ctypes.CDLL(p["filepath"])
+                # numpy's bundled build prefixes its symbols (scipy_openblas_ / openblas_ ... 64_)
+                names = ("openblas_get_config", "openblas_get_config64_", "scipy_openblas_get_config",
+                         "scipy_openblas_get_config64_")
+                get = next(getattr(lib, n) for n in names if hasattr(lib, n))
+                get.restype = ctypes.c_char_p
+                pool["config"] = get().decode()
+            except Exception as exc:
+                pool["config"] = f"unavailable ({type(exc).__name__}: {exc})"
+        pools.append(pool)
+    out["threadpoolctl"] = {"version": threadpoolctl.__version__, "pools": pools}
+print(json.dumps(out))
+"""
+
+
+def probe_child(env, workdir, python=sys.executable):
+    """What the forced environment looks like from inside a fresh child (CPU counts, numpy, its bundled OpenBLAS, and
+    threadpoolctl's view), plus that child's ``OPENBLAS_VERBOSE=2`` output (OpenBLAS prints the core it picked on
+    load). Run only after a failure, with the failed run's environment; it never raises."""
+    try:
+        p = subprocess.run([python, "-X", "faulthandler", "-I", "-c", PROBE], env={**env, "OPENBLAS_VERBOSE": "2"},
+                           cwd=str(workdir), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"probe child did not run ({type(exc).__name__}: {exc})"
+    if p.returncode:
+        return f"probe child failed: {describe_exit(p.returncode)}; stderr tail={p.stderr[-1000:]!r}"
+    return f"{p.stdout.strip()}; OPENBLAS_VERBOSE=2 stderr={p.stderr.strip()[-1000:]!r}"
+
+
 def run(setting, workdir, name, python=sys.executable, cases=CASES):
     """Decode the fixtures in a fresh process under ``setting``; return ``(arrays, environment)``."""
     env = {k: v for k, v in os.environ.items() if k not in CLEARED}
@@ -120,7 +176,7 @@ def run(setting, workdir, name, python=sys.executable, cases=CASES):
                        cwd=str(workdir), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     if p.returncode:
         raise RuntimeError(f"decode_band_run_failed: {name}: {describe_exit(p.returncode)}; "
-                           f"{host_summary()}; setting={setting}; stdout tail={p.stdout[-500:]!r}; "
+                           f"{host_summary()}; setting={setting}; child={probe_child(env, workdir, python)}; stdout tail={p.stdout[-500:]!r}; "
                            f"stderr tail={p.stderr[-3000:]!r}")
     with np.load(out) as z:
         arrays = {k: z[k] for k in z.files}

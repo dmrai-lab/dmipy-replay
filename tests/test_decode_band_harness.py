@@ -1,9 +1,12 @@
 """The decode-band harness reports how a subprocess ended, and skips a forced BLAS core the host cannot run."""
 import importlib.util
+import json
+import os
 import signal
 import textwrap
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import decode_band_matrix as matrix
@@ -37,6 +40,35 @@ def test_a_native_crash_leaves_a_traceback(tmp_path):
     case = _script(tmp_path, "import faulthandler\nfaulthandler._sigsegv()\n")
     with pytest.raises(RuntimeError, match=r"killed by SIGSEGV .*Fatal Python error: Segmentation fault"):
         run({}, tmp_path, "segv", cases=case)
+
+
+@pytest.mark.skipif(cannot_run_blas_core() is not None, reason="the host cannot run the forced Haswell core")
+def test_a_failure_message_carries_the_child_environment(tmp_path):
+    """The message names the CPU counts, numpy and its bundled OpenBLAS, threadpoolctl's view and OpenBLAS's own log,
+    read in a child under the forced environment."""
+    case = _script(tmp_path, "import sys\nsys.exit(3)\n")
+    with pytest.raises(RuntimeError) as err:
+        run({"OPENBLAS_CORETYPE": "Haswell"}, tmp_path, "fields", cases=case)
+    message = str(err.value)
+    child = json.loads(message.split("child=", 1)[1].split("; OPENBLAS_VERBOSE=2", 1)[0])
+    assert child["cpu_count"] == os.cpu_count() and child["affinity_cpus"] == len(os.sched_getaffinity(0))
+    assert child["numpy"] == np.__version__
+    assert {"name", "version", "openblas configuration"} <= set(child["numpy_blas"])
+    pool = child["threadpoolctl"]["pools"][0]
+    assert child["threadpoolctl"]["version"] and pool["num_threads"] == 1 and pool["architecture"] == "Haswell"
+    assert pool["version"] and "DYNAMIC_ARCH" in pool["config"]
+    assert "OPENBLAS_VERBOSE=2 stderr='Core: Haswell'" in message
+
+
+@pytest.mark.skipif(cannot_run_blas_core() is not None, reason="the host cannot run the forced Haswell core")
+def test_the_child_view_follows_the_forced_environment(tmp_path):
+    """It is read under the failed run's environment, not the parent's."""
+    child = matrix.probe_child({**matrix.os.environ, "OPENBLAS_CORETYPE": "Haswell"}, tmp_path)
+    assert '"architecture": "Haswell"' in child and "Core: Haswell" in child
+
+
+def test_a_probe_that_cannot_run_is_reported_not_raised(tmp_path):
+    assert "probe child did not run" in matrix.probe_child({}, tmp_path, python=str(tmp_path / "no-such-python"))
 
 
 def test_describe_exit():
