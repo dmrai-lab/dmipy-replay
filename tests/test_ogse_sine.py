@@ -15,8 +15,9 @@ independent of the block separation Δ. The tests below state that closed form, 
 integration of the definition, and check the built waveform's numerical b against it across N = 1..8.
 """
 
+import inspect
 import re
-import warnings
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -322,7 +323,7 @@ def test_a_sine_with_a_budget_and_dead_time_plays_whole_blocks(slew_factor):
     _assert_whole_pair(_budget_build(1.005e-3, slew_factor, extra_dead=2e-3), slew_factor)
 
 
-# ── the default grid: a refusal names an n_t that works ──────────────────────────────────────────────────────────
+# ── the default grid: a refusal says what would make every sine block whole ──────────────────────────────────────
 
 def _default_sine(**kwargs):
     kwargs.setdefault("gradient_strengths", 0.05)
@@ -336,29 +337,16 @@ def _assert_whole_and_closed_form(seq, amplitude=0.05):
     np.testing.assert_allclose(np.asarray(seq.b(), np.float64).ravel()[0], _closed_form_b(1, amplitude), rtol=1e-4)
 
 
-def test_a_default_grid_sine_builds_whole_or_its_refusal_names_a_working_n_t():
-    """With the default ``n_t = 1000`` and no gap the block is 499.5 steps: the call either builds whole, or its
-    refusal names an ``n_t`` with which the same call builds whole."""
-    try:
-        seq = _default_sine()
-    except ValueError as err:
-        found = re.search(r"n_t=(\d+)", str(err))
-        assert found, f"the refusal names no n_t: {err}"
-        assert int(found.group(1)) != 1000
-        seq = _default_sine(n_t=int(found.group(1)))
-    _assert_whole_and_closed_form(seq)
-
-
 @pytest.mark.parametrize("extra", [dict(), dict(Delta=0.03), dict(TE=0.0503)], ids=["no-gap", "delta", "explicit-te"])
 def test_the_n_t_a_sine_refusal_names_builds(extra):
-    """Whatever the timing, a refused default-grid sine names an ``n_t`` that the identical call builds with."""
+    """Where the whole-step condition is the only limit, the named ``n_t`` makes the identical call build whole."""
     with pytest.raises(ValueError, match=r"n_t=\d+") as excinfo:
         _default_sine(**extra)
     n_t = int(re.search(r"n_t=(\d+)", str(excinfo.value)).group(1))
     _assert_whole_and_closed_form(_default_sine(n_t=n_t, **extra))
 
 
-# ── the named n_t is found by building with it: every row, its placement, the search's endpoint, its minimum ──────
+# ── the named n_t is arithmetic: minimal by an independent enumeration, for every row, bounded ───────────────────
 
 def _row_call(directions, freq, duration, **kwargs):
     kwargs.setdefault("gradient_strengths", 0.005)
@@ -366,118 +354,97 @@ def _row_call(directions, freq, duration, **kwargs):
     return dr.ogse(directions, freq, duration, shape="sine", **kwargs)
 
 
-def _named_n_t(call, **kwargs):
-    """The ``n_t`` a refused call names (the call must be refused with one)."""
-    with pytest.raises(ValueError, match=r"n_t=\d+") as excinfo:
+def _refusal(call, **kwargs):
+    with pytest.raises(ValueError) as excinfo:
         call(**kwargs)
-    return int(re.search(r"n_t=(\d+)", str(excinfo.value)).group(1))
+    return str(excinfo.value)
 
 
-def _builds(call, n_t, **kwargs):
-    try:
-        call(n_t=n_t, **kwargs)
-    except ValueError:
-        return False
+def _named_n_t(call, **kwargs):
+    return int(re.search(r"n_t=(\d+) makes", _refusal(call, **kwargs)).group(1))
+
+
+def _whole_on(spans, te, n_t):
+    """The whole-step condition, restated in exact fractions: each block is k >= 2 steps of te/(n_t-1) to within 1 ns."""
+    dt = Fraction(te) / (n_t - 1)
+    for sigma in spans:
+        k = round(Fraction(sigma) / dt)
+        if k < 2 or abs(Fraction(sigma) - k * dt) > Fraction(1e-9):
+            return False
     return True
 
 
-def _first_building(call, start, stop, **kwargs):
-    """The smallest ``n_t`` in ``(start, stop]`` with which the call builds, by building with each in turn."""
-    return next((n for n in range(start + 1, stop + 1) if _builds(call, n, **kwargs)), None)
+def _first_whole(spans, te, start, stop):
+    return next((n for n in range(start + 1, stop + 1) if _whole_on(spans, te, n)), None)
 
 
-def _placement_case_a():
-    """A block whose whole-step grid would start the first block before the first sample."""
-    f = 23.0
-    sigma = 1 / f
-    kw = dict(Delta=sigma + 0.0017, TE=2 * sigma + 0.0017)
-    return (lambda **k: _row_call([[1, 0, 0]], f, sigma, **kw, **k)), {}
+def test_sine_hint_names_the_smallest_larger_grid():
+    """50 Hz, a 20 ms block, no gap, TE = 40 ms: the original report's grid, 1001."""
+    call = lambda **k: _row_call([[1, 0, 0]], 50.0, 0.02, TE=0.04, **k)   # noqa: E731
+    assert _named_n_t(call) == 1001
 
 
-def _placement_case_b():
-    """A block that is a whole number of steps whose grid has room for one step fewer than the block needs."""
-    kw = dict(Delta=0.024, TE=0.04601,
-              timing=SequenceTiming(t_excite=0.001005, t_refocus=0.004, t_readout_pre_echo=0.0))
-    return (lambda **k: _row_call([[1, 0, 0]], 50.0, 0.02, **kw, **k)), {}
+@pytest.mark.parametrize("freq,duration,te,start", [
+    (50.0, 0.02, 0.04, 1000), (23.0, 1 / 23.0, 0.0907, 1000), (70.0, 1 / 70.0, 0.0603, 1000), (1000.0, 0.001, 0.1495, 3), (50.0, 0.02, 0.0503, 1000)],
+    ids=["50Hz", "23Hz", "70Hz", "1kHz-from-3", "te-0503"])
+def test_the_named_n_t_is_the_smallest_that_meets_the_whole_step_condition(freq, duration, te, start):
+    """Independent enumeration of the condition over every larger grid: nothing smaller than the named one meets it."""
+    call = lambda **k: _row_call([[1, 0, 0]], freq, duration, TE=te, **k)   # noqa: E731
+    named = _named_n_t(call, n_t=start)
+    assert named == _first_whole([float(round(freq * duration)) / freq], te, start, 100 * start)
 
 
-@pytest.mark.parametrize("case", [_placement_case_a, _placement_case_b], ids=["starts-before-sample-0", "one-step-short"])
-def test_the_named_n_t_builds_where_the_block_is_placed(case):
-    """The hint is checked by the placement the builder uses: the call with the named ``n_t`` builds."""
-    call, kw = case()
-    named = _named_n_t(call, **kw)
-    assert _builds(call, named), f"n_t={named} does not build"
-
-
-def test_the_named_n_t_for_a_placement_failure_is_the_first_that_builds():
-    call, _ = _placement_case_b()
+def test_the_named_n_t_is_the_smallest_that_makes_both_rows_whole():
+    spans = [1 / 50.0, 1 / 47.0]
+    call = lambda **k: _row_call([[1, 0, 0], [1, 0, 0]], [50.0, 47.0], [0.02, 1 / 47], TE=0.05, **k)   # noqa: E731
     named = _named_n_t(call)
-    assert named == 9203
-    assert not any(_builds(call, n) for n in range(1001, named, 211))
-
-
-def _two_rows():
-    return (lambda **k: _row_call([[1, 0, 0], [1, 0, 0]], [50.0, 47.0], [0.02, 1 / 47], TE=0.05, **k)), {}
-
-
-def test_the_named_n_t_builds_every_row_not_only_the_first_refused():
-    call, _ = _two_rows()
-    named = _named_n_t(call)
-    assert _builds(call, named), f"n_t={named} fails on a later row"
-
-
-def test_the_named_n_t_for_two_rows_is_the_smallest_that_builds_both():
-    call, _ = _two_rows()
-    assert _named_n_t(call) == _first_building(call, 1000, 1400) == 1176
+    assert named == _first_whole(spans, 0.05, 1000, 100000) == 1176
+    assert not _whole_on(spans[:1], 0.05, 1000) and _whole_on(spans[:1], 0.05, 1001)   # the first row alone: 1001
 
 
 def test_the_search_reaches_its_endpoint():
     """The documented range (up to a hundredfold the starting grid) includes its last value."""
     call = lambda **k: _row_call([[1, 0, 0]], 1000.0, 0.001, TE=0.1495, **k)   # noqa: E731
-    named = _named_n_t(call, n_t=3)
-    assert named == 300
-    assert _builds(call, 300)
+    assert _named_n_t(call, n_t=3) == 300
 
 
-def test_a_refusal_that_exhausts_the_search_says_so():
+def test_a_refusal_with_no_whole_grid_in_range_says_so():
     call = lambda **k: _row_call([[1, 0, 0]], 50.0, 0.02, TE=0.040000004, **k)   # noqa: E731
-    with pytest.raises(ValueError) as excinfo:
-        call(n_t=1000)
-    text = str(excinfo.value)
-    assert not re.search(r"n_t=\d+", text)
-    assert re.search(r"no n_t from 1001 to 100000", text), text
+    text = _refusal(call, n_t=1000)
+    assert not re.search(r"n_t=\d+ makes", text)
+    assert "No n_t from 1001 to 100000 makes every sine block whole" in text, text
 
 
-def test_sine_hint_names_the_smallest_larger_grid():
-    """50 Hz, a 20 ms block, no gap, TE = 40 ms: the smallest larger grid is 1001, by an independent enumeration."""
+def test_the_hint_labels_what_it_does_not_check():
     call = lambda **k: _row_call([[1, 0, 0]], 50.0, 0.02, TE=0.04, **k)   # noqa: E731
-    assert _first_building(call, 1000, 1100) == 1001
-    assert _named_n_t(call) == 1001
+    assert "other limits (slew, b-value, placement) are checked when you build" in _refusal(call)
 
 
-# ── the hint is a courtesy: it names a grid only if the whole public call builds, within a stated budget, quietly ──
-
-def test_a_named_n_t_builds_through_the_b_value_solve_and_validation():
-    """A finite slew: the layout can be whole at n_t=5 while the b-value cannot be played within the slew. The
-    refusal must not name a grid the identical call then refuses."""
-    def call(**k):
-        return dr.ogse([[1, 0, 0]], 50, 0.02, shape="sine", TE=0.04, bvalues=1e9, slew_rate=1.0, **k)
-
+def test_a_grid_the_arithmetic_names_may_still_be_refused_for_another_limit():
+    """The hint does not build: a b-value above what the slew allows is refused on the named grid, by its own message."""
+    call = lambda **k: dr.ogse([[1, 0, 0]], 50, 0.02, shape="sine", TE=0.04, bvalues=1e9, slew_rate=1.0, **k)   # noqa: E731
+    named = _named_n_t(call, n_t=3)
+    assert named == 5
     with pytest.raises(ValueError) as excinfo:
-        call(n_t=3)
-    named = re.search(r"n_t=(\d+) (?:would make it whole|builds)", str(excinfo.value))
-    assert named is None or _builds(call, int(named.group(1))), str(excinfo.value)
-    assert "no n_t found within the first" in str(excinfo.value)
+        call(n_t=named)
+    assert "whole number of steps" not in str(excinfo.value)
 
 
-def test_an_exhausting_two_row_refusal_is_bounded_and_states_its_budget():
+# ── no clock, no policy change, no private switch ────────────────────────────────────────────────────────────────
+
+def test_the_same_call_gives_the_same_message(monkeypatch):
+    """Nothing in the hint reads a clock: with every clock stopped the message is the one the real clocks give."""
     import time
-    f2 = 1 / 0.019999996
-    start = time.monotonic()
-    with pytest.raises(ValueError) as excinfo:
-        _row_call([[1, 0, 0], [1, 0, 0]], [50.0, f2], [0.02, 0.019999996], TE=0.04, n_t=1000)
-    assert time.monotonic() - start < 5.0
-    assert re.search(r"no n_t found within the first \d+ candidates above n_t=1000", str(excinfo.value))
+    call = lambda **k: _row_call([[1, 0, 0], [1, 0, 0]], [50.0, 47.0], [0.02, 1 / 47], TE=0.05, **k)   # noqa: E731
+    first = _refusal(call)
+    for name in ("monotonic", "perf_counter", "time", "process_time"):
+        monkeypatch.setattr(time, name, lambda: (_ for _ in ()).throw(AssertionError("the hint read a clock")))
+    assert [_refusal(call) for _ in range(3)] == [first] * 3
+
+
+def test_assemble_has_no_hint_switch():
+    from dmipy_replay.sequences import assemble as assemble_module
+    assert "_hint" not in inspect.signature(assemble_module.assemble).parameters
 
 
 def _underflowing_two_rows(**k):
@@ -485,15 +452,9 @@ def _underflowing_two_rows(**k):
                      gradient_strengths=[1e-310, 0.005], **k)
 
 
-def test_a_failed_probe_leaks_no_warning():
-    with np.errstate(under="warn"), warnings.catch_warnings(record=True) as seen:
-        warnings.simplefilter("always")
-        with pytest.raises(ValueError):
-            _underflowing_two_rows()
-    assert [str(w.message) for w in seen] == []
-
-
-def test_a_failed_probe_cannot_replace_the_refusal_under_raising_errstate():
-    with np.errstate(under="raise"):
-        with pytest.raises(ValueError, match="whole number of steps"):
-            _underflowing_two_rows()
+def test_the_refusal_is_the_same_under_a_raising_errstate_and_leaves_the_policy_alone():
+    plain = _refusal(_underflowing_two_rows)
+    with np.errstate(all="raise"):
+        inside = _refusal(_underflowing_two_rows)
+        assert all(v == "raise" for v in np.geterr().values())
+    assert inside == plain and "n_t=1176 makes" in plain

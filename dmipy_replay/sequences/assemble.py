@@ -46,8 +46,7 @@ constrain nothing.
 from __future__ import annotations
 
 import math
-import time
-import warnings
+from fractions import Fraction
 
 import numpy as np
 
@@ -159,26 +158,55 @@ def cosine(n_cycles, frequency, eps, dt):
 
 
 class _SineGrid(ValueError):
-    """A sine block that is not a whole number of steps on its grid; carries the block's span and step so the
-    driver, which knows the echo time, can name an ``n_t`` that divides it."""
+    """A sine block that is not a whole number of steps on its grid. ``block_spans`` is, when the caller that
+    shapes the blocks supplies it, the span of every row's sine block (0 for a row that plays none)."""
 
-    def __init__(self, message, sigma, dt):
+    def __init__(self, message, block_spans=None):
         super().__init__(message)
-        self.sigma, self.dt = sigma, dt
+        self.block_spans = block_spans
 
 
-def _sine_is_whole(sigma, dt):
-    """Whether ``sigma`` is at least two whole steps of ``dt`` (the test :func:`sine` applies)."""
-    n_exact = sigma / dt
-    n = int(round(n_exact))
-    return n >= 2 and abs(n_exact - n) * dt <= _EPS_T
-
-
-#: How many times the starting ``n_t`` the search for a working grid reaches (inclusive).
+#: How far the whole-step hint looks: up to this multiple of the starting ``n_t``, and no more than this many
+#: grids above it (the last one inclusive).
 _N_T_SEARCH_FACTOR = 100
-#: The work the hint may do: full builds it may try (after the whole-step test) and the seconds it may take.
-_N_T_PROBES = 64
-_N_T_PROBE_S = 2.0
+_N_T_SEARCH_SPAN = 100_000
+
+
+def _n_t_search_stop(start):
+    """The largest ``n_t`` the whole-step hint considers when the call's ``n_t`` is ``start``."""
+    return min(_N_T_SEARCH_FACTOR * start, start + _N_T_SEARCH_SPAN)
+
+
+def whole_step_n_t(spans, te, start, steps_of, room=0):
+    """The smallest ``n_t`` above ``start``, up to ``_n_t_search_stop(start)``, on whose grid every block of ``spans``
+    (seconds, > 0) is at least two whole steps, or ``None``. Pure exact arithmetic on the floats' values (integers
+    and fractions: no clock, no numpy, no float tolerance): a block ``sigma`` is whole on the step ``dt = te / s``
+    when, for the nearest integer ``k``, ``|sigma - k dt| <= _EPS_T`` (the test :func:`sine` applies) and ``k >= 2``.
+
+    ``steps_of(n_t)`` is the number of steps of the grid ``n_t`` gives (``n_t - 1``); with ``room`` extra steps
+    allowed (an automatic TE stretches the echo time so that the grid has ``room`` fewer steps) the grid
+    qualifies if any of ``steps_of(n_t) - j``, ``j = 0..room``, makes every block whole at ``te``."""
+    eps, te = Fraction(_EPS_T), Fraction(te)
+    blocks = [Fraction(sg) for sg in spans]
+    cache = {}
+
+    def whole(s):
+        if s not in cache:
+            cache[s] = s >= 1 and all(_is_whole(sg, te, s, eps) for sg in blocks)
+        return cache[s]
+
+    for cand in range(start + 1, _n_t_search_stop(start) + 1):
+        s = steps_of(cand)
+        if any(whole(s - j) for j in range(min(room, s - 2) + 1)):
+            return cand
+    return None
+
+
+def _is_whole(sigma, te, s, eps):
+    """Whether ``sigma`` is at least two whole steps of ``te / s`` to within ``eps`` (exact, in integers)."""
+    steps = sigma * s / te
+    k = (2 * steps.numerator + steps.denominator) // (2 * steps.denominator)                      # the nearest integer, ties up
+    return k >= 2 and abs(sigma - k * te / s) <= eps
 
 
 def sine(n_cycles, frequency, dt):
@@ -193,11 +221,10 @@ def sine(n_cycles, frequency, dt):
     sigma = float(n_cycles) / float(frequency)
     n_exact = sigma / float(dt)
     n = int(round(n_exact))
-    if not _sine_is_whole(sigma, float(dt)):
+    if n < 2 or abs(n_exact - n) * float(dt) > _EPS_T:
         raise _SineGrid(f"a sine block of {sigma*1e3:.6f} ms is {n_exact:.4f} steps of dt = {dt*1e3:.6f} ms: its span "
                          f"must be a whole number of steps (at least two) so that its moment returns to zero at the "
-                         f"block's end; choose TE and n_t (or the frequency) so that dt divides {sigma*1e3:.6f} ms",
-                        sigma, float(dt))
+                         f"block's end; choose TE and n_t (or the frequency) so that dt divides {sigma*1e3:.6f} ms")
     t = (np.arange(n) + 0.5) * dt                                     # mid-step, as every shape
     return np.sin(2.0 * np.pi * float(frequency) * t)
 
@@ -759,7 +786,7 @@ def _block_onset_separation(G, dirs, dt, bounds, square):
 
 def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_strengths=None, sample=None,
              fill=None, TE=None, n_t=1000, slew_rate=np.inf, family, build_spec, encoding=None, state_q=False,
-             state_pair=False, timing=None, cuttable=True, _hint=True):
+             state_pair=False, timing=None, cuttable=True):
     """Build a validated :class:`ScannerSequence` from an assembler and a shape.
 
     ``span(m, g)`` is row ``m``'s block duration at amplitude ``g``; ``sample(m, g, dt)`` its unit block, ``(n,)``
@@ -786,7 +813,6 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
     at least the one it plays, so it holds the slew, and its b is the target. ``Encoding`` states that build's
     ramps. A b above what the timing can play within the slew is refused by name.
     """
-    call = {k: v for k, v in locals().items() if k != "assembler"}      # this call's arguments, for the n_t hint's probes
     dirs = np.asarray(gradient_directions, dtype=np.float64)
     if dirs.ndim == 1:
         dirs = dirs[None]
@@ -821,9 +847,7 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
                 except _RowBuild:
                     raise
                 except _SineGrid as e:
-                    if not _hint:
-                        raise _RowBuild(m, e) from e
-                    raise _RowBuild(m, f"{e}{_n_t_advice(g, amp, te, n, e.sigma)}") from e
+                    raise _RowBuild(m, f"{e}{_whole_step_advice(e, g, te, n)}") from e
                 except ValueError as e:
                     raise _RowBuild(m, e) from e
                 blk = np.asarray(blk, dtype=np.float64)
@@ -872,40 +896,34 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
     def spans_of(g):
         return np.array([float(span(m, g[m])) for m in range(n_m)])
 
-    def _n_t_advice(g, amp, te, n, sigma):
-        """The tail of a refused sine's message: the smallest ``n_t`` above the given one with which this same call
-        succeeds at this TE, found by making the call with it (the public build, through the b-value solve and the
-        final validation). The cheap whole-step test of the refused block only skips candidates that cannot work.
-        The search is a courtesy and is bounded by work: at most ``_N_T_PROBES`` full builds and ``_N_T_PROBE_S``
-        seconds; a probe that fails, for any reason, is a candidate that does not work."""
-        start, stop = int(n_t), _N_T_SEARCH_FACTOR * int(n_t)
-        te_min = assembler.te_min(spans_of(g), g)
+    def _whole_step_advice(refused, g, te, n):
+        """The tail of a refused sine's message: the whole-step condition it failed and the smallest larger ``n_t`` that
+        meets it for every row, by arithmetic alone (see :func:`whole_step_n_t`). It checks nothing else: slew, the
+        b-value and the block's placement are tested when the call is made with that ``n_t``."""
+        spans = refused.block_spans
+        if spans is None or not all(math.isfinite(x) for x in (te, *spans)):
+            return ""
+        spans = [x for x in spans if x > 0]
+        start = int(n_t)
         fixed = TE is not None or square or hasattr(assembler, "n_t_of")
-        probes, last, t0 = 0, start, time.monotonic()
-        for cand in range(start + 1, stop + 1):
-            if fixed:
-                tes = [te]
-            else:
-                tes = [te_min * (cand - 1) / (cand - 1 - k) for k in range(min(_ROOM_STEPS, cand - 3) + 1)]
-            if not any(_sine_is_whole(sigma, t / (cand - 1)) for t in tes):
-                continue
-            if probes >= _N_T_PROBES or time.monotonic() - t0 > _N_T_PROBE_S:
-                return (f"; no n_t found within the first {probes} candidates above n_t={start} (stopped at "
-                        f"n_t={last}; at most {_N_T_PROBES} builds or {_N_T_PROBE_S:g} s): give a TE for which the "
-                        f"block is a whole number of steps")
-            probes, last = probes + 1, cand
-            try:
-                with np.errstate(all="ignore"), warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    assemble(assembler, **{**call, "n_t": cand, "_hint": False})
-            except (ArithmeticError, LookupError, TypeError, ValueError):  # a failed probe: this candidate does not work
-                continue
-            return f"; at this TE (TE = {te*1e3:.6f} ms), n_t={cand} would make it whole" if fixed else \
-                f"; with this call's other arguments, n_t={cand} builds"
-        return (f"; no n_t from {start + 1} to {stop} builds it at this TE (TE = {te*1e3:.6f} ms): "
-                f"give a TE for which the block is a whole number of steps")
+        condition = ("; the condition: every sine block must be a whole number (at least two) of steps of "
+                     "dt = TE / (n_t - 1)")
+        if fixed:
+            steps_of = (lambda c: int(assembler.n_t_of(c)) - 1) if hasattr(assembler, "n_t_of") else (lambda c: c - 1)
+            found = whole_step_n_t(spans, te, start, steps_of)
+            where = f"at this TE (TE = {te*1e3:.6f} ms)"
+        else:
+            te_min = assembler.te_min(spans_of(g), g)
+            found = whole_step_n_t(spans, te_min, start, lambda c: c - 1, room=_ROOM_STEPS)
+            where = f"at TE = {te_min*1e3:.6f} ms, or up to {_ROOM_STEPS} steps' dead time above it"
+        stop = _n_t_search_stop(start)
+        if found is None:
+            return (f"{condition}. No n_t from {start + 1} to {stop} makes every sine block whole {where}: give a TE "
+                    f"for which the blocks are whole numbers of steps")
+        return (f"{condition}. n_t={found} makes every sine block whole {where}; other limits (slew, b-value, "
+                f"placement) are checked when you build")
 
-    def _build(g, amp, n_t=n_t):
+    def _build(g, amp):
         te_min = assembler.te_min(spans_of(g), g)
         te = te_min if TE is None else float(TE)
         if te < te_min - _EPS_T:

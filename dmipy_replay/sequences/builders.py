@@ -35,7 +35,7 @@ from ..constants import DEFAULT_SLEW_RATE, resolve_slew
 from ..math.gradient_conversions import g_from_b, q_from_b
 from ..acquisition.waveforms import b_from_gradient
 from ._helpers import _resolve_te, unify_length_reference_delta_Delta
-from .assemble import (PreparedEchoTrain, EchoTrain, GradientEcho, SpinEcho, StimulatedEcho, assemble, axis_pairs, bipolar, cosine,
+from .assemble import (PreparedEchoTrain, EchoTrain, GradientEcho, SpinEcho, StimulatedEcho, assemble, axis_pairs, _SineGrid, bipolar, cosine,
                        pair_timings, ramp_of, sine, trapezoid, trapezoid_train, _B_ITER, _B_RTOL, _first_step_at,
                        _state_timings, _steps_before)
 
@@ -153,7 +153,11 @@ def ogse(gradient_directions, oscillation_frequency, gradient_duration, *, shape
                                  f"above the {slew:.1f} T/m/s limit: lower the amplitude or use shape='trapezoid'")
             if shape == "cosine":
                 return cosine(n_cyc[m], f_[m], eps(m, g), dt)
-            return sine(n_cyc[m], f_[m], dt)
+            try:
+                return sine(n_cyc[m], f_[m], dt)
+            except _SineGrid as e:
+                e.block_spans = np.where(shaped, n_cyc / np.where(shaped, f_, 1.0), 0.0)   # every row's sine block
+                raise
     if Delta is None:
         gap_ = np.full(n_m, 0.0 if timing is None else float(timing.t_refocus))
     else:
