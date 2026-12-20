@@ -513,6 +513,7 @@ class RFEvent:
 #: a labelled pulse is what its label says, whatever its flip -- a stimulated echo's store may be 60 degrees
 _ROLE_OF_LABEL = {"Mz→Mxy": "excite", "excitation": "excite", "store": "store", "recall": "recall",
                   "refocus": "refocus", "refocusing": "refocus"}
+_LONGITUDINAL_PREPARATIONS = {"inversion", "saturation"}
 
 
 def role_of(event):
@@ -596,6 +597,8 @@ class RFSchedule(tuple):
             tol = min(_SIGN_TOL_S, _SIGN_TOL_STEPS * step)
         s = np.ones_like(t, dtype=np.float32)
         for e in self:
+            if e.label in _LONGITUDINAL_PREPARATIONS:
+                continue
             if abs(e.flip_deg - 180.0) < 20.0 or e.label in ('refocus', 'recall'):
                 s[t >= e.t_s - tol] *= -1.0                      # a sample AT the pulse (to rounding) is after it
         return s
@@ -612,6 +615,8 @@ class RFSchedule(tuple):
         echoes = []
         roles = []
         for e in self:
+            if e.label in _LONGITUDINAL_PREPARATIONS:
+                continue
             t = e.t_s
             role = role_of(e)
             if role is None:                                    # unlabelled: infer from the flip and the state

@@ -161,6 +161,27 @@ is not part of a Pulseq file; it is the `b1_scale` knob (per pack, or per walker
 A b-value table (s/mm², one direction per volume) is `from_btable(bvals, bvecs, delta=, Delta=, TE=)`. A table
 carries no timing, so `delta` and `Delta` are required; nothing fills them in from a default.
 
+For T1 mapping, build one recovery delay per acquisition with `inversion_recovery` or `saturation_recovery`.
+Both use an unweighted GRE readout. Times are in seconds, and the recovery delay runs from the end of the
+preparation RF to the GRE excitation. For saturation, the delay includes the explicitly declared crusher.
+
+```python
+from dmipy_replay import B1Pulse, inversion_recovery, saturation_recovery
+
+pulse = B1Pulse.adiabatic_hs(0.008, 1e-5, peak_b1=22e-6)
+ir = inversion_recovery(0.5, TE=0.003, dt=1e-4, pulse=pulse)
+sr = saturation_recovery(0.5, TE=0.003, dt=1e-4, crusher_duration=0.004, crusher_cycles=2)
+```
+
+IR defaults to an ideal instantaneous 180° and SR to an ideal instantaneous 90° followed by the crusher.
+Use a Bloch propagator with longitudinal regrowth for the T1-dependent signal. The reader's vector-Bloch
+replay currently models longitudinal decay only.
+
+Look-Locker would need a timed train of low-flip-angle readouts after one inversion, propagation of the
+perturbation from each readout, and a correction from apparent T1 to T1. Variable flip angle (VFA) would
+need spoiled GRE trains at specified flip angles and TR, a steady-state signal model, and the effective
+flip angles from B1+ calibration.
+
 ## Dependencies and licence
 
 `numpy`, nothing else, for everything above but the pose expansion: `import dmipy_replay` loads numpy alone
