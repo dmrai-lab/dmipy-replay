@@ -14,6 +14,14 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `bssfp(TR, flip_deg, *, n_dummy, phase_increment_deg=180.0, TE=None, n_t_per_TR=40)`: balanced steady-state free
+  precession, `n_dummy + 1` pulses at `TR` with an RF phase increment per pulse, read at `TE` (default `TR / 2`) after
+  the last. Gradients balance over each TR, so the train's EPG has one coherence order. Family `'bssfp'`; the build
+  record states the TR, TE, flip, phase increment, dummy count and the balance. `n_dummy` has no default (a steady
+  state needs a few T1 of pulses). `dmipy_replay.acquisition.epg.bssfp_signal` plays the built train's RF schedule
+  through the extended phase graph with stated T1, T2 and off-resonance. It agrees with the Freeman-Hill closed form
+  (banding profile, with and without phase cycling) and with the Scheffler on-resonance form. `pathway_weight` refuses a
+  `'bssfp'` sequence, whose readout is not a single pathway.
 - `dde(n1, n2, G, delta, Delta, mixing_time, *, dt)`: double diffusion encoding, two PGSE blocks along `n1` and `n2`
   separated by a mixing time, with the 180 in the middle of the mixing time. Its b-tensor is
   `b1 n1 n1^T + b2 n2 n2^T` (no cross term) and it returns the same `ScannerSequence` as the other builders.

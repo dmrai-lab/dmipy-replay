@@ -39,7 +39,7 @@ from .assemble import (PreparedEchoTrain, EchoTrain, GradientEcho, SpinEcho, Sti
                        pair_timings, ramp_of, sine, trapezoid, trapezoid_train, _B_ITER, _B_RTOL, _first_step_at,
                        _state_timings, _steps_before)
 
-__all__ = ["pgse", "pgste", "fexi", "fexi_protocol", "fexi_bvalues", "gre", "mgre", "cpmg", "ogse", "ste", "pte", "dde",
+__all__ = ["pgse", "pgste", "fexi", "fexi_protocol", "fexi_bvalues", "gre", "mgre", "bssfp", "cpmg", "ogse", "ste", "pte", "dde",
            "from_waveform", "from_btensor_waveform", "from_pgste_waveform", "instantaneous", "to_gradient_array"]
 
 _INT_TOL = 1e-6
@@ -483,6 +483,79 @@ def mgre(echo_times, *, gradient_directions=None, bvalues=None, gradient_strengt
                                             gradient_directions=gradient_directions, bvalues=bvalues,
                                             gradient_strengths=gradient_strengths, delta=delta, Delta=Delta, n_t=n_t,
                                             slew_rate=slew_rate, timing=timing)))
+
+
+# ── balanced steady state ────────────────────────────────────────────────────────────────────────────────────────
+
+def bssfp(TR, flip_deg, *, n_dummy, phase_increment_deg=180.0, TE=None, n_t_per_TR=40):
+    """Balanced steady-state free precession: ``n_dummy + 1`` pulses of ``flip_deg`` every ``TR`` (s), the last one
+    read at ``TE`` after it; the grid runs from t = 0 to that readout.
+
+    The train is the preparation (``n_dummy`` pulses that bring the magnetisation to its steady state) and the
+    pulse read. ``n_dummy`` has no default: how many are enough depends on T1 and T2, which the builder does not
+    know -- the approach is on a time between T2 and T1, so a few T1 (``n_dummy`` of order ``3 T1 / TR`` and more)
+    is what a full steady state takes, and the signal read earlier is a transient, not the profile.
+
+    The gradients balance over each TR: every interval winds the coherences by no order at all (net zero
+    zeroth moment per TR), so the EPG of this train has the one coherence order and its steady state is the
+    Freeman-Hill closed form. No encoding gradient is played (``G`` is zero), so there is no ``bvalues`` or
+    ``gradient_strengths``: this is the relaxation-and-off-resonance family. ``Encoding.refocused`` is True and the
+    build record states the balance.
+
+    ``phase_increment_deg`` is the RF phase cycling: pulse ``k`` has B1 phase ``k * phase_increment_deg`` (0 is
+    constant phase, whose band, the signal null, lies on resonance; 180 -- the default -- is the usual alternating
+    0, pi, which puts the peak on resonance and the band at an off-resonance of ``1 / (2 TR)``). ``TE`` is ``TR / 2`` when omitted (the stated
+    default; the echo of the closed form), and any ``0 < TE <= TR`` that falls on a sample of the grid
+    (``n_t_per_TR`` samples a TR) is taken. Simulate it with
+    :func:`dmipy_replay.acquisition.epg.bssfp_signal`.
+    """
+    TR, flip_deg, inc = (_finite(TR, "TR"), _finite(flip_deg, "flip_deg"),
+                         _finite(phase_increment_deg, "phase_increment_deg"))
+    if TR <= 0:
+        raise ValueError(f"bssfp: TR must be positive (s), got {TR!r}")
+    if not 0 < flip_deg <= 180:
+        raise ValueError(f"bssfp: flip_deg must lie in (0, 180] degrees, got {flip_deg!r}")
+    if isinstance(n_dummy, bool) or not isinstance(n_dummy, numbers.Real) or not float(n_dummy).is_integer():
+        raise ValueError(f"bssfp: n_dummy must be a whole number of pulses, got {n_dummy!r}")
+    n_dummy = int(float(n_dummy))
+    if n_dummy < 0:
+        raise ValueError(f"bssfp: n_dummy must be >= 0, got {n_dummy}")
+    if isinstance(n_t_per_TR, bool) or int(n_t_per_TR) != n_t_per_TR or n_t_per_TR < 4:
+        raise ValueError(f"bssfp: n_t_per_TR must be a whole number of at least 4 samples per TR, got {n_t_per_TR!r}")
+    n_per = int(n_t_per_TR)
+    te_default = TE is None
+    TE = TR / 2.0 if te_default else _finite(TE, "TE")
+    if not 0 < TE <= TR * (1 + _INT_TOL):
+        raise ValueError(f"bssfp: TE must lie in (0, TR] = (0, {TR:g}] s, got {TE!r}")
+    te_steps = TE / TR * n_per
+    if abs(te_steps - round(te_steps)) > _INT_TOL * max(1.0, te_steps):
+        raise ValueError(f"bssfp: TE = {TE:g} s falls between samples of the grid (TR / n_t_per_TR = "
+                         f"{TR / n_per:g} s): choose TE a whole number of steps, or n_t_per_TR to suit")
+    te_steps = int(round(te_steps))
+    n_t = n_dummy * n_per + te_steps + 1
+    dt = TR / n_per
+    rf = RFSchedule([RFEvent(k * TR, flip_deg, 'bssfp', axis_deg=(k * inc) % 360.0) for k in range(n_dummy + 1)])
+    t_read = n_dummy * TR + TE
+    enc = Encoding(bvalues=np.zeros(1), gradient_directions=np.array([[0.0, 0.0, 1.0]]), TE=np.array([t_read]),
+                   refocused=True)
+    record = dict(TR=TR, TE=TE, TE_is_default=te_default, flip_deg=flip_deg, phase_increment_deg=inc, n_dummy=n_dummy,
+                  n_pulses=n_dummy + 1, dummy_duration_s=n_dummy * TR, balanced=True,
+                  net_gradient_moment_per_TR=0.0,
+                  note="steady-state readout: the signal is the steady state only for a dummy count that is a few T1 "
+                       "of pulses; simulate with dmipy_replay.acquisition.epg.bssfp_signal")
+    spec = dict(TR=TR, flip_deg=flip_deg, n_dummy=n_dummy, phase_increment_deg=inc, TE=TE, n_t_per_TR=n_per)
+    return ScannerSequence(G=np.zeros((1, n_t, 3)), dt=dt, rf=rf, readout=(n_t - 1,), encoding=enc, family='bssfp',
+                           build_spec=('bssfp', spec), build_record=record).validate()
+
+
+def _finite(x, name):
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        raise ValueError(f"bssfp: {name} must be a number, got {x!r}") from None
+    if not np.isfinite(v):
+        raise ValueError(f"bssfp: {name} must be finite, got {x!r}")
+    return v
 
 
 def ste(gradient_duration, *, bvalues=None, gradient_strengths=None, TE=None, n_t=1000, slew_rate=DEFAULT_SLEW_RATE,
