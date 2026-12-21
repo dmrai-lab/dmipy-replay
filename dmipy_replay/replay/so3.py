@@ -105,11 +105,41 @@ def miller_start_order(L, x_max, extra=MILLER_F64.extra):
     return int(L) + int(extra) + int(np.ceil(abs(float(x_max))))
 
 
+def miller_step(xp, xs, hi, lo, l, c):
+    """One step of the downward (Miller) recurrence ``j_l = (2l + 3) / x j_{l+1} - j_{l+2}``, the one place it is written.
+
+    ``xp`` is the array namespace (``numpy``, ``jax.numpy`` or ``torch``), ``xs`` the arguments (zero replaced),
+    ``hi`` / ``lo`` the carried ``j_{l+2}`` / ``j_{l+1}`` and ``c`` the constants (:data:`MILLER_F64`,
+    :data:`MILLER_F32`). Returns ``(hi', lo', big)``: the carry for the next order, ``lo'`` being ``j_l`` itself, and the
+    mask of the entries rescaled by ``c.rescale_by`` because ``j_l`` was about to overflow (the ratio is what
+    matters). Every value stored before this step is to be brought to the new scale for those entries."""
+    cur = (2 * l + 3) / xs * lo - hi
+    big = xp.abs(cur) > c.rescale_at
+    return xp.where(big, lo * c.rescale_by, lo), xp.where(big, cur * c.rescale_by, cur), big
+
+
+def miller_normalise(xp, out, xs, small, r1, c):
+    """The recurrence's ``out`` ``(L+1, ...)`` (at one common scale) normalised on ``j_0 = sin x / x``, or on
+    ``j_1 = sin x / x^2 - cos x / x`` where ``|j_1| > |j_0|`` (near a zero of ``j_0`` the ratio ``j_0 / out_0`` is a
+    rounding over a rounding, #604); ``r1`` is the recurrence's own ``j_1`` at that scale and ``small`` the entries
+    with ``|x| < c.small_x``, whose values are the limit ``j_0 = 1``, ``j_l = 0``. Array-API generic, like
+    :func:`miller_step`."""
+    j0 = xp.where(small, xp.ones_like(xs), xp.sin(xs) / xs)
+    j1 = xp.sin(xs) / (xs * xs) - xp.cos(xs) / xs
+    use1 = (xp.abs(j1) > xp.abs(j0)) & ~small
+    den = xp.where(use1, r1, out[0])
+    scale = xp.where(use1, j1, j0) / xp.where(den == 0, xp.ones_like(den), den)
+    out = out * scale[None]
+    sm = xp.where(small, xp.ones_like(out[0]), xp.zeros_like(out[0]))
+    rows = [out[0] * (1.0 - sm) + sm] + [out[l] * (1.0 - sm) for l in range(1, out.shape[0])]
+    return xp.stack(rows)
+
+
 def spherical_jn_all(L, x, extra=MILLER_F64.extra):
     """``j_0(x) .. j_L(x)`` for every entry of ``x``, ``(L+1,) + x.shape``, by the downward (Miller) recurrence
-    started ``extra`` orders above ``L`` and normalised to ``j_0 = sin x / x``, or to ``j_1`` where ``|j_1| > |j_0|``
-    (near a zero of ``j_0``): stable for every order and argument, exact to 1e-12 against scipy, and one pass
-    instead of one call per order. Its constants are :data:`MILLER_F64`, shared with the device kernels."""
+    (:func:`miller_step`) started ``extra`` orders above ``L`` and normalised by :func:`miller_normalise`: stable for
+    every order and argument, exact to 1e-12 against scipy, and one pass instead of one call per order. Its constants
+    are :data:`MILLER_F64`, shared with the device kernels."""
     x = np.asarray(x, np.float64)
     L = int(L)
     c = MILLER_F64
@@ -119,27 +149,12 @@ def spherical_jn_all(L, x, extra=MILLER_F64.extra):
     hi, lo = np.zeros_like(xs), np.full_like(xs, c.seed)           # j_{N+1} := 0, j_N := tiny, then downward
     out = np.empty((L + 1,) + x.shape, np.float64)
     for l in range(N, -1, -1):
-        cur = (2 * l + 3) / xs * lo - hi                            # j_l = (2l+3)/x j_{l+1} - j_{l+2}
-        hi, lo = lo, cur
+        hi, lo, big = miller_step(np, xs, hi, lo, l, c)
         if l <= L:
-            out[l] = cur
-        m = np.abs(cur) > c.rescale_at                             # rescale before it overflows; the ratio is what matters
-        if m.any():
-            hi = np.where(m, hi * c.rescale_by, hi); lo = np.where(m, lo * c.rescale_by, lo)
-            if l <= L:
-                out[l:] = np.where(m[None, ...], out[l:] * c.rescale_by, out[l:])
-    # normalised on j_0 = sin x / x, or on j_1 = sin x / x^2 - cos x / x where j_0 is the smaller: at a zero of j_0
-    # the ratio j_0 / out_0 is a rounding over a rounding (#604)
-    j0 = np.where(small, 1.0, np.sin(xs) / xs)
-    j1 = np.sin(xs) / (xs * xs) - np.cos(xs) / xs
-    r1 = out[1] if L >= 1 else hi                                  # the recurrence's j_1, at the final scale
-    use1 = (np.abs(j1) > np.abs(j0)) & ~small
-    num = np.where(use1, j1, j0); den = np.where(use1, r1, out[0])
-    scale = num / np.where(den == 0, 1.0, den)
-    out = out * scale[None, ...]
-    if small.any():
-        out[1:, small] = 0.0; out[0, small] = 1.0
-    return out
+            out[l] = lo
+        if big.any():                                              # earlier orders to the new scale
+            out[l + 1:] = np.where(big[None, ...], out[l + 1:] * c.rescale_by, out[l + 1:])
+    return miller_normalise(np, out, xs, small, out[1] if L >= 1 else hi, c)
 
 
 def legendre(l, x):
@@ -526,10 +541,10 @@ def axis_coeffs(direction, lmax, nmax=None, frame_axis=(0.0, 0.0, 1.0)):
     return axis_density_coeffs(harmonics.real_sh(int(lmax), n[None, :], full=True)[0], lmax, nmax, frame_axis)
 
 
-_WATSON_ASYMPTOTE_KAPPA = 700.0
-"""Past this concentration :func:`watson_zonal_ratios` takes the saddle-point asymptote: summing the series'
-``O(kappa)`` terms would cost more than the asymptote's ``O(1/kappa^2)`` relative error, as the analytic
-library's own form does at the same cutoff."""
+_WATSON_ASYMPTOTE_KAPPA = 1.0e10
+"""Past this concentration :func:`watson_zonal_ratios` takes the leading saddle-point form
+``r_l = 1 - l (l + 1) / (4 kappa)``, whose error is ``O(l^4 / kappa^2)``: below ``1e-13`` for every order up to 64
+here. Below it the windowed series is used, whose cost grows as ``sqrt(kappa)``."""
 
 
 @functools.lru_cache(maxsize=1024)
@@ -537,16 +552,20 @@ def watson_zonal_ratios(kappa, l_max):
     """``r_l = J_l(kappa) / J_0(kappa)`` for the even orders ``l <= l_max`` of a Watson distribution, with
     ``J_l(kappa) = int_{-1}^{1} P_l(t) exp(kappa t^2) dt``.
 
-    The ratios are summed as a power series in ``kappa`` whose every term is positive --
+    The ratios are a weighted mean of positive terms --
 
         J_l = sum_{n >= l/2} kappa^n / n! * M(l, 2n),      M(l, m) = int_{-1}^{1} P_l(t) t^m dt,
 
-    with ``M(l, m) = m! / (2^l (m - l)!) * Gamma((m - l)/2 + 1/2) / Gamma((m - l)/2 + l + 3/2)`` for ``m >= l``
-    and ``m - l`` even (Rodrigues' formula, integrated by parts) -- so no cancellation occurs at any
-    concentration, and the sum is scaled in log space so no term overflows. The analytic library's erfi
-    recurrence computes the same ratios in the unstable direction at small ``kappa``: at ``kappa = 0.01`` its
-    order-8 ratio is seven orders of magnitude off. Past ``kappa = 700`` the saddle-point asymptote
-    ``r_l = 1 - l (l + 1) / (4 kappa)`` is used instead (relative error ``O(1/kappa^2)``).
+    with ``M(l, m) / M(0, m) = a_l(m) = prod_{j = 2, 4, .., l} (m - j + 2) / (m + j + 1)`` (Rodrigues' formula,
+    integrated by parts), which is ``1 - O(l^2 / m)`` and exactly zero below the band's first term. So
+    ``r_l = sum_n w_n a_l(2n) / sum_n w_n`` with the positive weights ``w_n = kappa^n / (n! (2n + 1))`` taken in log
+    space and only over the window ``|n - kappa| <= 14 sqrt(kappa) + 60`` that holds every weight above ``1e-40`` of
+    the peak: no cancellation at any concentration, every ``a_l`` a product of at most ``l / 2`` well-scaled
+    factors, and a rounding of the weights (which grows with ``log n!``) moves the mean only by the weights'
+    error times the spread of the smooth ``a_l`` over the window. The analytic library's erfi recurrence
+    computes the same ratios in the unstable direction at small ``kappa``: at ``kappa = 0.01`` its order-8 ratio
+    is seven orders of magnitude off. Past ``kappa = 1e10`` the leading asymptote
+    ``r_l = 1 - l (l + 1) / (4 kappa)`` is used (error ``O(l^4 / kappa^2)``).
 
     ``kappa`` is a finite non-negative concentration (a girdle is not here) and ``l_max`` a non-negative even
     order; both are refused by name.
@@ -558,33 +577,29 @@ def watson_zonal_ratios(kappa, l_max):
     if l_max < 0 or l_max % 2:
         raise ValueError(f"the Watson band is a non-negative even order, got {l_max}")
     n_levels = l_max // 2 + 1
+    r = np.zeros(n_levels)
+    r[0] = 1.0
     if kappa == 0.0:
-        r = np.zeros(n_levels)
-        r[0] = 1.0
         return r
     if kappa > _WATSON_ASYMPTOTE_KAPPA:
-        r = np.zeros(n_levels)
-        r[0] = 1.0
-        for m in range(1, n_levels):
-            l = 2 * m
-            r[m] = 1.0 - l * (l + 1) / (4.0 * kappa)
+        ls = 2.0 * np.arange(1, n_levels)
+        r[1:] = 1.0 - ls * (ls + 1.0) / (4.0 * kappa)
         return r
     gammaln = need("scipy.special").gammaln               # the pose extra
-    # enough terms that the tail past the series' peak (n ~ kappa) is far below float64's rounding
-    n_hi = int(np.ceil(kappa + 12.0 * np.sqrt(kappa) + 60.0)) + l_max // 2
-    ns = np.arange(n_hi + 1, dtype=np.float64)
-    base = ns * np.log(kappa) - gammaln(ns + 1.0)          # log(kappa^n / n!)
-    log_terms = []
-    for l in range(0, l_max + 1, 2):
-        n0 = l // 2
-        m = 2.0 * ns[n0:]
-        s = 0.5 * (m - l)
-        log_moment = (gammaln(m + 1.0) - l * np.log(2.0) - gammaln(m - l + 1.0)
-                      + gammaln(s + 0.5) - gammaln(s + l + 1.5))
-        log_terms.append(base[n0:] + log_moment)
-    top = max(t.max() for t in log_terms)
-    sums = np.array([np.exp(t - top).sum() for t in log_terms])
-    return sums / sums[0]
+    half = 14.0 * np.sqrt(kappa) + 60.0
+    lo = max(0, int(np.floor(kappa - half)))
+    hi = int(np.ceil(kappa + half))
+    ns = np.arange(lo, hi + 1, dtype=np.float64)
+    log_w = ns * np.log(kappa) - gammaln(ns + 1.0) - np.log(2.0 * ns + 1.0)
+    w = np.exp(log_w - log_w.max())
+    m = 2.0 * ns
+    a = np.ones_like(ns)                                   # a_0
+    total = w.sum()
+    for k in range(1, n_levels):
+        j = 2 * k
+        a = a * (m - j + 2.0) / (m + j + 1.0)              # a_j from a_{j-2}; zero where m < j
+        r[k] = float(w @ a) / total
+    return r
 
 
 def watson_sh(mu, kappa, l_max):
@@ -615,6 +630,20 @@ def watson_coeffs(kappa, mu=(0.0, 0.0, 1.0), lmax=8, nmax=None, frame_axis=(0.0,
     return axis_density_coeffs(watson_sh(mu, kappa, 2 * (int(lmax) // 2)), lmax, nmax, frame_axis)
 
 
+def bingham_sh_coeffs(frame, kappa, l_max):
+    """The Bingham distribution's even-order real SH coefficients about a rotation ``frame`` (mean direction its third
+    column) with concentrations ``kappa = (k1, k2)`` about the first two columns. Equal concentrations are the
+    Watson of that concentration -- ``exp(-k (1 - (n . mu)^2))`` -- and take :func:`watson_sh`, so a concentration is
+    evaluated by one stable routine wherever it is asked for; unequal ones are
+    :func:`dmipy_analytic.orientation.bingham_sh`."""
+    F = np.asarray(frame, np.float64).reshape(3, 3)
+    k1, k2 = (float(kappa[0]), float(kappa[1])) if np.ndim(kappa) else (float(kappa), float(kappa))
+    if k1 == k2 and k1 >= 0.0:
+        return watson_sh(F[:, 2], k1, l_max)
+    from dmipy_analytic.orientation import bingham_sh
+    return bingham_sh(F, (k1, k2), l_max=l_max)
+
+
 def bingham_coeffs(frame, kappa, lmax=8, nmax=None, roll_kappa=0.0, frame_axis=(0.0, 0.0, 1.0)):
     """Bingham dispersion: the axis fans **anisotropically**, with a concentration about each of two
     axes of a declared frame.
@@ -630,11 +659,10 @@ def bingham_coeffs(frame, kappa, lmax=8, nmax=None, roll_kappa=0.0, frame_axis=(
     rather than on the sphere and has no closed form here, so that case alone is projected by
     quadrature.
     """
-    from dmipy_analytic.orientation import bingham_sh
     F = np.asarray(frame, np.float64).reshape(3, 3)
     k1, k2 = (float(kappa[0]), float(kappa[1])) if np.ndim(kappa) else (float(kappa), float(kappa))
     if not roll_kappa:
-        return axis_density_coeffs(bingham_sh(F, (k1, k2), l_max=2 * (int(lmax) // 2)), lmax, nmax, frame_axis)
+        return axis_density_coeffs(bingham_sh_coeffs(F, (k1, k2), 2 * (int(lmax) // 2)), lmax, nmax, frame_axis)
 
     f = np.asarray(frame_axis, np.float64); f = f / np.linalg.norm(f)
 

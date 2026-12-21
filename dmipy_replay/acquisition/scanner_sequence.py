@@ -855,9 +855,8 @@ class ScannerSequence:
         if self.encoding is not None:
             kw["encoding"] = _select_encoding(self.encoding, rows, n)
         if self.concomitant is not None:
-            kw["concomitant"] = {
-                k: (tuple(v[int(i)] for i in rows) if isinstance(v, (list, tuple)) and len(v) == n else v)
-                for k, v in self.concomitant.items()}
+            n_read = len(self.readout) if self.readout else 1
+            kw["concomitant"] = {k: _select_concomitant(k, v, rows, n, n_read) for k, v in self.concomitant.items()}
         if self.gradient_nonlinearity is not None:
             gn = self.gradient_nonlinearity
             kw["gradient_nonlinearity"] = tuple(gn[int(i)] for i in rows) if len(gn) == n else gn
@@ -867,6 +866,35 @@ class ScannerSequence:
         enc = f", b={np.array2string(self.encoding.bvalues, precision=3)}" if self.encoding is not None else ""
         return (f"ScannerSequence({self.family!r}, n_meas={self.n_meas}, n_t={self.n_t}, dt={self.dt:g}, "
                 f"rf={self.rf!r}, readout={self.readout}{enc})")
+
+
+def _select_concomitant(key, value, rows, n, n_read):
+    """One entry of a concomitant record restricted to the measurements ``rows`` of ``n``, in the kinds the public
+    accessors accept. ``position_m`` is one point or one per measurement, read as ``reshape(-1, 3)``; ``phase_rad`` is
+    ``n * n_read`` values read as ``reshape(n, n_read)`` (a ``(n,)`` tuple, a ``(n, 1)`` array, a flat array ...).
+    An ndarray stays an ndarray (``(len(rows), width)``) and a sequence stays nested tuples, so what the accessors read
+    from the subset is what they read from the full record at those rows. Any other entry is sliced only when it is
+    a sequence or array of length ``n``; a scalar (``B0_T``) is global."""
+    width = {"position_m": 3, "phase_rad": n_read}.get(key)
+    if width is None:
+        if isinstance(value, np.ndarray) and value.ndim >= 1 and value.shape[0] == n:
+            return value[rows]
+        if isinstance(value, (list, tuple)) and len(value) == n:
+            return tuple(value[int(i)] for i in rows)
+        return value
+    a = np.asarray(value, dtype=np.float64)
+    if a.size % width or (key == "position_m" and a.size // width not in (1, n)) \
+            or (key == "phase_rad" and a.size // width != n):
+        return value                                  # not a shape the accessor reads as per-row; left as it was
+    a = a.reshape(-1, width)
+    if a.shape[0] != n:                               # one point for every measurement
+        return value
+    a = a[rows]
+    if isinstance(value, np.ndarray):
+        return a
+    if key == "phase_rad" and width == 1 and np.ndim(value) == 1:
+        return tuple(float(v) for v in a[:, 0])       # the (n,) tuple stays (m,)
+    return tuple(tuple(float(v) for v in row) for row in a)
 
 
 class Protocol(tuple):

@@ -231,23 +231,14 @@ def _spherical_jn_kernel(L, N):
 
         def body(carry, l):
             hi, lo, out = carry
-            cur = (2 * l + 3) / xs * lo - hi
-            big = jnp.abs(cur) > c.rescale_at
-            scale = jnp.where(big, c.rescale_by, 1.0)
-            out = out * scale[None, :]
-            out = jnp.where((jnp.arange(out.shape[0]) == l)[:, None], cur[None, :] * scale[None, :], out)
-            return (lo * scale, cur * scale, out), None
+            hi, lo, big = so3.miller_step(jnp, xs, hi, lo, l, c)
+            out = jnp.where(big[None, :], out * c.rescale_by, out)                  # earlier orders to the new scale
+            out = jnp.where((jnp.arange(out.shape[0]) == l)[:, None], lo[None, :], out)
+            return (hi, lo, out), None
 
         out0 = jnp.zeros((N + 1, x.shape[0]), jnp.float32)
         (hi, lo, out), _ = jax.lax.scan(body, (hi, lo, out0), jnp.arange(N, -1, -1))
-        j0 = jnp.where(small, 1.0, jnp.sin(xs) / xs)                   # j_0, or j_1 near a zero of j_0 (#604)
-        j1 = jnp.sin(xs) / (xs * xs) - jnp.cos(xs) / xs
-        use1 = (jnp.abs(j1) > jnp.abs(j0)) & ~small
-        den = jnp.where(use1, out[1], out[0])
-        scale = jnp.where(use1, j1, j0) / jnp.where(den == 0, 1.0, den)
-        out = out[:L + 1] * scale[None, :]
-        out = jnp.where(small[None, :], jnp.zeros_like(out).at[0].set(1.0), out)
-        return out
+        return so3.miller_normalise(jnp, out[:L + 1], xs, small, out[1], c)
 
     return kernel
 
@@ -536,7 +527,7 @@ def spherical_jn_torch(L, x, N):
     L, N = int(L), int(N)
     f32 = x.dtype == torch.float32
     c = so3.MILLER_F32 if f32 else so3.MILLER_F64
-    big, s = c.rescale_at, c.rescale_by
+    s = c.rescale_by
     small = x.abs() < c.small_x
     xs = torch.where(small, torch.ones_like(x), x)
     hi, lo = torch.zeros_like(xs), torch.full_like(xs, c.seed)
@@ -544,27 +535,12 @@ def spherical_jn_torch(L, x, N):
     n_at = torch.empty((L + 1,) + tuple(x.shape), dtype=torch.int32, device=x.device)
     n = torch.zeros(x.shape, dtype=torch.int32, device=x.device)        # rescalings so far, per entry
     for l in range(N, -1, -1):
-        cur = (2 * l + 3) / xs * lo - hi
-        hi, lo = lo, cur
-        if l <= L:
-            out[l] = cur; n_at[l] = n                                  # this order's own rescaling counts below
-        m = cur.abs() > big
-        hi = torch.where(m, hi * s, hi); lo = torch.where(m, lo * s, lo)
+        hi, lo, m = so3.miller_step(torch, xs, hi, lo, l, c)
         n = n + m.to(torch.int32)
+        if l <= L:
+            out[l] = lo; n_at[l] = n                                   # stored at the scale counted so far
     out = out * torch.pow(torch.full_like(out, s), (n[None] - n_at).to(out.dtype))   # each order to the final scale
-    # normalised on j_0 = sin x / x, or on j_1 = sin x / x^2 - cos x / x where j_0 is the smaller: near a zero of
-    # j_0 the ratio j_0 / out_0 loses the digits a float32 recurrence has
-    j0 = torch.where(small, torch.ones_like(xs), torch.sin(xs) / xs)
-    j1 = torch.sin(xs) / (xs * xs) - torch.cos(xs) / xs
-    r1 = out[1] if L >= 1 else hi                                       # the recurrence's j_1, at the final scale
-    use1 = (j1.abs() > j0.abs()) & ~small
-    num = torch.where(use1, j1, j0); den = torch.where(use1, r1, out[0])
-    scale = num / torch.where(den == 0, torch.ones_like(den), den)
-    out = out * scale[None]
-    if L >= 1:
-        out[1:] = torch.where(small[None], torch.zeros_like(out[1:]), out[1:])
-    out[0] = torch.where(small, torch.ones_like(out[0]), out[0])
-    return out
+    return so3.miller_normalise(torch, out, xs, small, out[1] if L >= 1 else hi, c)
 
 
 def as_torch(a, device, dtype=None):

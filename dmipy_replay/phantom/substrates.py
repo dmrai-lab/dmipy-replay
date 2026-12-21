@@ -43,6 +43,13 @@ class AnalyticSubstrate(Protocol):
 
     def response(self, seq, pose=None) -> np.ndarray: ...
 
+    # An oriented form that is expanded for dispersed orientations
+    # (:func:`~dmipy_replay.replay.pose.analytic_pose_response`) also states the angular band its response is
+    # computed within, ``angular_band(seq) -> (L, eps)``: for every pose, the response as a function of the
+    # substrate axis is within ``eps`` (sup norm) of a spherical polynomial of degree at most ``L`` (``L`` one
+    # integer or one per measurement; ``eps = 0`` for an exact polynomial). It cannot be read from samples of
+    # ``response``, so a form that does not state it is refused by name where an expansion is needed.
+
     def to_meta(self) -> dict: ...
 
 
@@ -209,6 +216,10 @@ class FreeWater(_Declared):
             if v is not None and float(v) <= 0:
                 raise ValueError(f"{k} is a relaxation time in seconds and must be positive: {v}")
         self.tissue = tissue
+
+    def angular_band(self, seq):
+        """``(0, 0.0)``: the response ignores the pose, a polynomial of degree zero in the axis."""
+        return 0, 0.0
 
     def response(self, seq, pose=None):
         """``exp(-b D)`` per measurement (the sequence's declared b, else the integral of its effective gradient),

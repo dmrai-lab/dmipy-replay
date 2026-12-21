@@ -1229,12 +1229,16 @@ def _pose_coeffs(pack, P, waveform, band=None, keep=None, margin=2, n_check=256,
 
 _ANALYTIC_REFINEMENTS = 3
 """How often the analytic projection's grid is doubled before the expansion is refused: the off-grid check
-(:func:`_off_grid_deviation`) fails, the grid doubles, and past this many refinements the acquisition is
-refused by name rather than accepted with a bound that does not hold."""
+(:func:`_off_grid_deviation`) fails, the grid doubles, and past this many refinements the form is refused by
+name, its declared band contradicted."""
 
 _ANALYTIC_CHECK_DIRECTIONS = 24
 """The fixed pseudo-random directions of the analytic projection's off-grid check, beside the encoding axes,
 the zonal kernels' endpoints and gap midpoints, and the b-tensors' extremal directions."""
+
+_ANALYTIC_MAX_DECLARED_BAND = 256
+"""The highest declared angular band :func:`analytic_pose_response` computes: a form whose axis dependence needs
+more orders than this is refused by name (its coefficients would cost more than the pack route's)."""
 
 _ANALYTIC_CHECK_BAND = 16
 """How far above the computed band the independent check projection reaches (:func:`analytic_pose_response`):
@@ -1260,25 +1264,31 @@ def analytic_pose_response(form, waveform, keep=None, *, over=8, tol=1e-8, l_cap
     linear in the measurements, not quadratic.
 
     The error bound is NOT the gap between two quadrature rules: two grids can miss the same angular feature
-    and their gap then reads zero while the signal is wrong. It is, per measurement,
+    and their gap then reads zero while the signal is wrong.
 
-    * the computed tail -- the retained band's discarded orders, summed with the addition theorem's
+    **The band limit is the form's to establish.** A black-box response sampled at finitely many poses cannot
+    bound its own content between the samples: a smooth, even kernel with a narrow ring between every node of
+    every rule passes any sampled test. So a form states, beside ``response``, the angular band its response
+    is computed within -- ``angular_band(seq)`` returning ``(L, eps)``: ``L`` (an integer, or one per
+    measurement) and ``eps >= 0`` such that for every pose the response, as a function of the substrate axis, is
+    within ``eps`` (sup norm) of a spherical polynomial of degree at most ``L`` (``eps = 0`` for an exact
+    polynomial). A form without it is refused by name, as is one whose band exceeds
+    :data:`_ANALYTIC_MAX_DECLARED_BAND`. Given it, the rules here are exact on the polynomial part (the grid is
+    sized to ``L``), the content above the retained band is computed rather than extrapolated, and the reported
+    bound is
+
+    * the computed tail -- the retained band's discarded orders up to ``L``, summed with the addition theorem's
       ``sqrt((2l+1)/4pi)`` amplitude, which bounds their contribution uniformly in direction;
-    * the measured tail above the computed band -- an independent projection, :data:`_ANALYTIC_CHECK_BAND`
-      orders higher on its own grid, whose orders above the computed band measure the content there (plus
-      its geometric continuation past its own top order); content above the retained band that a stated ODF
-      band annihilates is measured all the same, because the off-grid check below sees it;
-    * the measured off-grid deviation -- the form's own response re-evaluated at poses off the projection's
-      grid (a fixed pseudo-random set of directions, every distinct encoding axis and its antipode, the zonal
-      kernels' endpoints ``t = ±1`` and the midpoints between the grid's nodes, and the b-tensors' extremal
-      directions) against the retained expansion, which is what the pack path certifies pointwise.
+    * the declared residual ``eps``, carried through the projection (``eps (1 + (lmax + 1)^2)``);
+    * the content above the retained band up to the declared band, measured on an independent projection that
+      reaches it (:data:`_ANALYTIC_CHECK_BAND` orders above the computed band at least).
 
-    Assumptions, stated: the independent projection resolves what the main grid missed (both are refined
-    together when the check fails), and a kernel feature narrower than the off-grid set resolves, everywhere
-    that set looks, is not bounded by the measured deviation. When the measured deviation exceeds the tail
-    bound plus ``tol`` the grid is doubled and both projections recomputed, up to
-    :data:`_ANALYTIC_REFINEMENTS` times; past that the expansion is refused by name rather than accepted
-    silently.
+    The form's own response is additionally re-evaluated at poses off the projection's grid (a fixed
+    pseudo-random set of directions, every distinct encoding axis and its antipode, the zonal kernels'
+    endpoints ``t = ±1`` and the midpoints between the grid's nodes, and the b-tensors' extremal directions)
+    against the retained expansion, as a check on the declaration: a deviation beyond the bound means the form's
+    declared band is wrong, and the expansion is refused naming it. That check can only contradict a
+    declaration, never establish one.
     """
     if not hasattr(waveform, "select"):
         raise TypeError(f"analytic_pose_response evaluates row subsets of the acquisition and needs a "
@@ -1296,14 +1306,18 @@ def analytic_pose_response(form, waveform, keep=None, *, over=8, tol=1e-8, l_cap
     residual = G - along[..., None] * axis[:, None, :]
     zonal = np.linalg.norm(residual, axis=-1).max(axis=1) <= 1e-12 * norm
     unbounded_above = keep_l is None or limit < int(keep_l)
-    limit_ind = limit + _ANALYTIC_CHECK_BAND
+    band, eps = _declared_band(form, waveform, G.shape[0])
+    band_top = int(band.max())
+    limit_ind = max(limit + _ANALYTIC_CHECK_BAND, band_top)
     block_max = np.sqrt((2 * np.arange(limit_ind + 1) + 1) / (4 * np.pi))[:, None]
 
     def amplitudes(sh, band):
         return block_max[:band + 1] * np.stack([np.linalg.norm(sh[:, harmonics.sh_block(l, True)], axis=1)
                                                 for l in range(band + 1)])
 
-    over_now = int(over) + 8                                        # the grid the coefficients are read on
+    # the grid the coefficients are read on: a rule with n nodes is exact to degree 2n - 1, and the products read
+    # are the declared polynomial (degree band_top) against the orders up to limit
+    over_now = max(int(over) + 8, (band_top - limit) // 2 + 2)
     for attempt in range(_ANALYTIC_REFINEMENTS + 1):
         sh = _analytic_sh(form, waveform, axis, zonal, limit, over_now)
         sh_ind = _analytic_sh(form, waveform, axis, zonal, limit_ind, over_now)
@@ -1316,19 +1330,20 @@ def analytic_pose_response(form, waveform, keep=None, *, over=8, tol=1e-8, l_cap
             if np.any(edge.sum(axis=0) > tol):
                 raise ValueError(f"the analytic pose response of {form!r} still has a tail at order {limit}; "
                                  f"raise l_cap")
-        above = _measured_tail(amplitudes(sh_ind, limit_ind), limit, limit_ind, tol, unbounded_above, form)
+        above = _measured_tail(amplitudes(sh_ind, limit_ind), limit)
         nodes = _r_so3.leggauss(limit + over_now + 1)[0]
         dev = _off_grid_deviation(form, waveform, sh[:, :(lmax + 1) ** 2], lmax, axis, zonal, nodes)
-        bound = tail[lmax] + above
+        bound = tail[lmax] + above + eps * (1.0 + (lmax + 1) ** 2)
         if np.all(dev <= bound + tol):
             break
         if attempt == _ANALYTIC_REFINEMENTS:
             raise ValueError(
-                f"the analytic pose response of {form!r} has an angular feature the projection grid cannot "
-                f"resolve at order {limit}: off the grid the response departs from its expansion by "
-                f"{float(np.max(dev)):.4g} against a bound of {float(np.max(bound + tol)):.4g}. Raise over "
-                f"(the grid was already refined {attempt} times) or l_cap, or refuse the acquisition: "
-                f"composing here would return a plausible wrong number rather than a wrong-looking one.")
+                f"the analytic pose response of {form!r} departs from its expansion off the projection's grid by "
+                f"{float(np.max(dev)):.4g} against a bound of {float(np.max(bound + tol)):.4g}, which its declared "
+                f"angular band (angular_band -> L = {band_top}, eps = {eps:.3g}) does not allow: the declaration "
+                f"is wrong, or the response has a feature the grid cannot resolve at order {limit} (the grid was "
+                f"already refined {attempt} times). Composing here would return a plausible wrong number "
+                f"rather than a wrong-looking one.")
         over_now *= 2
     coeffs = _r_so3._lift_axis_sh(sh[:, :(lmax + 1) ** 2], lmax, nmax) / (4 * np.pi)
     out = PoseResponse(coeffs, lmax, nmax, bound + dev, 0.0, 0.0, 0)
@@ -1336,36 +1351,38 @@ def analytic_pose_response(form, waveform, keep=None, *, over=8, tol=1e-8, l_cap
     return out
 
 
-def _measured_tail(order_bounds_ind, limit, limit_ind, tol, unbounded_above, form):
-    """The bound on the kernel's content above the computed band, per measurement, MEASURED on the
-    independent check projection: the sum of its order amplitudes from ``limit + 1`` to ``limit_ind``,
-    plus the geometric continuation past ``limit_ind`` (``a_top * rho / (1 - rho)`` with ``rho`` the largest
-    ratio ``a_l / a_{l-2}`` over its top even orders). Where the independent projection's top orders do not
-    decay and stay above ``tol`` and the content above the band is not annihilated by a stated ODF band
-    (``unbounded_above``), the tail is unbounded and the expansion is refused, as the edge check refuses a
-    visible tail at the cap."""
+def _declared_band(form, waveform, n_meas):
+    """The angular band the form states for ``waveform`` (``angular_band``, see :func:`analytic_pose_response`):
+    ``(L, eps)`` with ``L`` an ``(n_meas,)`` integer array and ``eps`` the largest residual, validated. A form
+    that does not state one, or states one that is not a finite non-negative residual with a non-negative
+    integer band within :data:`_ANALYTIC_MAX_DECLARED_BAND`, is refused by name: the band cannot be established
+    from samples of the response."""
+    name = type(form).__name__
+    declare = getattr(form, "angular_band", None)
+    if not callable(declare):
+        raise ValueError(
+            f"the analytic pose response of {name} needs its angular band limit, which is not established: the form "
+            f"has no angular_band(seq) -> (L, eps) stating the degree L of a spherical polynomial its response "
+            f"stays within eps of, and a band limit cannot be read from samples of the response (a narrow feature "
+            f"between the samples is invisible to them, and the expansion would silently return a wrong number)")
+    L, eps = declare(waveform)
+    L = np.broadcast_to(np.asarray(L), (n_meas,))
+    eps = float(eps)
+    if not np.issubdtype(L.dtype, np.integer) or np.any(L < 0) or not np.isfinite(eps) or eps < 0.0:
+        raise ValueError(f"{name}.angular_band returned (L, eps) = ({L!r}, {eps!r}): L is a non-negative integer "
+                         f"(one, or one per measurement) and eps a finite non-negative residual")
+    if int(L.max()) > _ANALYTIC_MAX_DECLARED_BAND:
+        raise ValueError(f"{name} declares an angular band of {int(L.max())}, past the {_ANALYTIC_MAX_DECLARED_BAND} "
+                         f"orders the analytic pose projection computes; its response is not expanded here")
+    return L.astype(np.int64), eps
+
+
+def _measured_tail(order_bounds_ind, limit):
+    """The bound on the kernel's content above the computed band, per measurement: the sum of the order
+    amplitudes of the independent projection from ``limit + 1`` to its top order, which reaches the declared band,
+    above which the polynomial part has nothing (its residual is carried by the caller)."""
     n_meas = order_bounds_ind.shape[1]
-    above = order_bounds_ind[limit + 1:].sum(axis=0) if limit_ind > limit else np.zeros(n_meas)
-    top_even = np.arange(limit_ind - (limit_ind % 2), max(limit_ind - 8, -1), -2)
-    if len(top_even) < 2:
-        return above
-    a = order_bounds_ind[top_even]
-    rho = np.zeros(n_meas)
-    for i in range(len(top_even) - 1):
-        hi, lo = a[i], a[i + 1]
-        r = np.where(lo > 0.0, hi / np.where(lo > 0.0, lo, 1.0), np.where(hi > 0.0, np.inf, 0.0))
-        rho = np.maximum(rho, r)
-    a_top = a[0]
-    bad = ~np.isfinite(rho) | (rho >= 1.0)
-    significant = a_top > tol
-    if unbounded_above and np.any(bad & significant):
-        raise ValueError(f"the analytic pose response of {form!r} still has a tail at order {limit_ind}; "
-                         f"raise l_cap")
-    rho = np.where(np.isfinite(rho), np.minimum(rho, 1.0 - 1e-6), 1.0 - 1e-6)
-    continuation = np.where(a_top > 0.0, a_top * rho / (1.0 - rho), 0.0)
-    # past orders at or below tol the continuation is rounding noise, not a decay rate: bound it by the top
-    # order itself (the off-grid check backstops anything the independent grid missed)
-    return above + np.where(significant, continuation, a_top)
+    return order_bounds_ind[limit + 1:].sum(axis=0) if order_bounds_ind.shape[0] > limit + 1 else np.zeros(n_meas)
 
 
 def _off_grid_deviation(form, waveform, sh_ret, lmax, axis, zonal, nodes):

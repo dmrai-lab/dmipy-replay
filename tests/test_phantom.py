@@ -78,6 +78,20 @@ def test_tiers_are_the_intersection_over_packs(tmp_path):
         ph.require("field")
 
 
+def _gaussian_axis_band(a, floor=1e-14):
+    """``(L, eps)`` for the kernel ``exp(-a (1 - t^2))``, ``a >= 0``, by its Chebyshev series: with
+    ``t^2 = (1 + T_2(t)) / 2`` it is ``exp(-a/2) exp((a/2) T_2(t))``, whose ``T_{2k}`` coefficient is
+    ``2 exp(-a/2) I_k(a/2)``. Truncated at ``k = K`` it is a polynomial of degree ``2K`` whose sup-norm remainder
+    (``|T_n| <= 1``) is at most the sum of the dropped coefficients -- the smallest ``K`` with that below ``floor``."""
+    from scipy.special import ive
+    x = 0.5 * float(a)
+    k = np.arange(1, int(2 * x + 40 * np.sqrt(x + 1.0) + 100))
+    c = 2.0 * ive(k, x)
+    tails = np.concatenate((np.cumsum(c[::-1])[::-1], [0.0]))         # tails[K] = sum of c[k - 1] for k > K
+    K = int(np.argmax(tails[:len(k)] <= floor)) if x > 0 else 0
+    return 2 * K, float(tails[K])
+
+
 def _zeppelin_phantom_memory_case():
     """One voxel with perpendicular encoding and an axially symmetric Gaussian compartment."""
     import hashlib
@@ -100,6 +114,10 @@ def _zeppelin_phantom_memory_case():
 
         def response(self, seq, pose):
             return zeppelin_btensor(seq.btensor(), pose[:, 2], self.axial, self.radial)
+
+        def angular_band(self, seq):
+            # exp(-b (radial + (axial - radial) x^2)) with x the cosine to the encoding axis: a Gaussian in x
+            return _gaussian_axis_band(float(np.max(np.trace(seq.btensor(), axis1=-2, axis2=-1))) * (self.axial - self.radial))
 
     path = Path(__file__).parent / "data" / "cylinder.rpk"
     assert hashlib.sha256(path.read_bytes()).hexdigest() == "c7370ac806261324db3601d6e4622eb87b78a7761f5581ae50446a344f4508a4"
@@ -196,6 +214,9 @@ class _AxisForm:
         t = np.clip(d @ n, -1.0, 1.0)
         return np.exp(-self.a * (1.0 - t ** 2)).astype(np.complex128)
 
+    def angular_band(self, seq):
+        return _gaussian_axis_band(self.a)
+
     def to_meta(self):
         return {"id": self.name, "kind": self.kind, "m0": self.m0, "model": "test:AxisForm", "params": {}}
 
@@ -237,7 +258,8 @@ def test_a_sharp_kernel_is_refused_or_computed_within_its_bound():
     the default order -- used to be accepted silently: the old error estimate, the gap between two grids
     that both read ~0, reported a misfit of ~1e-70 while the true powder signal is ~3e-3. It must now be
     refused by name, or computed within the bound it reports; and a sharp kernel given the band and grid it
-    needs must be computed within that bound."""
+    needs must be computed within that bound. (The form now states its band, so the very sharp one is refused
+    by that band, past what the projection computes.)"""
     from dmipy_replay.replay import so3
     from dmipy_replay.replay.pose import analytic_pose_response
     seq = _analytic_seq([[0.0, 0.0, 1.0]])
@@ -248,7 +270,7 @@ def test_a_sharp_kernel_is_refused_or_computed_within_its_bound():
         try:
             r = analytic_pose_response(_AxisForm(a), seq, **kw)
         except ValueError as e:
-            assert "angular feature" in str(e) or "tail" in str(e), e
+            assert "angular band" in str(e) or "tail" in str(e), e
             continue                                                # refused by name: acceptable
         computed += 1
         composed = r.compose(so3.Distribution.uniform(r.lmax, r.nmax))
@@ -282,3 +304,87 @@ def test_the_projection_evaluates_only_the_rows_each_node_needs():
         counts.append(form.rows_evaluated)
     assert counts[0] > 0
     assert counts[1] < 3 * counts[0] and counts[2] < 3 * counts[1], counts      # linear, not quadratic
+
+
+class _RingForm:
+    """A smooth, even axial response with Gaussian rings at ``t = ±centre`` of width ``sigma`` -- a kernel with a
+    feature narrower than the gaps of every rule the projection uses, which no finite sampling of it can
+    bound. It states no band unless it is given one."""
+
+    oriented = True
+    kind, name, m0, tissue = "analytic", "test-ring-form", 1.0, None
+
+    def __init__(self, centre, sigma, band=None):
+        self.centre, self.sigma, self.band = float(centre), float(sigma), band
+
+    def kernel(self, t):
+        t = np.asarray(t, np.float64)
+        return np.exp(-0.5 * ((t - self.centre) / self.sigma) ** 2) + np.exp(-0.5 * ((t + self.centre) / self.sigma) ** 2)
+
+    def response(self, seq, pose=None):
+        d = np.asarray(seq.encoding.gradient_directions, np.float64).reshape(-1, 3)
+        d = d / np.linalg.norm(d, axis=1, keepdims=True)
+        n = np.asarray(pose, np.float64).reshape(3, 3)[:, 2] if pose is not None else np.array([0.0, 0.0, 1.0])
+        return self.kernel(np.clip(d @ n, -1.0, 1.0)).astype(np.complex128)
+
+    def to_meta(self):
+        return {"id": self.name, "kind": self.kind, "m0": self.m0, "model": "test:RingForm", "params": {}}
+
+
+def _chebyshev_band(kernel, floor=1e-11, degree=1000):
+    """``(L, eps)`` of an even kernel on ``[-1, 1]``: the smallest even ``L`` whose dropped Chebyshev coefficients
+    (from the degree-``degree`` interpolant, which resolves the kernel to rounding) sum below ``floor`` (above the
+    rounding noise the dropped coefficients themselves carry); ``eps`` is that sum (``|T_n| <= 1``) plus the
+    interpolation's own ``1e-15``."""
+    c = np.polynomial.chebyshev.chebinterpolate(kernel, degree)
+    tails = np.concatenate((np.cumsum(np.abs(c)[::-1])[::-1], [0.0]))          # tails[k] = sum_{n >= k} |c_n|
+    L = int(np.argmax(tails[1:] <= floor))                                        # drop n > L
+    L += L % 2
+    return L, float(tails[L + 1] + 1e-15)
+
+
+def test_a_ring_kernel_between_the_nodes_is_refused_for_want_of_a_band_limit():
+    """The kernel the verify found: even, smooth, with Gaussian rings at ``t = ±0.059`` of width ``0.003``, which
+    falls between both projection rules and every off-grid sample. Its isotropic signal is ``5.3e-3``; the
+    projection used to return ``1.9e-169`` with a misfit of ``2e-43`` and a one-voxel Watson replay did the same.
+    A form that states no band is refused by name -- at the projection and through ``Phantom.replay`` -- and
+    one that states its true band, which is far past what is computed, is refused by that band."""
+    from dmipy_replay.replay.pose import analytic_pose_response
+    seq = _analytic_seq([[0.0, 0.0, 1.0]])
+    with pytest.raises(ValueError, match="angular band limit, which is not established"):
+        analytic_pose_response(_RingForm(0.059, 0.003), seq, keep=(0, 0))
+    honest = _RingForm(0.059, 0.003)
+    honest.angular_band = lambda s: _chebyshev_band(honest.kernel, degree=3000, floor=1e-8)
+    assert honest.angular_band(seq)[0] > 256
+    with pytest.raises(ValueError, match="declares an angular band of"):
+        analytic_pose_response(honest, seq, keep=(0, 0))
+
+
+def test_an_undeclared_form_is_refused_through_a_phantom_replay():
+    from dmipy_replay.phantom import Grid, Phantom, Watson
+    grid = Grid(shape=(1, 1, 1), voxel_size_m=(1e-3, 1e-3, 1e-3))
+    z = np.array([0.0, 0.0, 1.0]).reshape(grid.shape + (3,))
+    form = _RingForm(0.059, 0.003)
+    phantom = Phantom.compose(grid, fractions={form: np.ones(grid.shape)},
+                              orientation={form: Watson(mu=z, kappa=0.0, lmax=8)})
+    with pytest.raises(ValueError, match="not established"):
+        phantom.replay(_analytic_seq([[0.0, 0.0, 1.0]]), complex_signal=True)
+
+
+def test_a_ring_kernel_with_an_established_band_is_computed_within_its_bound():
+    """The same family with a band the projection resolves (rings at ``±0.5`` of width ``0.1``): given its band
+    the powder signal is computed within the reported bound of the independently integrated one."""
+    from dmipy_replay.replay import so3
+    from dmipy_replay.replay.pose import analytic_pose_response
+    form = _RingForm(0.5, 0.1)
+    band = _chebyshev_band(form.kernel)
+    assert band[0] <= 256
+    form.angular_band = lambda s: band
+    seq = _analytic_seq([[0.0, 0.0, 1.0]])
+    t = np.linspace(-1.0, 1.0, 400001)
+    true = 0.5 * np.trapezoid(form.kernel(t), t)
+    for kw in ({"keep": (0, 0)}, {"l_cap": 256}):                    # an isotropic read, and the whole band
+        r = analytic_pose_response(form, seq, **kw)
+        composed = r.compose(so3.Distribution.uniform(r.lmax, r.nmax))
+        assert abs(composed[0] - true) <= r.misfit[0] + 1e-12, (kw, composed[0], true, r.misfit[0])
+    assert r.misfit[0] < 1e-6 and abs(composed[0] - true) < 1e-9     # with the whole band the bound is tight
