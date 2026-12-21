@@ -38,6 +38,8 @@ SHA256 = {
     "host_dither/lumen_dither_linked.rpk": "391afcf8bda72a01809cd6d8bdaf53a92f50b4a811deea41cd0f6245638ee792",
     "slab_exchange.rpk": "ce8f3ff08d081eb09689bc494b912e02c3ce0f41306e45b8216668bf646f821f",
     "field_scope_oracle.npz": "1167fa5660a34faea124c91756f351c6cb49f997de91ba357f35880cbfd26047",
+    # made by the writer's own assembly path: tests/data/make_isolated_lumen_pack.py
+    "isolated_lumen.rpk": "e6a1b0874fb154ed34f78b1cadc4cfd28dd41ff384c770b7910cecedcbd63e59",
 }
 
 
@@ -103,7 +105,9 @@ def test_field_scopes_are_decided_from_the_declared_structure():
 
 def _isolated_hollow_cylinder():
     """The substrate and source record of ONE isolated hollow cylinder (a lumen, a magnetic sheath, the outside), as
-    plain data: the only structure :func:`field_scopes` declares a lumen uniform for."""
+    plain data, the source written as the writer records a field without images (``summation: "none"``, ``L: null``,
+    ``periodic`` all false; the committed ``isolated_lumen.rpk`` carries this record): the only structure
+    :func:`field_scopes` declares a lumen uniform for."""
     zero = {"permeability": {"in_to_out": 0, "out_to_in": 0}, "mt_reactivity": {"inside": 0, "outside": 0}}
 
     def cyl(r):
@@ -116,7 +120,7 @@ def _isolated_hollow_cylinder():
             "walls": [{"name": "axolemma", "surface": cyl(1.4e-6), "inside_pool": 1, "outside_pool": 2, **zero},
                       {"name": "sheath", "surface": cyl(2.0e-6), "inside_pool": 2, "outside_pool": 0, **zero}]},
         "compression": {"channels": {"susceptibility_grid": {"source": {
-            "kind": "hollow_cylinder", "summation": "isolated", "centers": [[1e-6, 2e-6]],
+            "kind": "hollow_cylinder", "summation": "none", "L": None, "centers": [[1e-6, 2e-6]],
             "inner_radii": [1.4e-6], "outer_radii": [2.0e-6], "periodic": [False, False, False]}}}},
     }
     return meta
@@ -146,6 +150,14 @@ def test_a_lumen_is_uniform_only_for_the_whole_declared_isolated_structure():
         "source outer radii deleted": lambda m: src(m).pop("outer_radii"),
         "source summation not declared": lambda m: src(m).pop("summation"),
         "source is a lattice": lambda m: src(m).update(summation="lattice"),
+        "source is a near / far lattice": lambda m: src(m).update(summation="lattice_near_far"),
+        "source summation is the retired spelling": lambda m: src(m).update(summation="isolated"),
+        "source summation unknown": lambda m: src(m).update(summation="images"),
+        "source states a positive cell side": lambda m: src(m).update(L=8e-6),
+        "source cell side not declared": lambda m: src(m).pop("L"),
+        "source periodic not declared": lambda m: src(m).pop("periodic"),
+        "source periodic on the axis only": lambda m: src(m).update(periodic=[False, False, True]),
+        "source periodic of the wrong length": lambda m: src(m).update(periodic=[False, False]),
         "source periodic in the transverse plane": lambda m: src(m).update(periodic=[True, True, False]),
         "source kind unsupported": lambda m: src(m).update(kind="strands"),
         "source centre moved": lambda m: src(m).update(centers=[[0.0, 0.0]]),
@@ -165,6 +177,41 @@ def test_a_lumen_is_uniform_only_for_the_whole_declared_isolated_structure():
     for what, edit in edits.items():
         got = varied(edit)
         assert got == {n: "varying" for n in names}, f"{what}: {got}"
+
+
+def test_the_writers_own_isolated_lumen_pack_is_uniform_and_served_end_to_end():
+    """``isolated_lumen.rpk`` is made by the writer's assembly path from one isolated myelinated cylinder: its source
+    record is what the writer declares (``summation: "none"``, no cell side, no periodic axis), nothing typed by hand.
+    The lumen is declared uniform, the read of the lumen alone is axially symmetric (its walkers never reach the box;
+    the all-pool read reaches the open exterior and is not), and the active gradient-echo read is served with no
+    forcing: it equals the direct read along the axis exactly, and carries a bound. The sheath and the exterior stay
+    refused. J0 needs scipy (the ``pose`` extra): skips where it is not installed."""
+    pytest.importorskip("scipy")
+    pack = pack_of("isolated_lumen.rpk")
+    src = pack.meta["compression"]["channels"]["susceptibility_grid"]["source"]
+    assert (src["kind"], src["summation"], src["L"], src["periodic"]) == ("hollow_cylinder", "none", None,
+                                                                         [False, False, False])
+    names = [p["name"] for p in pack.meta["substrate"]["pools"]]
+    assert orbit.field_scopes(pack) == {"extra": "varying", "intra": "uniform", "myelin": "varying"}
+    lumen = names.index("intra")
+    assert orbit.symmetry(pack) is None and orbit.symmetry(pack, names.index("extra")) is None
+    assert orbit.symmetry(pack, lumen) == ("axial", (0.0, 0.0, 1.0))
+    read = dict(tissue=CELL_TISSUE, scanner=scanner_x(), tol=None)
+    b = np.array([3e8])
+    assert pack.field_term_active(gre_cell(np.eye(3)[:1], b), compartment=lumen, **read)
+    res = orbit.axial_read(pack, gre_cell, b, 0.0, compartment=lumen, bernstein=0.05, **read)
+    assert res.estimator == "axial-orbit" and "field on" in res.reason and res.bound is not None
+    w, ew, phi = pack.walker_phases(gre_cell(np.array([[0.0, 0.0, 1.0]]), b), compartment=lumen, **read)
+    assert abs(res.value[0] - np.exp(1j * phi[ew > 0, 0]).mean()) < 1e-12
+    assert abs(res.value[0]) > 0.0 and res.bound[0] > 0.0
+    # the lumen's field phase is one number: factored out of the average
+    _, _, _, Phi = orbit.phase_split(pack, gre_cell, b, compartment=lumen, **read)
+    assert np.ptp(Phi[ew > 0, 0]) < 1e-9 and abs(Phi[ew > 0, 0].mean()) > 1e-3
+    for pool in ("extra", "myelin"):
+        with pytest.raises(ValueError, match="susceptibility-field term"):
+            orbit.axial_read(pack, gre_cell, b, 0.0, compartment=names.index(pool), **read)
+    with pytest.raises(ValueError, match="susceptibility-field term"):
+        orbit.axial_read(pack, gre_cell, b, 0.0, **read)
 
 
 def test_symmetry_is_decided_from_the_declared_structure():
@@ -437,7 +484,7 @@ def test_the_served_field_active_read_states_its_estimator(monkeypatch):
     pack = pack_of("field.rpk")
     names = [p["name"] for p in pack.meta["substrate"]["pools"]]
     monkeypatch.setattr(orbit, "field_scopes", lambda p: {name: "uniform" for name in names})
-    monkeypatch.setattr(orbit, "symmetry", lambda p: ("axial", (0.0, 0.0, 1.0)))
+    monkeypatch.setattr(orbit, "symmetry", lambda p, compartment=None: ("axial", (0.0, 0.0, 1.0)))
     b = np.array([1e5])
     res = orbit.axial_read(pack, gre_field, b, np.pi / 2, tissue=FIELD_TISSUE, scanner=scanner_x(3.0), tol=None)
     assert res.estimator == "axial-orbit" and "declared uniform" in res.reason
@@ -578,6 +625,63 @@ def test_the_bound_describes_the_returned_value():
     log = np.log(2.0 / (0.1 / 4.0))
     radius = lambda x: np.sqrt(2.0 * x.var(ddof=1) * log / 500) + 7.0 * log / (3.0 * 499)
     assert abs(bound - 2.0 * (radius((f.real + 1) / 2) + radius((f.imag + 1) / 2))) < 1e-12
+
+
+def test_the_bound_is_for_the_selected_plain_mean_in_every_accepted_path():
+    """Whatever the weights do outside the selection, the value returned with a bound IS the arithmetic mean of the
+    selected values: padded zero weights (an unselected pool) take no part; equal weights of any size normalised by
+    their own sum give the plain mean even where the weighted product would underflow; and every path that returns a
+    bound returns the same number as the plain mean of the selected rows."""
+    rng = np.random.default_rng(11)
+    f = np.exp(1j * rng.normal(scale=0.4, size=31))
+    # the wrapper's shape: 31 selected rows with unit weight and 47 excluded rows padded with zero weight
+    w = np.concatenate([np.ones(31), np.zeros(47)])
+    pad = np.concatenate([f, np.full(47, 7.0 + 0j)])           # excluded values need not even satisfy |f| <= 1
+    v, s, bd = orbit.ensemble(w, pad, norm=31.0, bernstein=0.05)
+    v2, s2, bd2 = orbit.ensemble(np.ones(31), f, bernstein=0.05)
+    assert v == f.mean() and v == v2 and s == s2 and bd == bd2 and bd > 0.0
+    # equal weights of 0.5 normalised by their sum: the plain mean again (the value and the bound agree)
+    half = np.full(4000, 0.5)
+    g = np.exp(1j * rng.normal(scale=0.3, size=4000))
+    v, _, bd = orbit.ensemble(half, g, norm=2000.0, bernstein=0.05)
+    assert v == g.mean() and bd is not None
+    # the weighted product of denormal weights underflows to zero: the value must still be the true mean
+    tiny = np.full(4000, np.nextafter(0.0, 1.0))
+    quarter = np.full(4000, 0.25 + 0j)
+    v, _, bd = orbit.ensemble(tiny, quarter, bernstein=0.05)
+    assert v == 0.25 and bd is not None
+    assert orbit.ensemble(tiny, quarter)[0] == 0.25
+    # the bound still refuses a value that is not that mean, however the selection is padded
+    with pytest.raises(ValueError, match="different quantity"):
+        orbit.ensemble(w, pad, norm=62.0, bernstein=0.05)
+    with pytest.raises(ValueError, match="not all equal"):
+        orbit.ensemble(np.concatenate([np.ones(30), [2.0], np.zeros(47)]), pad, bernstein=0.05)
+    with pytest.raises(ValueError, match="no walker has a positive weight"):
+        orbit.ensemble(np.zeros(4), np.ones(4), norm=1.0)
+
+
+def test_the_bound_of_the_served_reads_is_the_selected_plain_mean():
+    """The returned value and the bound are the same quantity in the wrappers: a pool read of the isolated lumen
+    (selected rows among zero-padded ones) and the field-free one-pool read with equal weights both return a bound,
+    and the value is the arithmetic mean of the selected walkers' orbit-averaged reads."""
+    pytest.importorskip("scipy")
+    pack = pack_of("isolated_lumen.rpk")
+    names = [p["name"] for p in pack.meta["substrate"]["pools"]]
+    lumen, b = names.index("intra"), np.array([3e8])
+    read = dict(tissue=CELL_TISSUE, scanner=scanner_x(), tol=None)
+    res = orbit.axial_read(pack, gre_cell, b, np.pi / 3, compartment=lumen, bernstein=0.05, **read)
+    w, ew, M, Phi = orbit.phase_split(pack, gre_cell, b, compartment=lumen, **read)
+    sel = ew > 0
+    assert 1 < sel.sum() < pack.n_walkers and np.ptp(ew[sel]) == 0.0
+    f = orbit.axial_orbit(M[sel, 0, :], np.pi / 3, axis=(0.0, 0.0, 1.0)) * np.exp(1j * Phi[sel, 0])
+    alone = orbit.ensemble(np.ones(sel.sum()), f, bernstein=0.05)
+    assert res.value[0] == alone[0] and res.se[0] == alone[1] and res.bound[0] == alone[2]
+    # field-free, one pool, equal weights: a bound again, for the same mean
+    free = orbit.axial_read(pack, se_cell, b, np.pi / 3, compartment=lumen, bernstein=0.05, tol=None)
+    _, ew2, M2, Phi2 = orbit.phase_split(pack, se_cell, b, compartment=lumen, tol=None)
+    assert Phi2 is None
+    f2 = orbit.axial_orbit(M2[ew2 > 0, 0, :], np.pi / 3, axis=(0.0, 0.0, 1.0))
+    assert free.bound is not None and free.value[0] == f2.mean()
 
 
 def test_phase_vectors_keeps_its_three_tuple_and_its_refusal():
