@@ -34,7 +34,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from ..acquisition.rf import B1Pulse, RFEvent, RFSchedule, role_of
+from ..acquisition.rf import B1Pulse, RFEvent, RFSchedule, _SPOILED_EXCITATION, _SPOILED_READ, role_of
 from ..acquisition.scanner_sequence import REFOCUS_ATOL, Encoding, Protocol, ScannerSequence
 from ..constants import DEFAULT_SLEW_RATE, resolve_slew
 from ..math.gradient_conversions import g_from_b, q_from_b
@@ -46,7 +46,7 @@ from .assemble import (PreparedEchoTrain, EchoTrain, GradientEcho, SpinEchoPairs
                        _state_timings, _steps_before, _peak_q)
 
 __all__ = ["pgse", "pgste", "fexi", "fexi_protocol", "fexi_bvalues", "gre", "mgre", "bssfp", "cpmg", "constant_gradient", "ogse", "ste", "pte", "dde", "tde",
-           "inversion_recovery", "saturation_recovery", "from_waveform", "from_btensor_waveform",
+           "inversion_recovery", "saturation_recovery", "vfa_spgr", "from_waveform", "from_btensor_waveform",
            "from_pgste_waveform", "instantaneous", "to_gradient_array"]
 
 _INT_TOL = 1e-6
@@ -576,6 +576,70 @@ def saturation_recovery(TS, *, TE, dt, crusher_duration, crusher_cycles, pulse=N
                              crusher_parameters=(crusher_duration, crusher_cycles))
 
 
+def vfa_spgr(flip_angles_deg, TR, TE, *, dt, n_dummy, crusher_duration, crusher_cycles, rf_phase_increment_deg=117.0):
+    """Build a spoiled GRE train per flip angle, in the order given, as a :class:`Protocol`.
+
+    Give a nonempty one-dimensional series of flips in (0, 180] degrees. Each train uses one
+    flip throughout, with ``n_dummy`` hard excitations followed by one measured excitation.
+    TR is excitation-to-excitation, and TE is excitation-to-echo. A declared crusher of
+    ``crusher_cycles`` voxel-scale turns begins at TE in each dummy interval and fits before the
+    next excitation. All times are in seconds and TR, TE and crusher duration are whole steps of
+    dt. The sequence ends at the measured echo.
+
+    The train is spoiled twice over, as on a scanner: by the crusher, and by RF spoiling with the
+    quadratic phase schedule ``phi_n = phi_(n-1) + n * Phi``, ``phi_0 = 0`` (Zur et al., Magn Reson Med 1991;
+    21:251), where ``Phi = rf_phase_increment_deg`` (117 degrees by default) and pulse ``n`` is the ``n``-th
+    excitation of the train, the measured one included. The phase is each event's ``axis_deg``. The crusher
+    alone leaves transverse coherence that later pulses rephase; ``rf_phase_increment_deg=0`` gives that
+    gradient-spoiling-only train. The steady state approaches the closed form below, not equals it: the
+    residual is the imperfectly spoiled coherence. The figures below come from the static ensemble of the emitted
+    train, not from replay (replay refuses finite T1): T1 800 ms, TE 3 ms, TR 12 ms, T2 90 ms, 500 dummies and
+    2 crusher turns. There the error is under 3 % up to 20 degrees and about 12 % at 40 degrees. It grows with
+    T1: at T1 = 1.6 s the 20-degree error is -4.16 %, beyond that 3 %, so the 3 % bound holds only at T1 = 800 ms.
+
+    Choose a positive ``n_dummy`` for the expected T1 and flip angles. For complete spoiling in
+    steady state, signal is proportional to ``sin(alpha) * (1 - E1) / (1 - E1*cos(alpha))``
+    with ``E1 = exp(-TR/T1)``. Finite-T1 replay requires longitudinal regrowth.
+    """
+    family = "vfa_spgr"
+    flip_error = f"{family}: flip_angles_deg must be a nonempty series of angles in (0, 180]"
+    try:
+        flips = np.asarray(flip_angles_deg, dtype=np.float64)
+    except (TypeError, ValueError):
+        raise ValueError(flip_error) from None
+    if flips.ndim != 1 or not flips.size or not np.all((0 < flips) & (flips <= 180)):
+        raise ValueError(flip_error)
+    if isinstance(n_dummy, bool) or not isinstance(n_dummy, numbers.Integral) or n_dummy < 1:
+        raise ValueError(f"{family}: n_dummy must be a positive integer, got {n_dummy!r}")
+    n_dummy = int(n_dummy)
+    phi = _finite(rf_phase_increment_deg, "rf_phase_increment_deg", family)
+    dt, TR, TE = (_finite(dt, "dt", family), _finite(TR, "TR", family), _finite(TE, "TE", family))
+    if dt <= 0 or TR <= 0 or not 0 < TE < TR:
+        raise ValueError(f"{family}: require dt > 0 and 0 < TE < TR, got dt={dt:g}, TE={TE:g}, TR={TR:g}")
+    n_tr = _samples(TR, dt, "TR", rtol=0.0)
+    n_echo = _samples(TE, dt, "TE", rtol=0.0)
+    if n_echo < 1 or n_echo >= n_tr:
+        raise ValueError(f"{family}: TE must be at least one dt and shorter than TR")
+    _, cycles, n_crusher = _crusher_steps(
+        crusher_duration, crusher_cycles, dt, n_tr - n_echo, "TR - TE", family)
+
+    readout = gre(n_echo * dt, n_t=n_echo + 1)
+    windows = tuple(((k * n_tr + n_echo) * dt, (k * n_tr + n_echo + n_crusher) * dt) for k in range(n_dummy))
+    offset = n_dummy * n_tr
+    # Zur quadratic phase: phi_n = phi_(n-1) + n * Phi, one value per excitation, the measured one last
+    # the increment is wrapped before it is accumulated, so a huge increment cannot overflow the sum
+    phases = np.mod(np.cumsum(np.arange(n_dummy + 1) * np.mod(phi, 360.0)), 360.0)
+    sequences = []
+    for angle in flips:
+        prep = tuple(RFEvent(k * n_tr * dt, angle, _SPOILED_EXCITATION, axis_deg=float(phases[k]))
+                     for k in range(n_dummy))
+        crusher = {"windows_s": windows, "n_cycles": cycles}
+        record = dict(TR=TR, TE=TE, n_dummy=n_dummy, flip_deg=float(angle), rf_phase_increment_deg=phi)
+        sequences.append(_prepend_gre(readout, prep, offset, dt, crusher, family, build_record=record,
+                                      flip_deg=float(angle), axis_deg=float(phases[-1])))
+    return Protocol(sequences)
+
+
 def _recovery_readout(label, delay_name, delay, flip, *, TE, dt, pulse, crusher_parameters=None):
     family = f"{label}_recovery"
     dt = _finite(dt, "dt", family)
@@ -607,25 +671,38 @@ def _recovery_readout(label, delay_name, delay, flip, *, TE, dt, pulse, crusher_
     crusher = None
     if crusher_parameters is not None:
         duration, cycles = crusher_parameters
-        duration = _finite(duration, "crusher_duration", family)
-        cycles = _finite(cycles, "crusher_cycles", family)
-        n_crusher = _samples(duration, dt, "crusher_duration", rtol=0.0)
-        if not 0 < n_crusher <= n_delay:
-            raise ValueError(f"{family}: crusher_duration must be at least one dt and fit inside {delay_name}")
-        if cycles <= 0:
-            raise ValueError(f"{family}: crusher_cycles must be positive, got {cycles:g}")
+        duration, cycles, n_crusher = _crusher_steps(duration, cycles, dt, n_delay, delay_name, family)
         crusher = {"windows_s": [(prep_end, (n_prep + n_crusher) * dt)], "n_cycles": cycles}
         spec.update(crusher_duration=duration, crusher_cycles=cycles)
 
     readout = gre(n_echo * dt, n_t=n_echo + 1)
-    offset = n_prep + n_delay
+    return _prepend_gre(readout, (prep,), n_prep + n_delay, dt, crusher, family, build_spec=(family, spec))
+
+
+def _crusher_steps(duration, cycles, dt, available, interval, family):
+    duration = _finite(duration, "crusher_duration", family)
+    cycles = _finite(cycles, "crusher_cycles", family)
+    n_crusher = _samples(duration, dt, "crusher_duration", rtol=0.0)
+    if not 0 < n_crusher <= available:
+        raise ValueError(f"{family}: crusher_duration must be at least one dt and fit inside {interval}")
+    if cycles <= 0:
+        raise ValueError(f"{family}: crusher_cycles must be positive, got {cycles:g}")
+    return duration, cycles, n_crusher
+
+
+def _prepend_gre(readout, prep, offset, dt, crusher, family, *, build_spec=None, build_record=None, flip_deg=None, axis_deg=0.0):
     start = offset * dt
+    rf = readout.rf.shifted(start)
+    if flip_deg is not None:
+        excitation, = rf
+        rf = (replace(excitation, flip_deg=flip_deg, axis_deg=axis_deg, label=_SPOILED_READ),)
     encoding = replace(readout.encoding, TE=readout.encoding.TE + start,
                        minimum_te=readout.encoding.minimum_te + start)
     return replace(readout, dt=dt, G=np.pad(readout.G, ((0, 0), (offset, 0), (0, 0))),
-                   rf=RFSchedule((prep, *readout.rf.shifted(start))),
+                   rf=RFSchedule((*prep, *rf)),
                    readout=tuple(offset + i for i in readout.readout), encoding=encoding, crusher=crusher,
-                   family=family, build_spec=(family, spec)).validate()
+                   family=family, build_spec=build_spec,
+                   build_record=readout.build_record if build_record is None else build_record).validate()
 
 
 # ── balanced steady state ────────────────────────────────────────────────────────────────────────────────────────

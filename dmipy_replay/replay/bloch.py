@@ -25,7 +25,7 @@ with the recovery added (T1 1 s, T2 80 ms, relative to the read):
 
 The omission is not small on every read, so a schedule that makes it the curve itself is REFUSED by name
 (:class:`BlochRefusal`, ``bloch_longitudinal_recovery``) rather than replayed silently wrong: one whose
-preparation pulse -- an event labelled ``inversion`` or ``saturation`` -- is followed inside the replayed window
+preparation pulse (inversion, saturation, or a VFA spoiled excitation) is followed inside the replayed window
 by a recovery interval before the next pulse while the tissue states a finite T1. An inversion recovery reads
 ``-exp(-TI / T1)`` under this model where the true curve is ``1 - 2 exp(-TI / T1)``. A schedule without a
 preparation, a preparation with no interval after it, and a tissue stating no finite T1 are served: on them the
@@ -185,8 +185,7 @@ def _refuse_longitudinal_recovery(rf_events, start, end, dt, *, T1, T1_per_comp,
     both models); and a tissue that states no finite T1 (``None`` or ``inf``: ``E1`` is 1 and nothing decays
     or regrows).
 
-    The refusal fires when a preparation pulse -- an event labelled ``inversion`` or ``saturation``, the
-    package's one set of longitudinal-preparation labels -- is followed INSIDE the replayed window
+    The refusal fires when an inversion, saturation, or spoiled VFA preparation pulse is followed inside the replayed window
     ``[start, end]`` by a recovery interval before the next pulse (or the window's end) while any stated T1
     is finite. Over that interval the inverted or saturated ``M_z`` regrows toward equilibrium and a later
     pulse tips it into the read: an inversion recovery reads ``-exp(-TI / T1)`` here where the true curve is
