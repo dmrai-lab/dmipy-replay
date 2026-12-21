@@ -330,7 +330,7 @@ GOLDEN_ULP = 4.0
 
 
 def test_the_plain_replay_is_mains_on_the_fixture_packs():
-    """``replay`` of every fixture pack at the sequences ``tools/plain_replay_golden.py`` recorded under main 0ccb249 (the
+    """Naive replay of every fixture pack at the sequences ``tools/plain_replay_golden.py`` recorded under main 0ccb249 (the
     command in its docstring): the same arrays, to the last place up to the machine's rounding."""
     assert GOLDEN_SPEC["client_commit"] == "0ccb249" and len(GOLDEN_KEYS) == 19
     assert len(GOLDEN_SPEC["served"]) == 7 and "weights/permeable_weights.rpk" in GOLDEN_SPEC["served"]
@@ -339,7 +339,8 @@ def test_the_plain_replay_is_mains_on_the_fixture_packs():
         p = dr.read_rpk(str(DATA / rel), allow_uncertified=True)
         for name in names:
             want = GOLDEN[f"{rel}|{name}"]
-            got = np.asarray(p.replay(dr.pgse(GOLDEN_SPEC["directions"], **GOLDEN_SPEC["sequences"][name])))
+            seq = dr.pgse(GOLDEN_SPEC["directions"], **GOLDEN_SPEC["sequences"][name])
+            got = np.asarray(p.replay(seq, estimator="naive"))
             assert got.shape == want.shape and got.dtype == want.dtype, (rel, name)
             assert np.all(np.abs(got - want) <= GOLDEN_ULP * np.spacing(np.max(np.abs(want)))), (rel, name)
             exact += bool(np.array_equal(got, want))
