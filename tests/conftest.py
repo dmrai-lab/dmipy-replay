@@ -42,3 +42,10 @@ def server():
     th.start()
     yield f"http://127.0.0.1:{srv.server_address[1]}"
     srv.shutdown()
+
+
+def pytest_configure(config):
+    """Enforce the decode band's coverage contract for the session (``decode_band_coverage.py``)."""
+    from decode_band_coverage import Coverage
+
+    config.pluginmanager.register(Coverage(), "decode_band_coverage")

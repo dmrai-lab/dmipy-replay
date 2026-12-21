@@ -93,6 +93,15 @@ pinned environment, the numpy dispatch targets, the BLAS core and the thread cou
 `OPENBLAS_CORETYPE=Nehalem` and `=Sandybridge`, numpy's AVX-512 dispatch off, and a forced core with it off. A forced
 core is skipped by name where numpy detects no SSE4.2 (Nehalem) or AVX (Sandybridge); `Haswell` is no longer forced, as it crashed (SIGSEGV) on AVX-512 AMD hosts.
 
+Coverage guarantee: every supported host runs **at least two** band comparisons. A case is skipped only by a named,
+host-derived reason: no AVX-512 target for numpy to disable (`decode_band_no_avx512`), no SSE4.2 or AVX for a forced
+core (`decode_band_blas_core_unsupported`), or a forced core that is the host's own OpenBLAS default, which would switch
+nothing (`decode_band_default_core`; the combined case then takes the other core). A host with AVX and SSE4.2 but no
+AVX-512 still runs both forced-core cases. `tests/conftest.py` enforces the contract: when a pytest session selected the
+whole band and ran fewer than two comparisons, it exits non-zero with `decode_band_coverage: ...` naming each skip, so
+a host that cannot compare fails the run instead of passing with every case skipped. A session that selects only part of
+the band (`-k`, a node id) is not held to it.
+
 The local reader decodes CLASS `one_step` position bands in x, y, z order with the existing bitshuffle reader and applies the pack's `pos_step` to each axis.
 
 A pack on the Hub need not be downloaded to be replayed:

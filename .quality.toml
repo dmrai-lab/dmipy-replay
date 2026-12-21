@@ -27,12 +27,13 @@ allowed = ["numpy", "dmipy_analytic"]
 # time_segments_backends reads the kernels of time_segments and is imported at the bottom of time_segments.py
 # (`# noqa: E402`) to register the jax and torch backends: deliberate
 cycles = [["dmipy_replay.replay.time_segments", "dmipy_replay.replay.time_segments_backends"]]
-# The decode-band test forces Nehalem and Sandybridge (Haswell crashed on AVX-512 AMD hosts): the two parametrisation tests
-# that named AVX2/FMA are replaced by tests of the new cores, and a case is skipped only by a named, host-derived reason
+# Decode-band test (Nehalem and Sandybridge forced, never Haswell, which crashed on AVX-512 AMD hosts). Each skip below
+# is a named, host-derived reason, and the session-level coverage contract (tests/decode_band_coverage.py) fails a run
+# that ends with fewer than two comparisons, so none can hide a vacuous pass.
 assertions = [
   "tests/test_decode_band_harness.py::test_the_real_parametrisation_runs_the_forced_cases_where_numpy_detects_avx2_and_fma:4f78454a78 replaced by a test of every case under the Nehalem and Sandybridge cores",
-  "tests/test_decode_band_harness.py::test_the_real_parametrisation_skips_only_the_forced_cases_by_name_where_numpy_lacks_them:0bd4d73dcc replaced by test_a_host_lacking_a_core_skips_only_that_case_by_name",
   "tests/test_decode_band_harness.py::test_a_failure_message_carries_the_child_environment:517af9c627 the same host-derived skip as before, now naming the forced Nehalem core",
   "tests/test_decode_band_harness.py::test_the_child_view_follows_the_forced_environment:517af9c627 the same host-derived skip as before, now naming the forced Nehalem core",
-  "tests/test_decode_cross_setting_band.py::_cases:2145353e08 a case is skipped only by a named reason derived from the host's CPU features (decode_band_no_avx512, decode_band_blas_core_unsupported)",
+  "tests/test_decode_cross_setting_band.py::_cases:2145353e08 the host-derived skip marks are what the coverage tests read, and the session contract now fails a band that ran under two comparisons",
+  "tests/test_decode_cross_setting_band.py::test_the_decode_moves_within_the_stated_band:08aff2acc7 skips by name (decode_band_default_core) a forced core equal to the host's own OpenBLAS default, which only the unset child can report",
 ]

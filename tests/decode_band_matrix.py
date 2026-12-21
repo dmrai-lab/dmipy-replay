@@ -72,6 +72,15 @@ def cpu_features():
     return dict(features)
 
 
+def dispatch_targets():
+    """``(all, enabled)``: numpy's dispatch targets and those this CPU enables."""
+    try:
+        from numpy._core._multiarray_umath import __cpu_dispatch__ as dispatch, __cpu_features__ as feats
+    except ImportError:                                                     # numpy < 2
+        from numpy.core._multiarray_umath import __cpu_dispatch__ as dispatch, __cpu_features__ as feats
+    return list(dispatch), [t for t in dispatch if feats.get(t)]
+
+
 _HOST = object()
 
 
@@ -83,6 +92,26 @@ def cannot_run_blas_core(core, features=_HOST):
         return None
     missing = [name for name, key in BLAS_CORES[core] if not features.get(key)]
     return f"numpy detects no {', '.join(missing)} on the host CPU" if missing else None
+
+
+def case_cores(setting):
+    """The cores a case may force: the one it names, or (``both``, which names the first only as a default) any."""
+    core = setting.get("OPENBLAS_CORETYPE")
+    return [] if core is None else list(BLAS_CORES) if "NPY_DISABLE_CPU_FEATURES" in setting else [core]
+
+
+def resolve_setting(name, setting, default_core, features=_HOST):
+    """``(setting, reason)`` for case ``name`` on a host whose unset OpenBLAS default is ``default_core`` (what the
+    unset child reports). A case forcing a core equal to the default switches nothing, so it is skipped by name
+    (``reason``); the combined case picks another core the host can run instead, and is skipped only if none exists."""
+    core = setting.get("OPENBLAS_CORETYPE")
+    if core is not None and "NPY_DISABLE_CPU_FEATURES" in setting:          # the combined case: any core the host can run
+        core = next((c for c in BLAS_CORES if c != default_core and not cannot_run_blas_core(c, features)), core)
+        setting = {**setting, "OPENBLAS_CORETYPE": core}
+    if core is None or core != default_core:
+        return setting, None
+    return setting, (f"decode_band_default_core: {name}: OPENBLAS_CORETYPE={core} is this host's own OpenBLAS default "
+                     f"core, so forcing it switches nothing")
 
 
 def describe_exit(returncode):

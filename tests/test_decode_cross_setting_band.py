@@ -14,12 +14,15 @@ for every decoded array, that its absolute difference to the unset run lies with
 case first asserts its setting took effect (the dispatch targets gone, the BLAS core switched) and otherwise fails by
 name: it never passes vacuously.
 A case is skipped only by a named reason derived from the host: a dispatch-off case where numpy enables no AVX-512
-target (nothing to disable), a forced core whose CPU features numpy does not detect. Every host runs at least the two
-forced-core cases. A subprocess that dies is reported with its exit code or signal.
+target (nothing to disable), a forced core whose CPU features numpy does not detect, a forced core that is the host's
+own OpenBLAS default (the unset child reports it; forcing it switches nothing; the combined case takes the other core).
+Coverage contract: a supported host runs at least ``decode_band_coverage.MINIMUM`` (2) comparisons, and a session that
+selected the whole band and ran fewer exits non-zero (``conftest.py``). A subprocess that dies is reported with its
+exit code or signal.
 """
 import pytest
 
-from decode_band_matrix import abs_shift, array_class, cannot_run_blas_core, run, settings
+from decode_band_matrix import abs_shift, array_class, cannot_run_blas_core, case_cores, dispatch_targets, resolve_setting, run, settings
 
 #: the stated cross-CPU band, absolute: ``log_w``, and every served value. Every other decoded array (``bound``,
 #: ``qexp``, ``delta``, the second moments) is held to the served figure, the band's widest.
@@ -29,20 +32,12 @@ STATED_BAND["other"] = STATED_BAND["served"]
 MARGIN = 4.0
 
 
-def _dispatch():
-    try:
-        from numpy._core._multiarray_umath import __cpu_dispatch__ as dispatch, __cpu_features__ as feats
-    except ImportError:                                                     # numpy < 2
-        from numpy.core._multiarray_umath import __cpu_dispatch__ as dispatch, __cpu_features__ as feats
-    return list(dispatch), [t for t in dispatch if feats.get(t)]
-
-
 def _avx512(targets):
     """The AVX-512-class dispatch targets among ``targets`` (``X86_V4`` and up from numpy 2.4, ``AVX512*`` before)."""
     return sorted(t for t in targets if t == "X86_V4" or t.startswith("AVX512"))
 
 
-DISPATCH, ENABLED = _dispatch()
+DISPATCH, ENABLED = dispatch_targets()
 SETTINGS = settings(DISPATCH)
 
 @pytest.fixture(scope="module")
@@ -80,11 +75,10 @@ def _skip_reason(name):
     if "NPY_DISABLE_CPU_FEATURES" in setting and not _avx512(ENABLED):
         return (f"decode_band_no_avx512: {name}: this CPU enables none of numpy's AVX-512 targets "
                 f"({_avx512(DISPATCH)}), so nothing can be disabled")
-    if "OPENBLAS_CORETYPE" in setting:
-        why = cannot_run_blas_core(setting["OPENBLAS_CORETYPE"])
-        if why:
-            return (f"decode_band_blas_core_unsupported: {name}: "
-                    f"OPENBLAS_CORETYPE={setting['OPENBLAS_CORETYPE']} cannot run here: {why}")
+    reasons = {c: cannot_run_blas_core(c) for c in case_cores(setting)}      # the combined case needs one core only
+    if reasons and all(reasons.values()):
+        core, why = next(iter(reasons.items()))
+        return f"decode_band_blas_core_unsupported: {name}: OPENBLAS_CORETYPE={core} cannot run here: {why}"
     return None
 
 
@@ -92,10 +86,13 @@ def _cases():
     return [pytest.param(n, marks=pytest.mark.skipif(bool(_skip_reason(n)), reason=_skip_reason(n) or "")) for n in SETTINGS]
 
 
+@pytest.mark.decode_band
 @pytest.mark.parametrize("name", _cases())
 def test_the_decode_moves_within_the_stated_band(unset, workdir, name):
     base, base_env = unset
-    setting = SETTINGS[name]
+    setting, collision = resolve_setting(name, SETTINGS[name], base_env["blas"][0]["architecture"])
+    if collision:
+        pytest.skip(collision)
     got, env = run(setting, workdir, name)
     _assert_took_effect(name, setting, env, base_env)
     assert set(got) == set(base), f"{name}: arrays appeared {sorted(set(got) - set(base))[:8]} " \
