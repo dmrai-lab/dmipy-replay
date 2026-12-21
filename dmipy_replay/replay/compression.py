@@ -859,8 +859,23 @@ def _joint_runs(arrays, comp_column, bound_column):
                          (f"{comp_column['name']}_", f"{bound_column['name']}_"), decode)
 
 
+def window_event_t0(meta, t0, T):
+    """The instant on the parent walk's C1 event clock of the opening of the window whose header ``meta`` is read at
+    ``t0`` (s, on the acquisition's own clock) over a window of ``T`` seconds.
+
+    A pack's stored C1 event times are on the parent walk's clock. A whole pack reads its windows on that same clock
+    -- ``t0`` is the window's opening on it -- but a standalone window (:meth:`ReplayPack.window`) begins its
+    acquisition clock at zero while its tensors keep the parent's event times, so its opening sits at
+    ``index * T`` on the event clock, ``index`` the window's index in the parent (``provenance.window``). A pack
+    that carries no window record reads on one clock and its opening is ``t0``. Every reader that mixes stored event
+    times with an acquisition clock converts through this one map: the axial factor's physics-step grid and the
+    relaxation runs alike, so a standalone window and the same window read through its parent agree."""
+    window = (meta.get("provenance") or {}).get("window")
+    return float(t0) if window is None else int(window["index"]) * float(T)
+
+
 def relaxation_logweight_runs(arrays, column, T2_per_comp, T1_per_comp, chi, active, *, t0=0.0, t1,
-                              bound_column=None, T2_b=None, T1_b=None):
+                              bound_column=None, T2_b=None, T1_b=None, event_t0=None):
     """The per-walker relaxation log-weight over the window ``[t0, t1]`` from a C1 column's stored form, exact in time
     (RPK.md 9.5.7): a static column is one run per walker, an events column a run per entry from its instant to the
     next entry's (the last to ``t1``), and the log-weight is ``-sum_runs (r2(label) [chi(t_b) - chi(t_a)] +
@@ -868,6 +883,12 @@ def relaxation_logweight_runs(arrays, column, T2_per_comp, T1_per_comp, chi, act
     and ``lon = active - chi`` the longitudinal periods' (``active`` the acquisition's own extent: a stored period of
     a stimulated echo relaxes at T1, the walk beyond the echo relaxes at nothing). O(events), one run per walker
     when nothing crosses; no grid, no ``dt``.
+
+    The bounds ``t0``/``t1`` and the gates are on the acquisition's own clock; the stored event times are on the
+    parent walk's event clock (:func:`window_event_t0`). ``event_t0`` is that clock's instant of the window's
+    opening -- the value :func:`window_event_t0` returns for the window -- and the stored times read
+    ``t - (event_t0 - t0)`` on the bounds' clock. None (the default) states the two clocks coincide, as they do for
+    every window of a whole pack.
 
     With ``bound_column`` (the C1 ``bound`` occupancy, RPK.md 5.3) the runs are those of the joint occupancy -- an entry
     at every instant either column changes -- and the rate of a run with bound occupancy ``b`` and geometric label ``g``
@@ -877,11 +898,14 @@ def relaxation_logweight_runs(arrays, column, T2_per_comp, T1_per_comp, chi, act
     name = column["name"]
     invT2, invT1 = _rates(T2_per_comp), _rates(T1_per_comp)
     lon = lambda t: active(t) - chi(t)
+    shift = None if event_t0 is None else float(event_t0) - float(t0)
     if bound_column is not None:
         if T2_b is None or T1_b is None:
             raise ValueError("the bound column's runs need T2_b and T1_b")
         rb2, rb1 = float(_rates([T2_b])[0]), float(_rates([T1_b])[0])
         w, t, g, b = _joint_runs(arrays, column, bound_column)
+        if shift is not None:
+            t = t - shift
         if np.any((b != 0) & (b != 1)):
             raise ValueError("the bound column's occupancy is 0 or 1 (RPK.md 5.3)")
         n_w = int(w[-1]) + 1 if w.size else 0
@@ -901,6 +925,8 @@ def relaxation_logweight_runs(arrays, column, T2_per_comp, T1_per_comp, chi, act
     if column["kind"] != "events":
         raise ValueError(f"C1 column {name!r} is stored as {column['kind']!r}, which this build does not read")
     off_, t, lab, w = _occupancy_runs(arrays, column)
+    if shift is not None:
+        t = t - shift
     n_w = off_.shape[0] - 1
     t_a = np.maximum(t, float(t0))
     t_b = np.empty_like(t); t_b[:-1] = t[1:]; t_b[-1] = t1

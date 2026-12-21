@@ -302,6 +302,17 @@ def _axial_gradient(direction=(0.4, 0.0, 0.8), sample=AXIAL_STEP):
     return ScannerSequence(G=np.concatenate([g, np.zeros((1, 3))])[None], dt=sample, family="gre")
 
 
+def _lobed_gradient(direction=(0.4, 0.0, 0.8), amplitude=0.6, lobes=8, sample=AXIAL_STEP):
+    """Alternating ``sample``-long lobes at ``amplitude`` T/m along ``direction``, balanced at the readout and
+    spanning exactly one storage window: a mixed waveform with a stored-frame z beside its transverse part."""
+    from dmipy_replay.acquisition.scanner_sequence import ScannerSequence
+
+    shape = np.zeros(2 * lobes + 1)
+    shape[:lobes] = np.tile([1.0, -1.0], lobes // 2 + 1)[:lobes]
+    g = amplitude * shape[:, None] * np.asarray(direction, np.float64)
+    return ScannerSequence(G=g[None], dt=sample, family="gre")
+
+
 def _discrete_weights(waveform):
     # For gradients constant on each physics step, summation by parts of the
     # trapezoidal position phase gives these increment weights.
@@ -417,6 +428,71 @@ def test_axial_z_replays_a_standalone_later_window_with_compartment_events(axial
     arrays["s1/comp_events_t"][0] += AXIAL_STEP
     with pytest.raises(ValueError, match="compartment events must lie on the walk's physics step grid"):
         dr.ReplayPack(arrays, meta).window(1).walker_signals(wf, **read)
+
+
+def test_axial_z_standalone_later_window_keeps_the_per_pool_t2_decay(axial_pack):
+    """A standalone later window reads the parent C1 clock for relaxation too: with T2 on the two pools the
+    events address, its signal equals the parent's read of the same window and the directly assembled read --
+    the stored event times are on the parent clock while the standalone pack's acquisition clock starts at zero,
+    and the runs between events must be weighed on one clock or the decay is dropped."""
+    from copy import deepcopy
+
+    from dmipy_replay.acquisition.scanner_sequence import ScannerSequence
+
+    direct, _ = _axial_event_pack(axial_pack)
+    T = direct.T_window
+    meta = deepcopy(direct.meta)
+    wp = meta["walk_params"]
+    wp["T_max"] = 2 * T
+    wp["windows"].update(n=2, walks=[dict(first=0, last=1, seed=wp["seed"])])
+    arrays = dict(direct.arrays)
+    arrays.update({f"s1/{name}": array for name, array in direct.arrays.items()})
+    arrays["s1/comp_events_t"] = arrays["comp_events_t"] + T
+    parent = dr.ReplayPack(arrays, meta)
+
+    wf = _axial_gradient((0, 0, 1))
+    delay = round(T / wf.dt)
+    # the parent's waveform: the local one delayed onto the last window, its coherence gate stored (0) through
+    # the first window so the T2 decay accrues over the last window alone
+    gate = np.concatenate([np.zeros(delay), np.ones(wf.G.shape[1])])
+    parent_wf = ScannerSequence(G=np.pad(wf.G, ((0, 0), (delay, 0), (0, 0))), dt=wf.dt, family="gre", gate=gate)
+    tissue = dr.Tissue(T2={"extra": np.inf, "intra": 0.010, "myelin": 0.004})
+    read = dict(axial_diffusion=True, K=direct.K, tissue=tissue)
+
+    def value(pack, waveform, **kw):
+        w, ew, signals = pack.walker_signals(waveform, **dict(read, **kw))
+        return (ew * signals[:, 0]).sum() / w.sum()
+
+    expected = value(direct, wf)
+    standalone = value(parent.window(1), wf)
+    assert abs(standalone - expected) < 2e-14                      # the standalone window keeps the decay
+    assert abs(value(parent, parent_wf) - expected) < 2e-14         # ... as does the parent's read of it
+    assert abs(standalone - value(direct, wf, tissue=None)) > 0.1   # and the decay is really applied, not dropped
+    w1, ew1, e1 = parent.window(1).walker_signals(wf, **read)
+    w2, ew2, e2 = direct.walker_signals(wf, **read)
+    np.testing.assert_allclose(e1, e2, atol=2e-14, rtol=0)
+    np.testing.assert_allclose(ew1, ew2, atol=2e-14, rtol=0)
+
+
+def test_axial_z_adaptive_mixed_read_keeps_the_whole_gradient_band_count(axial_pack):
+    """The default adaptive read of a mixed gradient keeps the band count the waveform's own plan makes -- the
+    ordinary read's plan of the same waveform, which is the count the read had before the axial phase left the
+    band contraction -- while the stated error and the bytes stay transverse-only. Its value is pinned against
+    that earlier read on the same waveform."""
+    wf = _lobed_gradient()
+    ordinary = axial_pack.plan(wf)
+    assert ordinary.K == 1                                            # the waveform's own plan
+    w, ew, actual = axial_pack.walker_signals(wf, axial_diffusion=True)
+    _, _, at_count = axial_pack.walker_signals(wf, axial_diffusion=True, K=ordinary.K)
+    assert actual.plan.K == ordinary.K
+    np.testing.assert_allclose(actual, at_count, atol=2e-14, rtol=0)   # the same bands, bit for bit
+    assert actual.plan.band_error == at_count.plan.band_error          # the transverse error is still stated
+    assert actual.plan.bytes_read == at_count.plan.bytes_read          # the same transverse bytes as the explicit read
+    assert actual.plan.bytes_read < ordinary.bytes_read                 # ... fewer than the ordinary all-axes plan
+    assert actual.plan.bytes_stored == ordinary.bytes_stored
+    value = (ew * actual[:, 0]).sum() / w.sum()
+    # the value the default read returned before the axial route projected the stored-frame z out of the plan
+    assert abs(value - (0.9926743303903717 - 0.0007148183435663643j)) < 2e-14
 
 
 @pytest.mark.parametrize("plan_args", [dict(tol=0.0), dict(tol=None), dict(K=1)], ids=["adaptive", "full", "explicit"])

@@ -1336,7 +1336,10 @@ class ReplayPack:
         and ``increment_law="independent_gaussian"``, certifying free Gaussian z increments
         independent of the transverse path given the history. An active transverse-only
         susceptibility field stays in the phase through the ordinary field contraction.
-        The position part of the read plan covers the transverse gradient in the stored frame.
+        The position part of the read plan covers the transverse gradient in the stored frame: its band count
+        follows the waveform's whole gradient, as the ordinary read's plan of the same waveform does, while the
+        stated band error and the bytes read cover the transverse axes alone (a pure axial gradient reads no
+        position band at all).
         For a compartment selection the returned weights outside the selection are zero.
         """
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
@@ -1869,7 +1872,7 @@ class ReplayPack:
             if not self.has_relaxation:
                 raise ValueError("T2 / T1 were given but the pack carries no compartment channel (C1); build it "
                                  "from a walk with tiers='all'")
-            from .compression import relaxation_logweight_runs, is_current_c1, decode_occupancy
+            from .compression import relaxation_logweight_runs, is_current_c1, decode_occupancy, window_event_t0
             if not is_current_c1(ch["compartment"]):
                 decode_occupancy(self.arrays, ch["compartment"])              # raises with the re-encode message
             col = next(d for d in ch["compartment"]["columns"] if d["name"] == "comp")
@@ -1883,8 +1886,9 @@ class ReplayPack:
                 raise ValueError(f"the compartment channel addresses pool id {n_ids - 1} and the embedded spec "
                                  f"declares {min(len(T2v), len(T1v))} pools: the pack is inconsistent")
             for seg, t0, T_s in windows:                                   # on the runs between events, never a track
-                logw = logw + relaxation_logweight_runs(seg.arrays, col, T2v, T1v, gate_cum[0], gate_cum[1], t0=t0, t1=t0 + T_s,
-                                                        bound_column=bcol, T2_b=T2_b, T1_b=T1_b)
+                logw = logw + relaxation_logweight_runs(seg.arrays, col, T2v, T1v, gate_cum[0], gate_cum[1],
+                                                        t0=t0, t1=t0 + T_s, bound_column=bcol, T2_b=T2_b, T1_b=T1_b,
+                                                        event_t0=window_event_t0(seg.meta, t0, T_s))
         reads_rho2 = surface and rho2 is not None and float(rho2) != 0.0
         reads_rho1 = surface and rho1 is not None and float(rho1) != 0.0
         if (reads_rho2 or reads_rho1) and any(not seg.has_surface for seg, _, _ in windows):
@@ -1920,7 +1924,10 @@ class ReplayPack:
         plan = K_use = M_use = None
         if read is not None:
             gate = waveform.effective_gate if waveform.gate is None else waveform.gate
-            plan = self._read_plan(G_eff, dt_wf, gate, windows, field, any_field=any_field, position_axes=position_axes, **read)
+            # the band count follows the waveform's whole gradient (the plan the ordinary read of the same
+            # waveform makes); the stated error and the bytes cover the transverse axes this route decodes
+            plan = self._read_plan(G_eff, dt_wf, gate, windows, field, any_field=any_field, position_axes=position_axes,
+                                   select_G=G_eff_full, **read)
             K_use, M_use = plan.K, plan.modes
         from ..acquisition.epg import pathway_weight
         # the voxel's factor for an unbalanced encoding (dmipy-sim#375), or the refusal without a voxel size;
@@ -2027,7 +2034,8 @@ class ReplayPack:
                         tol=float(tol), floor=float(floor), bytes_read=int(read), bytes_stored=int(stored),
                         floor_source=floor_source, uncertified=self.meta.get("uncertified"))
 
-    def _read_plan(self, G_eff, dt_wf, gate, windows, field, *, tol, K, modes, any_field=False, position_axes=None):
+    def _read_plan(self, G_eff, dt_wf, gate, windows, field, *, tol, K, modes, any_field=False, position_axes=None,
+                   select_G=None):
         """The :class:`~dmipy_replay.replay.planning.ReadPlan` for the effective gradient ``G_eff`` (in the pack's frame) and
         ``gate`` on their grid ``dt_wf``, over ``windows`` (``[(pack, t0, T), ...]``) and the resolved ``field`` term
         (:meth:`plan`). ``any_field`` plans the modes for a field term that is not resolved yet (the primitives of an
@@ -2036,7 +2044,14 @@ class ReplayPack:
         The modes are planned at the pack's certified field scale (``field_envelope``: the largest ``B0`` and ``chi``) when it
         states one, so the count depends on the acquisition's gate and the pack alone: a replay, its per-walker depth and the
         primitives read the same modes, and the error stated bounds every field term the envelope allows. A pack that states
-        no envelope is planned at the term's own scale; for primitives, which have none, every mode is read."""
+        no envelope is planned at the term's own scale; for primitives, which have none, every mode is read.
+
+        ``position_axes`` restricts the position tensors the read decodes (the axial route reads the transverse axes
+        alone, its axial phase coming from the closed-form factor), and the stated band error and the bytes cover
+        those axes. ``select_G`` is the gradient the band COUNT is selected on, defaulting to ``G_eff``: the axial
+        route passes the waveform's whole effective gradient, so its adaptive read keeps the band count the ordinary
+        read of the same waveform plans -- the count the route had before the axial phase left the band contraction --
+        while a zero transverse gradient still reads no position band at all."""
         from .planning import band_tail, mode_tail, band_variance, fewest, floor_of
         K_st = self.K
         pm = _stored_channel((self.meta.get("compression") or {}).get("channels") or {}, "susc_field_basis")
@@ -2058,13 +2073,20 @@ class ReplayPack:
         else:
             var, src_K = band_variance(self.meta, K_st, self.T_window, self.diffusivity)
             from .compression import band_phase_variances
-            beyond = 0.0                               # the bands never stored, at the free bridge's variance (closed form)
-            for T_w, t0_w in wins:
-                pb, total = band_phase_variances(np.asarray(G_eff, np.float64), float(dt_wf), float(T_w), K_st, float(self.diffusivity), t0=t0_w)
-                beyond = beyond + 0.5 * np.clip(total - pb.sum(axis=1), 0.0, None)
-            tail = (band_tail(G_eff, dt_wf, wins, var) + np.asarray(beyond).reshape(-1, 1)).max(axis=0)
+
+            def tail_of(G):
+                beyond = 0.0                           # the bands never stored, at the free bridge's variance (closed form)
+                for T_w, t0_w in wins:
+                    pb, total = band_phase_variances(np.asarray(G, np.float64), float(dt_wf), float(T_w), K_st,
+                                                     float(self.diffusivity), t0=t0_w)
+                    beyond = beyond + 0.5 * np.clip(total - pb.sum(axis=1), 0.0, None)
+                return (band_tail(G, dt_wf, wins, var) + np.asarray(beyond).reshape(-1, 1)).max(axis=0)
+
+            tail = tail_of(G_eff)                      # the error the read states: the axes it decodes
+            select = tail if select_G is None else tail_of(select_G)
             if K is None:
-                Kp, eK = fewest(tail, range(K_st + 1), limit); how_K = "planned"
+                Kp = fewest(select, range(K_st + 1), limit)[0]; how_K = "planned"
+                eK = float(tail[Kp])
             else:
                 Kp, eK, how_K = int(K), float(tail[int(K)]), "explicit"
         # ---- the modes

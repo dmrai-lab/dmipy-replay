@@ -191,15 +191,15 @@ def _axial_factor(meta, P, waveform, *, field_active):
     if np.any(np.abs(m) > 1e-12 * np.sum(np.abs(G), axis=1)):
         raise ValueError("axial_diffusion: the axial gradient must balance at the readout")
     exponent = np.zeros((P["n_w"], G.shape[0]))
+    from .compression import window_event_t0
     for seg, t0, T in P["windows"]:
         steps = round(T / step)
         if steps < 1 or abs(T / step - steps) > 1e-7:
             raise ValueError("axial_diffusion: the physics grid must divide each storage window")
         edges = t0 + np.arange(steps + 1) * step
         cost = _axial_step_cost(G, dt, edges)
-        # A standalone window resets the waveform clock and retains the parent C1 clock.
-        window = (seg.meta.get("provenance") or {}).get("window")
-        event_t0 = t0 if window is None else int(window["index"]) * T
+        # A standalone window resets the waveform clock and retains the parent C1 clock: one map for both readers.
+        event_t0 = window_event_t0(seg.meta, t0, T)
         exponent += _axial_run_cost(seg.arrays, column, D, cost, event_t0, step)
     return np.exp(-exponent)
 
