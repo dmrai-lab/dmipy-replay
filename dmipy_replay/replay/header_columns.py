@@ -1,9 +1,10 @@
 """Lossless metadata columns in the replay pack container."""
 
 import hashlib
-import json
 
 import numpy as np
+
+from .container import loads_header
 
 VERSION = "0.8"
 PREFIX = "rpk_meta:"
@@ -115,7 +116,7 @@ def resolve(tensor, reference):
     if dtype != "U8":
         return tensor.tolist()
     try:
-        value = json.loads(tensor.tobytes().decode("utf-8"))
+        value = loads_header(tensor.tobytes().decode("utf-8"))
     except ValueError as error:
         raise ValueError(f"header_column_payload: {name}") from error
     if not isinstance(value, list):
@@ -136,7 +137,7 @@ def read_pack_container(path, *, admit=None):
 
     def inspect(header, descriptors):
         nonlocal meta, columns
-        meta = json.loads(header.get("rpk") or header.get("json") or "{}")
+        meta = loads_header(header.get("rpk") or header.get("json") or "{}")
         columns = references(meta, descriptors)
         if admit is not None and not columns:
             meta = admit(meta, descriptors)

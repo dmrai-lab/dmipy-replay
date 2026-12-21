@@ -29,6 +29,7 @@ import urllib.request
 import numpy as np
 
 from . import hub
+from .container import loads_header
 from .features import COLUMNAR_ROUTE
 from ..phantom.grid import Grid
 
@@ -467,7 +468,7 @@ class ColumnarPack:
         from .replay import _refuse_predating
         self.uri = uri; self.src = ColumnSource(uri, revision=revision, workers=workers) if src is None else src
         manifest = self.src.text("manifest.json")
-        m = json.loads(manifest)
+        m = loads_header(manifest)
         refuse_unsupported_format(m, uri)                       # before the meta, and outside allow_uncertified's try
         self.meta = m["meta"]
         refuse_unsupported_features(self.meta, uri, route=route)

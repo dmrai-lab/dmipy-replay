@@ -24,7 +24,7 @@ import numpy as np
 
 from . import hub
 from . import codec as _codec
-from .container import DTYPES, parse_header, tensor_of
+from .container import DTYPES, loads_header, parse_header, tensor_of
 from .hub import _coalesce, parse_uri
 from .planning import PLAN_TOL, planned
 from .replay import ReplayPack, _stored_channel
@@ -85,7 +85,7 @@ class RemotePack:
         _, header = parse_header(self._range(0, 8 + n - 1))
         self._base = 8 + n
         self.bytes_fetched = 8 + n + 8
-        self.meta = json.loads((header.pop("__metadata__", None) or {}).get("rpk") or "{}")
+        self.meta = loads_header((header.pop("__metadata__", None) or {}).get("rpk") or "{}")
         from .features import refuse_unsupported_features
         from .header_columns import references, resolve
         from .replay import _admit_fidelity, _refuse_predating, refuse_class_route

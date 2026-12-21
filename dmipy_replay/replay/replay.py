@@ -1390,9 +1390,14 @@ class ReplayPack:
                           tol=PLAN_TOL, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None):
         """Whether :meth:`walker_phases` of ``waveform`` carries a susceptibility-field term: the pack's declared
         field, the tissue's chi and the scanner's B0 resolve to a nonzero term (:func:`field_term`) AND the plan reads
-        a mode of it. That term does not scale with the gradient, so a phase read that assumes ``phi`` linear in the
-        gradient (:func:`~dmipy_replay.replay.orbit.phase_vectors`) must refuse when this is True. A refocused read
-        has no term to carry and answers False. Arguments as :meth:`walker_phases`."""
+        a mode of it, so it answers for the plan the read resolves to: the default plan drops a spin echo's residual only when
+        it falls below ``tol`` for THAT read (all 16 modes of the committed short spin echo; but 9 of 128 modes are
+        kept for a PGSE of 0.5 ms pulses 4 ms apart at b = 1e5 s/m^2, 3 T, chi_iso = -1e-6), and ``tol=None`` keeps
+        every mode. That term does not scale with the gradient, so a phase read that assumes ``phi`` linear in the
+        gradient (:func:`~dmipy_replay.replay.orbit.phase_vectors`) refuses when this is True; the orientation-average
+        reads (:func:`~dmipy_replay.replay.orbit.phase_split`, ``axial_read``, ``full_read``) serve it only for
+        compartments declared uniform (:func:`~dmipy_replay.replay.orbit.field_scopes`). A refocused read answers False only if its plan
+        keeps no field mode; one that keeps a residual answers True. Arguments as :meth:`walker_phases`."""
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
         view = self._at_tissue(tissue)
         if view is not self:

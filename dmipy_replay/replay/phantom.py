@@ -238,13 +238,13 @@ def read_rph(path, *, allow_uncertified=False):
     rule, with ``allow_uncertified=True`` to admit and label packs without a certificate. A header -- the phantom's, or an
     embedded pack's ``pack_meta`` -- whose ``requires`` lists a feature this reader does not implement is refused by name
     (``feature_not_supported``) before any tensor is read."""
-    from .container import read_safetensors
+    from .container import loads_header, read_safetensors
     from .features import refuse_unsupported_features
     meta = None
 
     def admit_header(hdr, descriptors):
         nonlocal meta
-        meta = json.loads(hdr["rph"])
+        meta = loads_header(hdr["rph"])
         refuse_unsupported_features(meta, str(path))
         for i, s in enumerate(meta.get("substrates") or []):
             if isinstance(s, dict) and s.get("embedded"):

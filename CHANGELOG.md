@@ -19,6 +19,31 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Pack headers and metadata are parsed by ONE function, `dmipy_replay.replay.container.loads_header`, which refuses a repeated key by
+  name (`header_duplicate_key: <path>`), an escaped spelling of a key included; a plain `json.loads` kept the last of two equal keys.
+
+- Field scope for the orientation-average reads (`dmipy_replay.replay.orbit`). `field_scopes(pack)` declares each compartment
+  `off`, `uniform` or `varying` from the pack's whole declared field structure: only the lumen of ONE isolated hollow cylinder (a
+  source with one centre, one inner and one outer radius, summation `none` as the writer records a field without images, no cell side and no periodic axis, accepted as a STRICT schema of exactly the writer's record: the key set equals the writer's — an extra key such as `n_images`, `lattice_rows` or `series_order`, and a missing key, are both refused — and every value has its exact type, checked without NumPy coercion: a boolean is not a number, the centre is exactly two real numbers, `channels` is the writer's own channel list, `mean_subtracted` exactly false, `L` null, `periodic` three false booleans; matched by the walls' centres and radii, the
+  wall impermeable and non-binding, the sheath the only magnetic pool) is `uniform`; a lattice, a strand superposition or any
+  incomplete record is `varying`. `check_field_scope` refuses a field-active read of a `varying` compartment by name. A short spin
+  echo is not field-free by itself: under the default `tol=` the resolved plan drops its field modes (0 of 16 on the committed
+  short spin echo, zero residual) and the read is served, while `tol=None` keeps all 16 modes and the residual (0.00633306 rad) —
+  the read is then field-active and refused on a varying field. What the default plan drops is a property of each read, not of
+  spin echoes: a PGSE of 0.5 ms pulses 4 ms apart at b = 1e5 s/m^2, 3 T and chi_iso = -1e-6 keeps 9 of 128 modes (peak residual
+  0.29 rad) and is refused on a varying field; `field_term_active` answers for the read as it resolves. The isolated-source schema
+  takes exactly a finite Python `float` for the centre and radii (the writer's type: no int, NumPy scalar, `Fraction` or
+  `Decimal`; refused by type before any arithmetic), and `ensemble` refuses non-floating input dtypes and values beyond the
+  documented domain instead of clipping them (the bound is computed on the values the mean is).
+  `phase_split(pack, build, bvalues, **read)` returns `(w, ew, M, Phi)`: the gradient-only phase vectors and the per-walker field
+  phases, where the scope allows. **`phase_vectors` keeps its `(w, ew, M)` return and still refuses every field-active read**;
+  the four-tuple is the new function's. `axial_read`, `full_read` and `ensemble` give the averaged reads with their standard
+  error and an optional empirical-Bernstein bound (one-sided Theorem 4 at delta / 4 per tail; refused unless the returned value is
+  the plain mean of the selected walkers, which it then is exactly: zero-weight rows of an unselected pool take no part, and equal
+  weights normalised by their sum are averaged as the plain mean; `symmetry(pack, compartment)` judges only the pools the read starts in). The axis of an axial read is the declared axis in the frame of the phase vectors (`read_axis`: the stored
+  frame, or the lab frame under `orientation=`); an arbitrary boolean walker mask or caller weights are refused, and a
+  substrate declares a symmetry only where its walkers cannot reach the domain box (a reflecting or periodic square box has
+  quarter-turn symmetry only, so free diffusion in a box declares none).
 - `dmipy_replay.replay.orbit`: the closed-form symmetry-orbit average of each walker's phase read, `axial_orbit(M, polar_angle, *, axis)`
   (`exp(i cos(theta) M_a) J0(sin(theta) |M_perp|)`, a cylinder) and `full_orbit(M)` (`sin|M| / |M|`, a sphere), for the
   walkers' phase vectors `M`, which `phase_vectors(pack, build, bvalues)` forms from `ReplayPack.walker_phases` (the one

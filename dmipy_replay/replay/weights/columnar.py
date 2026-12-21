@@ -58,6 +58,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from ..container import loads_header
 from . import finish as fin
 from . import pack as wpack
 from .column import CodecRefusal, Encoded, _is_int, check_header, check_lane, walker_chunks
@@ -275,7 +276,7 @@ class ColumnarWeights:
         from ..replay import refuse_class_route
 
         where = getattr(src, "uri", src)
-        manifest = json.loads(src.text("manifest.json"))
+        manifest = loads_header(src.text("manifest.json"))
         refuse_unsupported_format(manifest, where)
         meta = manifest["meta"]
         refuse_unsupported_features(meta, where)
