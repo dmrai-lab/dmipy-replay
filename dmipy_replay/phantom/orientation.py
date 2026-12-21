@@ -5,8 +5,8 @@ A pose is a rotation, not an axis. The fields below differ in how much of it the
 which the replay integrates away; :class:`Frames` states the whole rotation; :class:`Fan` states a frame and a
 concentration about each of its first two axes, a population dispersed anisotropically. :class:`Watson` is a
 field of Watson parameters -- a direction and a concentration per voxel -- whose coefficients come from
-:func:`dmipy_analytic.orientation.watson_sh`, the one exact Watson in the ecosystem; nothing here evaluates a
-distribution of its own.
+:func:`dmipy_replay.replay.so3.watson_sh`, this package's one stable Watson evaluation; nothing here evaluates
+a distribution of its own.
 
 Every field is a **volume**: grid + payload for one population per voxel, or grid + ``(K,)`` + payload with
 ``weights`` for ``K`` populations (a crossing).
@@ -160,7 +160,8 @@ class ODF(_Field):
 class Watson(ODF):
     """A Watson distribution per voxel: ``mu`` a direction volume (grid + ``(3,)``, or grid + ``(K, 3)``), ``kappa``
     a concentration (a scalar, or a volume matching ``mu`` without its last axis). The coefficients are the exact
-    ones of :func:`dmipy_analytic.orientation.watson_sh` at order ``lmax``, in the required basis."""
+    ones of :func:`dmipy_replay.replay.so3.watson_sh` at order ``lmax``, in the required basis -- the one stable
+    Watson evaluation of this package, which :meth:`~dmipy_replay.replay.fod.FOD.watson` reads too."""
 
     def __init__(self, *, mu, kappa, lmax=8, weights=None):
         from ..replay.fod import FOD
@@ -168,10 +169,9 @@ class Watson(ODF):
         kap = np.broadcast_to(np.asarray(kappa, np.float64), mu.shape[:4])
         c = np.zeros(mu.shape[:4] + (n_sh_coeffs(lmax),))
         for ijk in np.ndindex(mu.shape[:4]):
-            n = np.linalg.norm(mu[ijk])
-            if n == 0.0:
+            if np.linalg.norm(mu[ijk]) == 0.0:
                 continue
-            c[ijk] = FOD.watson(float(kap[ijk]), mu=mu[ijk] / n, lmax=lmax).coeffs
+            c[ijk] = FOD.watson(float(kap[ijk]), mu=mu[ijk], lmax=lmax).coeffs
         super().__init__(c, basis="tournier07", weights=weights)
         self.mu, self.kappa = mu, kap
 

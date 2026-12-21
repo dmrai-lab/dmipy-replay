@@ -173,3 +173,112 @@ runpy.run_path(sys.argv[1])["_zeppelin_phantom_memory_case"]()
     result = json.loads(run.stdout)
     print(result)
     assert result["peak_rss_kib"] * 1024 < 500_000_000, result
+
+
+# ---------------------------------------------------------------- the analytic pose projection (replay/pose.py)
+
+
+class _AxisForm:
+    """An axially symmetric test compartment: ``exp(-a (1 - t^2))`` per measurement, with ``t`` the cosine of
+    the angle between the substrate axis (the pose's third column) and the row's encoding direction. Sharp in
+    ``t`` for large ``a`` -- the shape the analytic projection's error bound has to answer for."""
+
+    oriented = True
+    kind, name, m0, tissue = "analytic", "test-axis-form", 1.0, None
+
+    def __init__(self, a):
+        self.a = float(a)
+
+    def response(self, seq, pose=None):
+        d = np.asarray(seq.encoding.gradient_directions, np.float64).reshape(-1, 3)
+        d = d / np.linalg.norm(d, axis=1, keepdims=True)
+        n = np.asarray(pose, np.float64).reshape(3, 3)[:, 2] if pose is not None else np.array([0.0, 0.0, 1.0])
+        t = np.clip(d @ n, -1.0, 1.0)
+        return np.exp(-self.a * (1.0 - t ** 2)).astype(np.complex128)
+
+    def to_meta(self):
+        return {"id": self.name, "kind": self.kind, "m0": self.m0, "model": "test:AxisForm", "params": {}}
+
+
+def _analytic_seq(dirs, b=1e9):
+    import dmipy_replay as dr
+    dirs = np.asarray(dirs, np.float64).reshape(-1, 3)
+    return dr.pgse(dirs, 0.006, 0.02, bvalues=np.full(len(dirs), b), n_t=200)
+
+
+def test_the_zonal_projection_reads_a_two_dimensional_unique_inverse(monkeypatch):
+    """NumPy 2.0.0 returns ``np.unique(..., axis=0, return_inverse=True)``'s inverse with the input's shape --
+    ``(n, 1)`` -- and the numpy-floor CI leg pins exactly that version, where the dispersed analytic replay
+    crashed with ``IndexError: too many indices for array``. Read as 1-D, every supported NumPy gives the
+    same coefficients."""
+    from dmipy_replay.replay.pose import analytic_pose_response
+    seq = _analytic_seq([[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    ref = analytic_pose_response(_AxisForm(3.0), seq, keep=(8, 0))
+
+    real_unique = np.unique
+
+    def unique_2d_inverse(a, axis=None, return_inverse=False):
+        out = real_unique(a, axis=axis, return_inverse=return_inverse)
+        if return_inverse and axis == 0:                      # NumPy 2.0.0's inverse shape for axis=0
+            rows, inv = out
+            return rows, np.asarray(inv).reshape(-1, 1)
+        return out
+
+    monkeypatch.setattr(np, "unique", unique_2d_inverse)
+    got = analytic_pose_response(_AxisForm(3.0), seq, keep=(8, 0))
+    np.testing.assert_array_equal(got.coeffs, ref.coeffs)
+    np.testing.assert_array_equal(got.misfit, ref.misfit)
+    assert got.lmax == ref.lmax
+
+
+def test_a_sharp_kernel_is_refused_or_computed_within_its_bound():
+    """A kernel whose angular feature both of the old grids missed -- ``exp(-a (1 - t^2))`` at ``a = 1e5``,
+    whose peak at ``t = ±1`` is far narrower than the gap between the last Gauss node and the endpoint at
+    the default order -- used to be accepted silently: the old error estimate, the gap between two grids
+    that both read ~0, reported a misfit of ~1e-70 while the true powder signal is ~3e-3. It must now be
+    refused by name, or computed within the bound it reports; and a sharp kernel given the band and grid it
+    needs must be computed within that bound."""
+    from dmipy_replay.replay import so3
+    from dmipy_replay.replay.pose import analytic_pose_response
+    seq = _analytic_seq([[0.0, 0.0, 1.0]])
+    t = np.linspace(-1.0, 1.0, 400001)
+    computed = 0
+    for a, kw in ((1e5, {}), (300.0, {"l_cap": 256}), (3.0, {})):
+        true = 0.5 * np.trapezoid(np.exp(-a * (1.0 - t ** 2)), t)     # the isotropic composition, directly
+        try:
+            r = analytic_pose_response(_AxisForm(a), seq, **kw)
+        except ValueError as e:
+            assert "angular feature" in str(e) or "tail" in str(e), e
+            continue                                                # refused by name: acceptable
+        computed += 1
+        composed = r.compose(so3.Distribution.uniform(r.lmax, r.nmax))
+        assert abs(composed[0] - true) <= r.misfit[0] + 1e-12, (a, composed[0], true, r.misfit[0])
+    assert computed >= 1                                             # the computable cases are computed
+
+
+def test_the_projection_evaluates_only_the_rows_each_node_needs():
+    """With every measurement a distinct direction, the zonal projection used to evaluate the whole
+    acquisition once per node per direction and then slice -- 10,752 row evaluations for 16 measurements,
+    growing quadratically (43,008 for 32, 172,032 for 64). It now evaluates only the rows each node and
+    direction needs, so the count grows linearly."""
+    from dmipy_replay.replay.pose import analytic_pose_response
+
+    class CountingForm(_AxisForm):
+        def __init__(self, a):
+            super().__init__(a)
+            self.rows_evaluated = 0
+
+        def response(self, seq, pose=None):
+            self.rows_evaluated += int(seq.n_meas)
+            return super().response(seq, pose)
+
+    rng = np.random.default_rng(7)
+    counts = []
+    for n in (16, 32, 64):
+        d = rng.normal(size=(n, 3))
+        d /= np.linalg.norm(d, axis=1, keepdims=True)
+        form = CountingForm(3.0)
+        analytic_pose_response(form, _analytic_seq(d), keep=(8, 0))
+        counts.append(form.rows_evaluated)
+    assert counts[0] > 0
+    assert counts[1] < 3 * counts[0] and counts[2] < 3 * counts[1], counts      # linear, not quadratic

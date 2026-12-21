@@ -173,6 +173,24 @@ class Encoding:
         return int(self.gradient_directions.shape[0])
 
 
+#: The :class:`Encoding` fields that carry one value per measurement (the rest are the family's scalars).
+ENCODING_PER_MEASUREMENT = ("bvalues", "gradient_directions", "TE", "qvalues", "gradient_strengths", "delta",
+                            "Delta", "delta_built", "Delta_built", "tau_perp_SE", "ramp_time",
+                            "oscillation_frequency", "gradient_rise_time", "n_oscillation_cycles",
+                            "gradient_duration")
+
+
+def _select_encoding(enc, rows, n):
+    """The :class:`Encoding` restricted to the measurement ``rows``: its per-measurement fields sliced, its
+    scalars unchanged (:meth:`ScannerSequence.select`)."""
+    kw = {}
+    for name in ENCODING_PER_MEASUREMENT:
+        v = getattr(enc, name)
+        if v is not None and np.ndim(v) >= 1 and np.shape(v)[0] == n:
+            kw[name] = np.asarray(v)[rows]
+    return replace(enc, **kw)
+
+
 @dataclass(frozen=True, eq=False)
 class ScannerSequence:
     """What the scanner does from t = 0 to the echo. See the module docstring for the fields."""
@@ -809,6 +827,41 @@ class ScannerSequence:
         if G.shape != self.G.shape:
             raise ValueError(f"G must keep the shape {self.G.shape}, got {G.shape}")
         return replace(self, G=G)
+
+    def select(self, rows):
+        """The acquisition restricted to the measurements ``rows`` (an index array into ``range(n_meas)``).
+
+        Every per-measurement field is sliced to them -- ``G``, ``imposed_gradient``, a per-measurement
+        ``background_gradient``, ``encoding``, the concomitant's per-measurement entries and a
+        per-measurement ``gradient_nonlinearity`` -- so each derived quantity of the result (``G_eff``,
+        ``btensor``, ``b``) is the subset's own; the global fields (the RF schedule, the readout, the timing,
+        the gate, the prescription) are unchanged. ``build_spec`` and ``build_record`` record the FULL
+        acquisition's build and are carried unchanged, as provenance rather than an input to a response. What
+        a consumer needs when it reads only some measurements' response -- the analytic pose projection
+        (:func:`~dmipy_replay.replay.pose.analytic_pose_response`), which would otherwise evaluate the whole
+        acquisition once per node and direction and then slice."""
+        rows = np.asarray(rows, dtype=np.int64).reshape(-1)
+        n = self.n_meas
+        if rows.size == 0 or int(rows.min()) < 0 or int(rows.max()) >= n:
+            raise ValueError(f"rows are indices into range({n}), got {rows!r}")
+        if rows.size == n and np.array_equal(rows, np.arange(n)):
+            return self
+        kw = {"G": self.G[rows]}
+        if self.imposed_gradient is not None:
+            kw["imposed_gradient"] = self.imposed_gradient[rows]
+        if self.background_gradient is not None:
+            bg = self.background_gradient
+            kw["background_gradient"] = tuple(bg[int(i)] for i in rows) if len(bg) == n else bg
+        if self.encoding is not None:
+            kw["encoding"] = _select_encoding(self.encoding, rows, n)
+        if self.concomitant is not None:
+            kw["concomitant"] = {
+                k: (tuple(v[int(i)] for i in rows) if isinstance(v, (list, tuple)) and len(v) == n else v)
+                for k, v in self.concomitant.items()}
+        if self.gradient_nonlinearity is not None:
+            gn = self.gradient_nonlinearity
+            kw["gradient_nonlinearity"] = tuple(gn[int(i)] for i in rows) if len(gn) == n else gn
+        return replace(self, **kw)
 
     def __repr__(self):
         enc = f", b={np.array2string(self.encoding.bvalues, precision=3)}" if self.encoding is not None else ""

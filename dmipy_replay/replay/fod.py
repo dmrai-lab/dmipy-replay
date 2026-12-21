@@ -85,10 +85,10 @@ class FOD:
 
     @classmethod
     def watson(cls, kappa, mu=(0.0, 0.0, 1.0), lmax=8):
-        """A Watson distribution about ``mu`` (exact coefficients, :func:`dmipy_analytic.orientation.watson_sh`)."""
-        from dmipy_analytic.orientation import watson_sh
-        mu = np.asarray(mu, np.float64); mu = mu / np.linalg.norm(mu)
-        return cls.native(watson_sh(mu, float(kappa), l_max=lmax), source=f"Watson kappa={kappa:g}")
+        """A Watson distribution about ``mu`` (exact coefficients, :func:`dmipy_replay.replay.so3.watson_sh` --
+        this package's one stable Watson evaluation, which normalizes ``mu`` itself)."""
+        from .so3 import watson_sh
+        return cls.native(watson_sh(mu, kappa, lmax), source=f"Watson kappa={kappa:g}")
 
     @classmethod
     def bingham(cls, frame, kappa, lmax=8):

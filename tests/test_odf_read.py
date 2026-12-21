@@ -454,3 +454,17 @@ def test_bingham_equal_concentrations_are_the_watson_and_its_refusals(cylinder):
         FOD.bingham(np.diag([1.0, 1.0, 2.0]), (1.0, 2.0))
     with pytest.raises(ValueError, match="non-negative"):
         FOD.bingham(frame, (-1.0, 2.0))
+
+
+def test_watson_small_kappa_matches_dense_orientation_quadrature(cylinder):
+    """A Watson at ``kappa = 0.01``: nearly isotropic, but its order-8 ratio is 4.9e-13, and the analytic
+    library's recurrence returns 9.7e-6 there -- seven orders off -- which moved the read by ~6e-7 at
+    b = 3e9. This package's own Watson evaluation must match dense quadrature of the true density."""
+    pytest.importorskip("scipy")
+    pack, axis = cylinder
+    dirs = _dirs()
+    fod = FOD.watson(0.01, MU, lmax=8)
+    r = odfm.odf_read(pack, _build, [3e9], dirs, fod, axis=axis, trunc_tol=1e-12, K=pack.K)
+    w, ew, M = orbit.phase_vectors(pack, _build, [3e9], K=pack.K)
+    q = _watson_quadrature(M[:, 0, :], axis, dirs, MU, 0.01)
+    assert np.max(np.abs(r.per_walker[:8, 0, :] - q)) < 1e-9

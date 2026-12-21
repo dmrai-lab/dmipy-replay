@@ -714,7 +714,7 @@ def pose_series(pack, waveforms, *, tissue=None, scanner=None, pose=None, compar
         t0 = time.perf_counter()
         R_rows = sum(2 * l + 1 for l in l_used)
         l_off = dict(zip(l_used, np.cumsum([0] + [2 * l + 1 for l in l_used[:-1]])))
-        n_bessel = max(l_used) + 24 + int(np.ceil(k_max))
+        n_bessel = so3.miller_start_order(max(l_used), k_max)
         a_nodes = [pc["centre"] + pc["half"] * _cheb_points(pc["N"]) for pc in pieces]
         kap = np.concatenate([np.outer(x_of(pc), an) for pc, an in zip(pieces, a_nodes)], 1)   # (n_w, n_nodes)
         mh = np.concatenate([np.repeat((mu_hat[:, pc["shape"], None, :] if pc["shape"] >= 0 else
@@ -780,7 +780,7 @@ def pose_series(pack, waveforms, *, tissue=None, scanner=None, pose=None, compar
             if not cis:
                 continue
             cols = np.concatenate([np.arange(cpl[(l, ci)].start, cpl[(l, ci)].stop) for ci in cis])
-            gains = {Lc: so3.rayleigh_gain(l) / np.sqrt(2 * Lc + 1) for Lc in Ls}
+            gains = {Lc: so3.rayleigh_block_gain(l, Lc) for Lc in Ls}
             groups[(l, Lam)] = (cis, cols, K_lab3.reshape(2 * l + 1, -1), Ls, lab_sl, body_sl, gains)
         offs_n = {Lc: (offs[Lc], (2 * Lc + 1) * (2 * (so3._n_cols(Lc, keep_n) // 2) + 1)) for Lc in offs}
         if kind == "torch":

@@ -45,6 +45,7 @@ __all__ = ["sphere_quadrature",
            "n_so3_coeffs", "so3_index", "so3_design", "haar_design", "haar_rotations",
            "so3_quadrature",
            "density_coeffs", "delta_coeffs", "axis_density_coeffs", "axis_coeffs", "watson_coeffs",
+           "watson_sh", "watson_zonal_ratios",
            "bingham_coeffs",
            "project", "quadrature_design", "oversampled_design", "truncate_coeffs", "energy", "evaluate",
            "clebsch_gordan", "coupling", "rotations_from_quaternions", "rotate_coeffs", "rotation_of",
@@ -73,28 +74,60 @@ def sphere_quadrature(n_theta, n_phi):
 
 
 # ------------------------------------------------------------------ layout
-def spherical_jn_all(L, x, extra=24):
+@dataclass(frozen=True)
+class MillerConstants:
+    """The constants of the downward (Miller) recurrence that computes the spherical Bessel functions, shared
+    by the host (:func:`spherical_jn_all`) and the device kernels (:mod:`dmipy_replay.replay.pose_device`) so
+    that all three run one recurrence: ``extra`` orders above the wanted band the downward pass starts at,
+    ``seed`` the tiny value ``j_N`` starts from, ``rescale_at`` / ``rescale_by`` the overflow guard (a value
+    about to overflow is rescaled where it stands and the rescalings are undone at the end), and ``small_x``
+    below which an argument is read as zero (``j_0 = 1``, every other order 0). The float32 devices take the
+    smaller thresholds their dtype's range allows; the recurrence itself is the same."""
+
+    extra: int
+    seed: float
+    rescale_at: float
+    rescale_by: float
+    small_x: float
+
+
+MILLER_F64 = MillerConstants(extra=24, seed=1e-30, rescale_at=1e200, rescale_by=1e-200, small_x=1e-12)
+"""The host recurrence's constants (float64)."""
+
+MILLER_F32 = MillerConstants(extra=24, seed=1e-30, rescale_at=1e18, rescale_by=1e-18, small_x=1e-6)
+"""The device kernels' constants (float32, whose range reaches only about 1e38)."""
+
+
+def miller_start_order(L, x_max, extra=MILLER_F64.extra):
+    """The order the downward recurrence starts at for a band ``L`` and the largest argument ``x_max``:
+    ``L + extra + ceil(x_max)`` -- far enough above the band that the downward pass has converged to the
+    minimal solution before it reaches the wanted orders."""
+    return int(L) + int(extra) + int(np.ceil(abs(float(x_max))))
+
+
+def spherical_jn_all(L, x, extra=MILLER_F64.extra):
     """``j_0(x) .. j_L(x)`` for every entry of ``x``, ``(L+1,) + x.shape``, by the downward (Miller) recurrence
     started ``extra`` orders above ``L`` and normalised to ``j_0 = sin x / x``, or to ``j_1`` where ``|j_1| > |j_0|``
     (near a zero of ``j_0``): stable for every order and argument, exact to 1e-12 against scipy, and one pass
-    instead of one call per order."""
+    instead of one call per order. Its constants are :data:`MILLER_F64`, shared with the device kernels."""
     x = np.asarray(x, np.float64)
     L = int(L)
-    N = L + int(extra) + int(np.ceil(np.abs(x).max())) if x.size else L + int(extra)
-    small = np.abs(x) < 1e-12
+    c = MILLER_F64
+    N = miller_start_order(L, np.abs(x).max() if x.size else 0.0, extra)
+    small = np.abs(x) < c.small_x
     xs = np.where(small, 1.0, x)
-    hi, lo = np.zeros_like(xs), np.full_like(xs, 1e-30)           # j_{N+1} := 0, j_N := tiny, then downward
+    hi, lo = np.zeros_like(xs), np.full_like(xs, c.seed)           # j_{N+1} := 0, j_N := tiny, then downward
     out = np.empty((L + 1,) + x.shape, np.float64)
     for l in range(N, -1, -1):
         cur = (2 * l + 3) / xs * lo - hi                            # j_l = (2l+3)/x j_{l+1} - j_{l+2}
         hi, lo = lo, cur
         if l <= L:
             out[l] = cur
-        m = np.abs(cur) > 1e200                                     # rescale before it overflows; the ratio is what matters
+        m = np.abs(cur) > c.rescale_at                             # rescale before it overflows; the ratio is what matters
         if m.any():
-            hi = np.where(m, hi * 1e-200, hi); lo = np.where(m, lo * 1e-200, lo)
+            hi = np.where(m, hi * c.rescale_by, hi); lo = np.where(m, lo * c.rescale_by, lo)
             if l <= L:
-                out[l:] = np.where(m[None, ...], out[l:] * 1e-200, out[l:])
+                out[l:] = np.where(m[None, ...], out[l:] * c.rescale_by, out[l:])
     # normalised on j_0 = sin x / x, or on j_1 = sin x / x^2 - cos x / x where j_0 is the smaller: at a zero of j_0
     # the ratio j_0 / out_0 is a rounding over a rounding (#604)
     j0 = np.where(small, 1.0, np.sin(xs) / xs)
@@ -128,6 +161,13 @@ def funk_hecke_scale(l):
 def rayleigh_gain(l):
     """The common Rayleigh factor before basis normalization."""
     return 4 * np.pi * (1j ** l)
+
+
+def rayleigh_block_gain(l, Lc):
+    """The Rayleigh gain of the gradient order ``l`` read in the orthonormal basis of the coupled order ``Lc``:
+    ``4 pi i^l / sqrt(2 Lc + 1)`` -- the normalization the assembly applies when an order-``l`` body is placed
+    in a coupled order-``Lc`` block (:func:`rayleigh_gain` before the basis normalization)."""
+    return rayleigh_gain(l) / np.sqrt(2 * int(Lc) + 1)
 
 
 def rayleigh_body(bessel, angular, weight):
@@ -486,17 +526,93 @@ def axis_coeffs(direction, lmax, nmax=None, frame_axis=(0.0, 0.0, 1.0)):
     return axis_density_coeffs(harmonics.real_sh(int(lmax), n[None, :], full=True)[0], lmax, nmax, frame_axis)
 
 
+_WATSON_ASYMPTOTE_KAPPA = 700.0
+"""Past this concentration :func:`watson_zonal_ratios` takes the saddle-point asymptote: summing the series'
+``O(kappa)`` terms would cost more than the asymptote's ``O(1/kappa^2)`` relative error, as the analytic
+library's own form does at the same cutoff."""
+
+
+@functools.lru_cache(maxsize=1024)
+def watson_zonal_ratios(kappa, l_max):
+    """``r_l = J_l(kappa) / J_0(kappa)`` for the even orders ``l <= l_max`` of a Watson distribution, with
+    ``J_l(kappa) = int_{-1}^{1} P_l(t) exp(kappa t^2) dt``.
+
+    The ratios are summed as a power series in ``kappa`` whose every term is positive --
+
+        J_l = sum_{n >= l/2} kappa^n / n! * M(l, 2n),      M(l, m) = int_{-1}^{1} P_l(t) t^m dt,
+
+    with ``M(l, m) = m! / (2^l (m - l)!) * Gamma((m - l)/2 + 1/2) / Gamma((m - l)/2 + l + 3/2)`` for ``m >= l``
+    and ``m - l`` even (Rodrigues' formula, integrated by parts) -- so no cancellation occurs at any
+    concentration, and the sum is scaled in log space so no term overflows. The analytic library's erfi
+    recurrence computes the same ratios in the unstable direction at small ``kappa``: at ``kappa = 0.01`` its
+    order-8 ratio is seven orders of magnitude off. Past ``kappa = 700`` the saddle-point asymptote
+    ``r_l = 1 - l (l + 1) / (4 kappa)`` is used instead (relative error ``O(1/kappa^2)``).
+
+    ``kappa`` is a finite non-negative concentration (a girdle is not here) and ``l_max`` a non-negative even
+    order; both are refused by name.
+    """
+    kappa = float(kappa)
+    l_max = int(l_max)
+    if not np.isfinite(kappa) or kappa < 0.0:
+        raise ValueError(f"the Watson concentration is a finite non-negative number, got {kappa!r}")
+    if l_max < 0 or l_max % 2:
+        raise ValueError(f"the Watson band is a non-negative even order, got {l_max}")
+    n_levels = l_max // 2 + 1
+    if kappa == 0.0:
+        r = np.zeros(n_levels)
+        r[0] = 1.0
+        return r
+    if kappa > _WATSON_ASYMPTOTE_KAPPA:
+        r = np.zeros(n_levels)
+        r[0] = 1.0
+        for m in range(1, n_levels):
+            l = 2 * m
+            r[m] = 1.0 - l * (l + 1) / (4.0 * kappa)
+        return r
+    gammaln = need("scipy.special").gammaln               # the pose extra
+    # enough terms that the tail past the series' peak (n ~ kappa) is far below float64's rounding
+    n_hi = int(np.ceil(kappa + 12.0 * np.sqrt(kappa) + 60.0)) + l_max // 2
+    ns = np.arange(n_hi + 1, dtype=np.float64)
+    base = ns * np.log(kappa) - gammaln(ns + 1.0)          # log(kappa^n / n!)
+    log_terms = []
+    for l in range(0, l_max + 1, 2):
+        n0 = l // 2
+        m = 2.0 * ns[n0:]
+        s = 0.5 * (m - l)
+        log_moment = (gammaln(m + 1.0) - l * np.log(2.0) - gammaln(m - l + 1.0)
+                      + gammaln(s + 0.5) - gammaln(s + l + 1.5))
+        log_terms.append(base[n0:] + log_moment)
+    top = max(t.max() for t in log_terms)
+    sums = np.array([np.exp(t - top).sum() for t in log_terms])
+    return sums / sums[0]
+
+
+def watson_sh(mu, kappa, l_max):
+    """The Watson distribution about ``mu`` as compact even-order real SH coefficients in the required basis
+    (:func:`dmipy_analytic.harmonics.real_sh`): ``c_l^m = Y_l^m(mu) r_l(kappa)`` with the stable zonal ratios
+    of :func:`watson_zonal_ratios`. This is this package's one Watson evaluation -- :func:`watson_coeffs`,
+    :meth:`~dmipy_replay.replay.fod.FOD.watson` and the phantom's Watson field all read it -- so a
+    concentration is evaluated once, stably, everywhere. ``mu`` is normalized here, once."""
+    r = watson_zonal_ratios(kappa, l_max)                   # validates kappa and the even band by name
+    l_max = int(l_max)
+    mu = np.asarray(mu, np.float64).reshape(3)
+    n = float(np.linalg.norm(mu))
+    if not np.all(np.isfinite(mu)) or n == 0.0:
+        raise ValueError(f"the Watson mean direction is a finite non-zero 3-vector, got {mu!r}")
+    Y = harmonics.real_sh(l_max, (mu / n)[None, :])[0]
+    r_per = np.repeat(r, 2 * np.arange(0, l_max + 1, 2) + 1)
+    return Y * r_per
+
+
 def watson_coeffs(kappa, mu=(0.0, 0.0, 1.0), lmax=8, nmax=None, frame_axis=(0.0, 0.0, 1.0)):
     """Watson dispersion about ``mu``: one concentration, no preferred azimuth.
 
-    The harmonic coefficients are exact (:func:`dmipy_analytic.orientation.watson_sh`), so this is
-    the analytic form mapped onto the group rather than a density sampled on a grid.
+    The harmonic coefficients are exact (:func:`watson_sh`, this package's one stable Watson evaluation), so
+    this is the analytic form mapped onto the group rather than a density sampled on a grid.
     """
-    from dmipy_analytic.orientation import watson_sh
-    mu = np.asarray(mu, np.float64); mu = mu / np.linalg.norm(mu)
     # an axis density has only even orders, and the analytic forms are written in that layout, so the harmonic
     # order rounds down to even while the SO(3) band it is embedded in stays as asked
-    return axis_density_coeffs(watson_sh(mu, float(kappa), l_max=2 * (int(lmax) // 2)), lmax, nmax, frame_axis)
+    return axis_density_coeffs(watson_sh(mu, kappa, 2 * (int(lmax) // 2)), lmax, nmax, frame_axis)
 
 
 def bingham_coeffs(frame, kappa, lmax=8, nmax=None, roll_kappa=0.0, frame_axis=(0.0, 0.0, 1.0)):

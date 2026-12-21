@@ -427,6 +427,41 @@
    "reason": "The closed-form axis lift removes the roundoff of projecting a roll average on a rotation grid.",
    "version": "unreleased",
    "atol": 1e-12
+  },
+  {
+   "group": "g01_so3",
+   "key": "FOD/watson",
+   "reason": "The Watson coefficients come from this package's own evaluation (so3.watson_sh): a positive-term series that is stable at small kappa where the analytic library's recurrence loses every digit, with the mean direction normalized once; the last bits move.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g01_so3",
+   "key": "FOD/watson/evaluate",
+   "reason": "The Watson coefficients come from this package's own evaluation (so3.watson_sh): a positive-term series that is stable at small kappa where the analytic library's recurrence loses every digit, with the mean direction normalized once; the last bits move.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g01_so3",
+   "key": "FOD/from_sh/descoteaux07/False",
+   "reason": "The Watson coefficients come from this package's own evaluation (so3.watson_sh): a positive-term series that is stable at small kappa where the analytic library's recurrence loses every digit, with the mean direction normalized once; the last bits move.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g01_so3",
+   "key": "FOD/from_sh/tournier07/False",
+   "reason": "The Watson coefficients come from this package's own evaluation (so3.watson_sh): a positive-term series that is stable at small kappa where the analytic library's recurrence loses every digit, with the mean direction normalized once; the last bits move.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g01_so3",
+   "key": "FOD/from_sh/tournier07/True",
+   "reason": "The Watson coefficients come from this package's own evaluation (so3.watson_sh): a positive-term series that is stable at small kappa where the analytic library's recurrence loses every digit, with the mean direction normalized once; the last bits move.",
+   "version": "unreleased",
+   "atol": 1e-12
   }
  ]
 }

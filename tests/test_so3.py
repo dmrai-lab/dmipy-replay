@@ -121,3 +121,87 @@ def test_two_real_wigner_blocks_multiply_through_the_coupling_tables():
         for r in range(Rs.shape[0]):
             prod = sum(K[L] @ BL[L][r] @ K[L].conj().T for L in K)
             np.testing.assert_allclose(prod, np.kron(B1[r], B2[r]), atol=1e-12)
+
+
+def test_the_watson_ratios_are_stable_at_small_kappa():
+    """The analytic library's erfi recurrence computes the Watson zonal ratios in the unstable direction at
+    small kappa -- at ``kappa = 0.01`` its order-8 ratio is seven orders of magnitude off -- so this package
+    evaluates them itself (:func:`so3.watson_zonal_ratios`), as a power series whose every term is positive.
+    The oracle here is independent: the moments ``int P_l(t) t^m dt`` computed EXACTLY in rational arithmetic
+    from the Legendre polynomials' integer coefficients, and a Gauss-Legendre quadrature at a moderate kappa
+    where nothing cancels."""
+    from fractions import Fraction
+
+    def legendre_poly(l):
+        """``P_l`` as a list of exact rational coefficients, by the three-term recurrence."""
+        p0, p1 = [Fraction(1)], [Fraction(0), Fraction(1)]
+        if l == 0:
+            return p0
+        for k in range(1, l):
+            nxt = [Fraction(0)] * (len(p1) + 1)
+            for i, c in enumerate(p1):
+                nxt[i + 1] += (2 * k + 1) * c
+            for i, c in enumerate(p0):
+                nxt[i] -= k * c
+            p0, p1 = p1, [c / (k + 1) for c in nxt]
+        return p1
+
+    def moment(l, m):
+        """``int_{-1}^{1} P_l(t) t^m dt``, exactly (zero unless m >= l and m - l is even)."""
+        if m < l or (m - l) % 2:
+            return Fraction(0)
+        return sum(c * Fraction(2, m + i + 1) for i, c in enumerate(legendre_poly(l)) if (m + i) % 2 == 0)
+
+    def ratios_oracle(kappa, l_max):
+        import math
+        out = []
+        for l in range(0, l_max + 1, 2):
+            s = 0.0
+            for n in range(l // 2, 400):
+                term = kappa ** n / math.factorial(n) * float(moment(l, 2 * n))
+                s += term
+                if n > kappa + 20 and term < 1e-20 * max(s, 1e-300):
+                    break
+            out.append(s)
+        return np.array(out) / out[0]
+
+    for kappa in (1e-4, 1e-2, 0.1, 1.0):
+        got = so3.watson_zonal_ratios(kappa, 8)
+        want = ratios_oracle(kappa, 8)
+        np.testing.assert_allclose(got, want, rtol=1e-9, atol=0.0)
+
+    # a quadrature oracle at a moderate kappa, where the integrand does not cancel
+    x, w = np.polynomial.legendre.leggauss(400)
+    e = np.exp(3.0 * x ** 2)
+    J = np.array([(w * e * np.polynomial.legendre.legval(x, [0] * l + [1])).sum() for l in range(0, 9, 2)])
+    np.testing.assert_allclose(so3.watson_zonal_ratios(3.0, 8), J / J[0], rtol=1e-9, atol=0.0)
+
+    # past kappa = 700 the saddle-point asymptote, as the analytic library states it
+    k = 1000.0
+    want = np.array([1.0] + [1.0 - l * (l + 1) / (4.0 * k) for l in range(2, 9, 2)])
+    np.testing.assert_array_equal(so3.watson_zonal_ratios(k, 8), want)
+
+    # and the refusals, by name
+    with pytest.raises(ValueError, match="non-negative"):
+        so3.watson_zonal_ratios(-1.0, 8)
+    with pytest.raises(ValueError, match="even order"):
+        so3.watson_zonal_ratios(1.0, 7)
+    with pytest.raises(ValueError, match="non-zero"):
+        so3.watson_sh((0.0, 0.0, 0.0), 1.0, 8)
+
+
+def test_the_watson_coefficients_at_small_kappa_are_the_stable_ones():
+    """End to end through the one Watson home: ``FOD.watson`` and ``so3.watson_coeffs`` read
+    :func:`so3.watson_sh`, whose small-kappa ratios are the stable series, not the analytic library's
+    unstable recurrence (which returns 9.7e-6 where the true order-8 ratio at kappa = 0.01 is 4.9e-13)."""
+    mu = np.array([0.6, 0.0, 0.8])
+    mu = mu / np.linalg.norm(mu)
+    r = so3.watson_zonal_ratios(0.01, 8)
+    assert abs(r[4] - 4.88e-13) < 1e-14                      # the true order-8 ratio, not the recurrence's 9.7e-6
+    fod = FOD.watson(0.01, mu, lmax=8)
+    Y = harmonics.real_sh(8, mu[None, :])[0]
+    r_per = np.repeat(r, 2 * np.arange(0, 9, 2) + 1)
+    np.testing.assert_allclose(fod.coeffs, Y * r_per, rtol=0, atol=1e-18)
+    c = so3.watson_coeffs(0.01, mu=mu, lmax=8, nmax=0)
+    assert abs(c[0] - 1.0) < 1e-12                           # a density integrates to one
+    assert np.all(np.isfinite(c))

@@ -16,8 +16,9 @@ only the kernel's even orders enter -- equivalently, an axis density sees the ke
 ``(K_w(t) + K_w(-t)) / 2``. One code path therefore serves every ODF in SH form: a Watson
 (:meth:`~dmipy_replay.replay.fod.FOD.watson`), a Bingham (:meth:`~dmipy_replay.replay.fod.FOD.bingham`), a
 measured FOD (:meth:`~dmipy_replay.replay.fod.FOD.native`, :meth:`FOD.from_sh`), the isotropic powder
-(:meth:`FOD.isotropic`). The ODF coefficients come from dmipy-analytic's own forms (``watson_sh``,
-``bingham_sh``) through :mod:`dmipy_replay.replay.fod`; nothing here re-implements them.
+(:meth:`FOD.isotropic`). The ODF coefficients come from the package's own forms -- the Watson from
+:func:`dmipy_replay.replay.so3.watson_sh` (this package's one stable evaluation), the Bingham from
+dmipy-analytic's ``bingham_sh`` -- through :mod:`dmipy_replay.replay.fod`; nothing here re-implements them.
 
 The model the read serves, stated once here: a voxel that is a mixture of coherent parallel sub-bundles at
 axes ``u ~ p`` with no exchange between sub-bundles (equivalently, isolated impermeable pores, each walker
