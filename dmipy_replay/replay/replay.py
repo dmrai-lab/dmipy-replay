@@ -1313,7 +1313,7 @@ class ReplayPack:
 
     def walker_signals(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None,
                        b1_scale=None, off_resonance_T=None, tol=PLAN_TOL, K=None, modes=None,
-                       T2_b=None, T1_b=None, delta_omega_b=None, _band_checked=False):
+                       T2_b=None, T1_b=None, delta_omega_b=None, axial_diffusion=False, _band_checked=False):
         """The replay **before the ensemble mean**: ``(w, ew, E)`` with ``w`` the walkers' statistical weights
         ``(n_w,)``, ``ew`` those weights with the relaxation and surface terms applied, and ``E`` the complex
         signal factor of every walker at every measurement, ``(n_w, n_meas)``.
@@ -1329,19 +1329,40 @@ class ReplayPack:
         (:meth:`replay_bloch`): the transverse magnetisation of each walker at the readout, with the relaxation
         the route applied itself, so ``ew`` is then ``w``. A pack's bound pool is read as :meth:`replay` reads it
         (``T2_b``, ``T1_b``); ``delta_omega_b`` is the RF-aware route's.
+
+        ``axial_diffusion=True`` replaces the stochastic z phase with its conditional Gaussian
+        factor on the pack's physics step grid. It uses the C1 history and the walk's pool
+        diffusivities. The pack must declare the step in ``provenance.axial_diffusion.step_s``
+        and ``increment_law="independent_gaussian"``, certifying free Gaussian z increments
+        independent of the transverse path given the history. An active transverse-only
+        susceptibility field stays in the phase through the ordinary field contraction.
+        For a compartment selection the returned weights outside the selection are zero.
         """
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
         view = self._at_tissue(tissue)
         if view is not self:
             return view.walker_signals(waveform, tissue=tissue, scanner=scanner, orientation=orientation,
                                        compartment=compartment, b1_scale=b1_scale, off_resonance_T=off_resonance_T,
-                                       tol=tol, K=K, modes=modes, T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b, _band_checked=_band_checked)
+                                       tol=tol, K=K, modes=modes, T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b,
+                                       axial_diffusion=axial_diffusion, _band_checked=_band_checked)
+        if axial_diffusion and (b1_scale is not None or off_resonance_T is not None):
+            raise ValueError("axial_diffusion: the conditional phase needs the scalar replay route")
         if b1_scale is None and off_resonance_T is None:
             with _host_dither.serving("ReplayPack.walker_signals"):
                 P = self._prepare(waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
                                   read=dict(tol=tol, K=K, modes=modes), T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b, _band_checked=_band_checked)
+                w = P["w"]
+                if axial_diffusion:
+                    from .orbit import _axial_factor
+
+                    axial = _axial_factor(self.meta, P, waveform, field_active=_field_term_active(P))
+                    P["G_eff_wf"] = P["G_eff_wf"].copy()
+                    P["G_eff_wf"][..., 2] = 0.0
+                    P["position_axes"] = (0, 1)
+                    w, _ = self._select(compartment, w, P["norm"], w, P["ch"], P["n_w"])
                 E = _dither_corrected_signal(self._walker_phases(P, waveform), P, waveform)
-            w = np.asarray(self.spin_weights, np.float64)
+                if axial_diffusion:
+                    E = E * axial
             return w, P["pathway"] * P["ew"], planned(E, P["plan"])
         E = self.replay_bloch(waveform, b1_scale=b1_scale, off_resonance_T=off_resonance_T, tissue=tissue, scanner=scanner,
                               orientation=orientation, compartment=compartment, complex_signal=True, per_walker=True,
@@ -2550,6 +2571,7 @@ def _band_phase(P, W=None):
         return np.zeros((n_w, P["G_eff_wf"].shape[0]))            # no gradient: every walker's phase is zero, no band is read
     phi = None
     K_use = P.get("K_use")
+    axes = P.get("position_axes")
     for seg, t0, T_s in P["windows"]:
         if W is not None:
             W_s = W
@@ -2557,9 +2579,11 @@ def _band_phase(P, W=None):
         else:
             K_s = seg.K if K_use is None else K_use
             Wp = _band_projection(P, T_s, K_s, t0)
+            if axes is not None:
+                Wp = Wp[..., axes]
             W_s = (GAMMA * Wp).reshape(Wp.shape[0], -1).T
-            C = read_position_coeffs(seg.arrays, dtype=np.float64, bands=K_use)           # the planned prefix: K_use + 2 entries
-        phi_s = C.reshape(n_w, C.shape[1] * 3) @ W_s
+            C = read_position_coeffs(seg.arrays, axes=axes, dtype=np.float64, bands=K_use)
+        phi_s = C.reshape(n_w, C.shape[1] * C.shape[2]) @ W_s
         phi = phi_s if phi is None else phi + phi_s
     return phi
 

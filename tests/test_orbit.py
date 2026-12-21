@@ -217,9 +217,7 @@ def test_a_refocused_read_has_no_field_term_and_is_served():
 
 def _se(w, z):
     """Standard error of ``sum(w z) / sum(w)`` (complex ``z``: the root of the summed variances)."""
-    w = np.asarray(w, float)
-    zbar = (w * z).sum() / w.sum()
-    return float(np.sqrt((np.abs(w * (z - zbar)) ** 2).sum()) / w.sum())
+    return float(orbit.walker_estimate(w, w, z).se)
 
 
 def test_isolated_cylinder_j0_read_against_the_matrix_method():
@@ -278,3 +276,156 @@ def test_the_orbit_average_keeps_the_expectation_and_lowers_the_variance():
         s_naive, s_sym = _se(ew, naive), _se(ew, sym)
         assert abs((ew * naive).sum() - (ew * sym).sum()) / w.sum() < 5 * s_naive
         assert s_sym < s_naive
+
+
+# ---------------------------------------------------------------- the conditional axial read
+
+AXIAL_STEP = 0.0005
+AXIAL_D = np.array([0.6e-9, 2.4e-9, 0.0])
+
+
+@pytest.fixture
+def axial_pack():
+    directory = DATA / "axial_diffusion"
+    digest, filename = (directory / "SHA256SUMS").read_text().split()
+    assert filename == "isolated.rpk"
+    path = directory / filename
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+    return dr.read_rpk(path, allow_uncertified=True)
+
+
+def _axial_gradient(direction=(0.4, 0.0, 0.8), sample=AXIAL_STEP):
+    from dmipy_replay.acquisition.scanner_sequence import ScannerSequence
+
+    shape = np.array([0, 1, 1, -1, -1, 0, 0, 0], np.float64)
+    g = (0.25 * shape[:, None] * np.asarray(direction))
+    return ScannerSequence(G=np.concatenate([g, np.zeros((1, 3))])[None], dt=sample, family="gre")
+
+
+def _discrete_weights(waveform):
+    # For gradients constant on each physics step, summation by parts of the
+    # trapezoidal position phase gives these increment weights.
+    g = waveform.G_eff[0, :-1, 2].astype(float)
+    q = np.r_[0., np.cumsum(g) * AXIAL_STEP]
+    return (q[:-1] + q[1:]) / 2
+
+
+@pytest.mark.parametrize("field_on", [False, True])
+def test_axial_z_matches_gaussian_walk_with_transverse_and_field_phase(axial_pack, field_on):
+    from dataclasses import replace
+
+    from dmipy_analytic.constants import GAMMA
+    from dmipy_replay.acquisition.scanners import ScannerLimits
+
+    pack = axial_pack
+    wf, transverse = _axial_gradient(), _axial_gradient((0.4, 0, 0))
+    read = dict(compartment=1, K=pack.K)
+    if field_on:
+        scanner = replace(ScannerLimits.of("connectom"), field_T=7.0, b0_axis=(1, 0, 0))
+        read.update(tissue=dr.Tissue(chi_iso=-3e-7, chi_aniso=-5e-7), scanner=scanner)
+        _, _, no_field = pack.walker_phases(transverse, compartment=1, K=pack.K)
+        _, _, with_field = pack.walker_phases(transverse, **read)
+        assert np.max(np.abs(with_field - no_field)) > 1e-3
+    assert pack.field_term_active(wf, **read) == field_on
+
+    _, _, xy = pack.walker_signals(transverse, **read)
+    q = _discrete_weights(wf)
+    expected = xy[:, 0] * np.exp(-AXIAL_D[1] * GAMMA ** 2 * AXIAL_STEP * (q @ q))
+    w, ew, actual = pack.walker_signals(wf, axial_diffusion=True, **read)
+    lumen = w > 0
+    np.testing.assert_allclose(actual[lumen, 0], expected[lumen], atol=2e-14, rtol=0)
+    target = orbit.walker_estimate(w, ew, actual)
+
+    # The writer-made pack retains the same transverse and field phases
+    # together with its independent Gaussian z increments.
+    _, _, stochastic = pack.walker_signals(wf, **read)
+    paired = orbit.walker_estimate(w, ew, stochastic - actual)
+    assert abs(paired.value[0]) < 5 * paired.se[0]
+    assert target.se[0] < orbit.walker_estimate(w, ew, stochastic).se[0]
+
+
+def test_axial_z_uses_each_impermeable_walkers_diffusivity(axial_pack):
+    from dmipy_analytic.constants import GAMMA
+    from dmipy_replay.replay.compression import occupancy_events
+
+    pack = axial_pack
+    col, = pack.meta["compression"]["channels"]["compartment"]["columns"]
+    labels, _ = occupancy_events(pack.arrays, col)
+    assert set(labels) == {0, 1}
+    wf = _axial_gradient((0, 0, 1))
+    w, ew, actual = pack.walker_signals(wf, axial_diffusion=True, K=pack.K)
+    q = _discrete_weights(wf)
+    want = np.exp(-AXIAL_D[labels] * GAMMA ** 2 * AXIAL_STEP * (q @ q))
+    np.testing.assert_allclose(actual[:, 0], want, atol=2e-14, rtol=0)
+    got = orbit.axial_diffusion(pack, wf, K=pack.K)
+    assert got.value[0] == pytest.approx((ew * want).sum() / w.sum())
+    assert got.se[0] > 0
+
+
+def test_axial_z_uses_the_pool_at_the_start_of_each_physics_step(axial_pack):
+    from copy import deepcopy
+
+    from dmipy_analytic.constants import GAMMA
+
+    source, meta = axial_pack, deepcopy(axial_pack.meta)
+    meta["substrate"]["walls"][0]["permeability"] = {"in_to_out": 1e-5, "out_to_in": 1e-5}
+    col, = meta["compression"]["channels"]["compartment"]["columns"]
+    col["kind"] = "events"
+    switch = 3 + np.arange(source.n_walkers) % 2
+    arrays = dict(source.arrays)
+    arrays.pop("comp_static")
+    arrays.update(comp_events_offsets=2 * np.arange(source.n_walkers + 1),
+                  comp_events_t=np.column_stack([np.zeros_like(switch), switch * AXIAL_STEP]).ravel(),
+                  comp_events_label=np.tile(np.array([1, 2], np.int8), source.n_walkers))
+    pack = dr.ReplayPack(arrays, meta)
+    wf = _axial_gradient((0, 0, 1))
+    _, _, actual = pack.walker_signals(wf, axial_diffusion=True, K=pack.K)
+    q = _discrete_weights(wf)
+    D = np.where(np.arange(len(q))[None, :] < switch[:, None], AXIAL_D[1], AXIAL_D[2])
+    np.testing.assert_allclose(actual[:, 0], np.exp(-GAMMA ** 2 * AXIAL_STEP * (D @ q**2)), rtol=0, atol=2e-14)
+
+
+def test_axial_z_refuses_an_undeclared_grid_and_a_curved_fibre(axial_pack):
+    from copy import deepcopy
+
+    wf = _axial_gradient()
+    meta = deepcopy(axial_pack.meta)
+    del meta["provenance"]["axial_diffusion"]
+    pack = dr.ReplayPack(axial_pack.arrays, meta)
+    with pytest.raises(ValueError, match="axial_diffusion.*Gaussian"):
+        pack.walker_signals(wf, axial_diffusion=True, K=pack.K)
+    meta = deepcopy(axial_pack.meta)
+    meta["substrate"]["walls"][0]["surface"]["kind"] = "swept_polyline"
+    pack = dr.ReplayPack(axial_pack.arrays, meta)
+    with pytest.raises(ValueError, match="straight.*cylinder"):
+        pack.walker_signals(wf, axial_diffusion=True, K=pack.K)
+
+
+def test_axial_z_integrates_waveform_knots_inside_a_physics_step(axial_pack):
+    from dmipy_analytic.constants import GAMMA
+
+    # The waveform's knots are twice as fine as the walk's Gaussian increments.
+    # Integrate the phase response to a unit increment by the trapezoid on
+    # every held-gradient interval. Each ramp is linear on those intervals.
+    wf = _axial_gradient((0, 0, 1), sample=AXIAL_STEP / 2)
+    times = np.arange(wf.n_t) * wf.dt
+    start = times[:-1:2]
+    response = np.clip((times[:, None] - start) / AXIAL_STEP, 0.0, 1.0)
+    weights = (wf.G_eff[0, :-1, 2] @ (response[:-1] + response[1:])) * (wf.dt / 2)
+    expected = np.exp(-AXIAL_D[1] * GAMMA ** 2 * AXIAL_STEP * (weights @ weights))
+    assert axial_pack.dt != AXIAL_STEP
+    got = orbit.axial_diffusion(axial_pack, wf, compartment=1, K=axial_pack.K, alpha=0.05)
+    np.testing.assert_allclose(got.value, [expected], atol=2e-14, rtol=0)
+    assert got.se[0] < 2e-15
+    assert 0 < got.bound[0] < 0.1
+
+
+def test_axial_z_refuses_an_active_field_without_a_transverse_source(axial_pack):
+    from copy import deepcopy
+
+    meta = deepcopy(axial_pack.meta)
+    meta["compression"]["channels"]["susceptibility_grid"]["source"]["kind"] = "unspecified"
+    pack = dr.ReplayPack(axial_pack.arrays, meta)
+    read = dict(tissue=dr.Tissue(chi_iso=-3e-7), scanner=7.0, K=pack.K)
+    with pytest.raises(ValueError, match="susceptibility-field term.*transverse-only"):
+        pack.walker_signals(_axial_gradient(), axial_diffusion=True, **read)
