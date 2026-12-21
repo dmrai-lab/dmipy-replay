@@ -591,9 +591,11 @@ def vfa_spgr(flip_angles_deg, TR, TE, *, dt, n_dummy, crusher_duration, crusher_
     21:251), where ``Phi = rf_phase_increment_deg`` (117 degrees by default) and pulse ``n`` is the ``n``-th
     excitation of the train, the measured one included. The phase is each event's ``axis_deg``. The crusher
     alone leaves transverse coherence that later pulses rephase; ``rf_phase_increment_deg=0`` gives that
-    gradient-spoiling-only train. The replayed steady state approaches the closed form below, not equals it:
-    the residual is the imperfectly spoiled coherence: under 3 % up to 20 degrees (T2 90 ms, TR 12 ms, 500 dummies),
-    about 12 % at 40 degrees.
+    gradient-spoiling-only train. The steady state approaches the closed form below, not equals it: the
+    residual is the imperfectly spoiled coherence. The figures below come from the static ensemble of the emitted
+    train, not from replay (replay refuses finite T1): T1 800 ms, TE 3 ms, TR 12 ms, T2 90 ms, 500 dummies and
+    2 crusher turns. There the error is under 3 % up to 20 degrees and about 12 % at 40 degrees. It grows with
+    T1: at T1 = 1.6 s the 20-degree error is -4.16 %, beyond that 3 %, so the 3 % bound holds only at T1 = 800 ms.
 
     Choose a positive ``n_dummy`` for the expected T1 and flip angles. For complete spoiling in
     steady state, signal is proportional to ``sin(alpha) * (1 - E1) / (1 - E1*cos(alpha))``
@@ -625,7 +627,8 @@ def vfa_spgr(flip_angles_deg, TR, TE, *, dt, n_dummy, crusher_duration, crusher_
     windows = tuple(((k * n_tr + n_echo) * dt, (k * n_tr + n_echo + n_crusher) * dt) for k in range(n_dummy))
     offset = n_dummy * n_tr
     # Zur quadratic phase: phi_n = phi_(n-1) + n * Phi, one value per excitation, the measured one last
-    phases = np.mod(np.cumsum(np.arange(n_dummy + 1) * phi), 360.0)
+    # the increment is wrapped before it is accumulated, so a huge increment cannot overflow the sum
+    phases = np.mod(np.cumsum(np.arange(n_dummy + 1) * np.mod(phi, 360.0)), 360.0)
     sequences = []
     for angle in flips:
         prep = tuple(RFEvent(k * n_tr * dt, angle, _SPOILED_EXCITATION, axis_deg=float(phases[k]))

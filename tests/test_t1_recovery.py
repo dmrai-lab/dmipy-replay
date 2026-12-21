@@ -252,6 +252,15 @@ def test_vfa_spgr_rf_phase_follows_the_zur_quadratic_schedule():
         dr.vfa_spgr([20], rf_phase_increment_deg=np.nan, **args)
 
 
+@pytest.mark.parametrize("increment", [1e308, -1e308, 117.0 + 360.0 * 1e6, -117.0])
+def test_vfa_spgr_rf_phase_increment_is_wrapped_before_accumulating(increment):
+    args = dict(TR=0.012, TE=TE, dt=DT, n_dummy=6, crusher_duration=0.002, crusher_cycles=2)
+    seq, = dr.vfa_spgr([20], rf_phase_increment_deg=increment, **args)
+    axes = [e.axis_deg for e in seq.rf]
+    assert np.all(np.isfinite(axes))
+    assert axes == pytest.approx(_zur_phases(7, increment % 360.0), abs=1e-6)
+
+
 # The emitted train through the real replay path (the pack route applies the crusher). The pack's walk is 40 ms, so the
 # train is short (7 dummies at TR 5 ms) and T1 is infinite (finite T1 is refused: no longitudinal regrowth), which tests
 # the TRANSVERSE part: the ideal-spoiling prediction at infinite T1 is sin(a) cos(a)^n exp(-TE/T2).
