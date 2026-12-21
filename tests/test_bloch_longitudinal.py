@@ -5,6 +5,7 @@ preparation pulse is followed by a recovery interval while the tissue states a f
 instead (``bloch_longitudinal_recovery``) -- on it the omitted regrowth is the T1 curve itself -- and the served
 cases (no preparation, no interval after it, no finite T1) are pinned here too. A change to the model changes
 these tests and the docstring together."""
+from hashlib import sha256
 from pathlib import Path
 
 import numpy as np
@@ -98,6 +99,16 @@ def test_a_saturation_recovery_with_a_finite_t1_is_refused_by_name():
         _replay_sequence(seq, T1=RECOVERY_T1, T2=RECOVERY_T2)
 
 
+
+def test_vfa_spgr_with_a_finite_t1_is_refused_by_name():
+    protocol = dr.vfa_spgr([5, 15], 0.01, 0.003, dt=H, n_dummy=2, crusher_duration=0.002, crusher_cycles=2)
+    for seq in protocol:
+        with _refused() as exc:
+            _replay_sequence(seq, T1=RECOVERY_T1, T2=RECOVERY_T2)
+        assert exc.value.name == "bloch_longitudinal_recovery"
+        assert np.all(np.isfinite(_replay_sequence(seq, T1=np.inf, T2=RECOVERY_T2)))
+
+
 def test_a_finite_pulse_preparation_is_refused_by_name():
     """The interval runs from the END of a finite preparation pulse to the next pulse."""
     pulse = B1Pulse.adiabatic_hs(0.008, H, peak_b1=22e-6)
@@ -118,10 +129,16 @@ def test_a_per_pool_finite_t1_is_refused_by_name():
                      T1_per_comp=[RECOVERY_T1], T2_per_comp=[RECOVERY_T2])
 
 
-def test_the_pack_route_refuses_the_same_sequence_by_name():
+@pytest.mark.parametrize("family", ["inversion_recovery", "vfa_spgr"])
+def test_the_pack_route_refuses_the_same_sequence_by_name(family):
     """``ReplayPack.replay_bloch`` resolves the tissue's T1 per pool and reaches the one shared terms."""
-    p = dr.read_rpk(Path(__file__).parent / "data" / "cylinder.rpk", allow_uncertified=True)
-    seq = inversion_recovery(0.02, TE=0.004, dt=H)
+    fixture = Path(__file__).parent / "data" / "cylinder.rpk"
+    assert sha256(fixture.read_bytes()).hexdigest() == "c7370ac806261324db3601d6e4622eb87b78a7761f5581ae50446a344f4508a4"
+    p = dr.read_rpk(fixture, allow_uncertified=True)
+    if family == "vfa_spgr":
+        seq, = dr.vfa_spgr([12], 0.01, 0.004, dt=H, n_dummy=2, crusher_duration=0.003, crusher_cycles=1)
+    else:
+        seq = inversion_recovery(0.02, TE=0.004, dt=H)
     tissue = dr.Tissue(T1={"extra": 1.0, "intra": RECOVERY_T1}, T2={"extra": 0.1, "intra": RECOVERY_T2})
     with _refused():
         p.replay_bloch(seq, tissue=tissue)
