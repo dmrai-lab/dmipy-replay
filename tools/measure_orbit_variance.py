@@ -45,7 +45,7 @@ def table(title, rows):
 
 
 def measure(pack, make_naive, make_sym):
-    w, ew, M = orbit.phase_vectors(pack, _build, LADDER, K=pack.K)
+    w, ew, M, _phi = orbit.phase_vectors(pack, _build, LADDER, K=pack.K)
     rows = []
     for k, b in enumerate(LADDER):
         sn, mn = se(ew, make_naive(M[:, k, :]))

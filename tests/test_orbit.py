@@ -163,7 +163,8 @@ def test_phase_vectors_are_the_phases_of_every_direction():
     pack = dr.read_rpk(DATA / "cylinder.rpk", allow_uncertified=True)
     n = np.array([[0.6, 0.0, 0.8], [-0.48, 0.64, 0.6]])
     for bk in (5e8, 2e9):
-        w, ew, M = orbit.phase_vectors(pack, _build, [bk], K=pack.K)           # every band: the default plan follows the ladder's largest b
+        w, ew, M, phi = orbit.phase_vectors(pack, _build, [bk], K=pack.K)      # every band: the default plan follows the ladder's largest b
+        assert phi is None                                                                  # no tissue: no field term
         assert M.shape == (2000, 1, 3)
         _, _, phi = pack.walker_phases(_build(n, np.array([bk, bk])), K=pack.K)
         assert np.max(np.abs(phi - M[:, 0, :] @ n.T)) < 1e-6 * np.max(np.abs(phi))
@@ -197,7 +198,8 @@ def test_the_same_pack_with_the_field_inactive_matches_every_direction():
     read = dict(read, tissue=None)
     assert not pack.field_term_active(_gre_build(np.eye(3), np.full(3, 1e5)), **read)
     n = np.array([[0.6, 0.0, 0.8], [-0.48, 0.64, 0.6]])
-    _, _, M = orbit.phase_vectors(pack, _gre_build, [1e5], **read)
+    _, _, M, phi = orbit.phase_vectors(pack, _gre_build, [1e5], **read)
+    assert phi is None                                                                      # tissue None: no field term
     _, _, phi = pack.walker_phases(_gre_build(n, np.array([1e5, 1e5])), **read)
     assert np.max(np.abs(phi)) > 0 and np.max(np.abs(phi - M[:, 0, :] @ n.T)) < 1e-6 * np.max(np.abs(phi))
 
@@ -208,7 +210,8 @@ def test_a_refocused_read_has_no_field_term_and_is_served():
     short = lambda d, b: dr.pgse(d, 0.0005, 0.002, bvalues=b, n_t=200)     # inside the field pack's 7 ms window
     assert not pack.field_term_active(short(np.eye(3), np.full(3, 1e5)), **read)
     n = np.array([[0.6, 0.0, 0.8]])
-    _, _, M = orbit.phase_vectors(pack, short, [1e5], **read)
+    _, _, M, phi = orbit.phase_vectors(pack, short, [1e5], **read)
+    assert phi is None                                                                      # refocused: no field term
     _, _, phi = pack.walker_phases(short(n, np.array([1e5])), **read)
     assert np.max(np.abs(phi - M[:, 0, :] @ n.T)) < 1e-6 * np.max(np.abs(phi))
 
@@ -230,7 +233,7 @@ def test_isolated_cylinder_j0_read_against_the_matrix_method():
     assert surf["kind"] == "cylinder" and surf["axis"] == [0.0, 0.0, 1.0]
     radius, D = surf["radius"], pack.meta["walk_params"]["diffusivity"]
     b = np.array([1.5e9, 3e9])
-    w, ew, M = orbit.phase_vectors(pack, _build, b, K=pack.K)
+    w, ew, M, _phi = orbit.phase_vectors(pack, _build, b, K=pack.K)
     for k, bk in enumerate(b):
         g = np.asarray(_build(np.eye(3)[[0]], b[k:k + 1]).G_eff)[0, :, 0]            # the perpendicular profile at this b
         dt = _build(np.eye(3)[[0]], b[k:k + 1]).dt
@@ -255,7 +258,7 @@ def test_isolated_sphere_sinc_read_against_the_matrix_method():
     radius = pack.meta["substrate"]["walls"][0]["surface"]["radius"]
     assert pack.meta["substrate"]["walls"][0]["surface"]["kind"] == "sphere"
     b = np.array([4e9, 1e10])
-    w, ew, M = orbit.phase_vectors(pack, _build, b, K=pack.K)
+    w, ew, M, _phi = orbit.phase_vectors(pack, _build, b, K=pack.K)
     for k in range(len(b)):
         g = np.asarray(_build(np.eye(3)[[0]], b[k:k + 1]).G_eff)[0, :, 0]
         dt = _build(np.eye(3)[[0]], b[k:k + 1]).dt
@@ -271,7 +274,7 @@ def test_the_orbit_average_keeps_the_expectation_and_lowers_the_variance():
     pytest.importorskip("scipy")
     pack = dr.read_rpk(DATA / "cylinder.rpk", allow_uncertified=True)
     b = np.array([1e9, 3e9])
-    w, ew, M = orbit.phase_vectors(pack, _build, b, K=pack.K)
+    w, ew, M, _phi = orbit.phase_vectors(pack, _build, b, K=pack.K)
     for k in range(len(b)):
         naive = np.exp(1j * M[:, k, 0])
         sym = orbit.axial_orbit(M[:, k, :], np.pi / 2, axis=(0.0, 0.0, 1.0))
