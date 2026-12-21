@@ -362,10 +362,8 @@ def test_axial_z_uses_each_impermeable_walkers_diffusivity(axial_pack):
     assert got.se[0] > 0
 
 
-def test_axial_z_uses_the_pool_at_the_start_of_each_physics_step(axial_pack):
+def _axial_event_pack(axial_pack):
     from copy import deepcopy
-
-    from dmipy_analytic.constants import GAMMA
 
     source, meta = axial_pack, deepcopy(axial_pack.meta)
     meta["substrate"]["walls"][0]["permeability"] = {"in_to_out": 1e-5, "out_to_in": 1e-5}
@@ -377,12 +375,73 @@ def test_axial_z_uses_the_pool_at_the_start_of_each_physics_step(axial_pack):
     arrays.update(comp_events_offsets=2 * np.arange(source.n_walkers + 1),
                   comp_events_t=np.column_stack([np.zeros_like(switch), switch * AXIAL_STEP]).ravel(),
                   comp_events_label=np.tile(np.array([1, 2], np.int8), source.n_walkers))
-    pack = dr.ReplayPack(arrays, meta)
+    return dr.ReplayPack(arrays, meta), switch
+
+
+def test_axial_z_uses_the_pool_at_the_start_of_each_physics_step(axial_pack):
+    from dmipy_analytic.constants import GAMMA
+
+    pack, switch = _axial_event_pack(axial_pack)
     wf = _axial_gradient((0, 0, 1))
     _, _, actual = pack.walker_signals(wf, axial_diffusion=True, K=pack.K)
     q = _discrete_weights(wf)
     D = np.where(np.arange(len(q))[None, :] < switch[:, None], AXIAL_D[1], AXIAL_D[2])
     np.testing.assert_allclose(actual[:, 0], np.exp(-GAMMA ** 2 * AXIAL_STEP * (D @ q**2)), rtol=0, atol=2e-14)
+
+
+def test_axial_z_replays_a_standalone_later_window_with_compartment_events(axial_pack):
+    from copy import deepcopy
+
+    from dmipy_replay.acquisition.scanner_sequence import ScannerSequence
+
+    direct, _ = _axial_event_pack(axial_pack)
+    T = direct.T_window
+    meta = deepcopy(direct.meta)
+    wp = meta["walk_params"]
+    wp["T_max"] = 2 * T
+    wp["windows"].update(n=2, walks=[dict(first=0, last=1, seed=wp["seed"])])
+    arrays = dict(direct.arrays)
+    arrays.update({f"s1/{name}": array for name, array in direct.arrays.items()})
+    arrays["s1/comp_events_t"] = arrays["comp_events_t"] + T
+    parent = dr.ReplayPack(arrays, meta)
+
+    wf = _axial_gradient((0, 0, 1))
+    delay = round(T / wf.dt)
+    parent_wf = ScannerSequence(G=np.pad(wf.G, ((0, 0), (delay, 0), (0, 0))), dt=wf.dt, family="gre")
+    read = dict(axial_diffusion=True, K=direct.K)
+    expected = direct.walker_signals(wf, **read)[2]
+    np.testing.assert_allclose(parent.walker_signals(parent_wf, **read)[2], expected, atol=2e-14, rtol=0)
+    np.testing.assert_allclose(parent.window(1).walker_signals(wf, **read)[2], expected, atol=2e-14, rtol=0)
+
+    arrays["s1/comp_events_t"] = arrays["s1/comp_events_t"].copy()
+    arrays["s1/comp_events_t"][0] += AXIAL_STEP
+    with pytest.raises(ValueError, match="compartment events must lie on the walk's physics step grid"):
+        dr.ReplayPack(arrays, meta).window(1).walker_signals(wf, **read)
+
+
+@pytest.mark.parametrize("plan_args", [dict(tol=0.0), dict(tol=None), dict(K=1)], ids=["adaptive", "full", "explicit"])
+def test_axial_z_plan_reads_no_position_tensors_for_a_pure_axial_gradient(axial_pack, plan_args):
+    wf = _axial_gradient((0, 0, 1))
+    full = axial_pack.walker_signals(wf, axial_diffusion=True, K=axial_pack.K)[2]
+    actual = axial_pack.walker_signals(wf, axial_diffusion=True, **plan_args)[2]
+    np.testing.assert_array_equal(actual, full)
+    assert actual.plan.K == 0
+    assert actual.plan.band_error == 0
+    assert actual.plan.bytes_read == 0
+    assert actual.plan.bytes_stored > 0
+
+
+def test_axial_z_plan_counts_only_the_transverse_position_tensors(axial_pack):
+    wf, transverse = _axial_gradient(), _axial_gradient((0.4, 0, 0))
+    ordinary = axial_pack.plan(transverse, tol=0.0)
+    _, _, actual = axial_pack.walker_signals(wf, axial_diffusion=True, tol=0.0)
+    _, _, full = axial_pack.walker_signals(wf, axial_diffusion=True, K=axial_pack.K)
+    np.testing.assert_array_equal(actual, full)
+    z_bytes = sum(array.nbytes for name, array in axial_pack.arrays.items() if name.startswith("pos_z"))
+    assert actual.plan.K == ordinary.K == axial_pack.K
+    assert actual.plan.band_error == ordinary.band_error
+    assert actual.plan.bytes_read == ordinary.bytes_read - z_bytes
+    assert actual.plan.bytes_stored == ordinary.bytes_stored
 
 
 def test_axial_z_refuses_an_undeclared_grid_and_a_curved_fibre(axial_pack):

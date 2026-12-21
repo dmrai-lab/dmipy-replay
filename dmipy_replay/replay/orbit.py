@@ -135,7 +135,7 @@ def _axial_step_cost(G, dt, edges):
     return np.column_stack([np.zeros(G.shape[0]), np.cumsum(GAMMA**2 * area**2 / widths, axis=1)])
 
 
-def _axial_run_cost(arrays, column, D, cost, t0, step):
+def _axial_run_cost(arrays, column, D, cost, event_t0, step):
     from .compression import _occupancy_runs
 
     runs = _occupancy_runs(arrays, column)
@@ -147,7 +147,7 @@ def _axial_run_cost(arrays, column, D, cost, t0, step):
     offsets, times, labels, _ = runs
     if np.any((labels < 0) | (labels >= len(D))):
         raise ValueError("axial_diffusion: a compartment label has no declared diffusivity D")
-    index = (times - t0) / step
+    index = (times - event_t0) / step
     start = np.rint(index).astype(np.int64)
     if (np.any(np.diff(offsets) < 1) or np.any(start < 0) or np.any(start >= cost.shape[1])
             or np.any(np.abs(index - start) > 1e-7) or np.any(start[offsets[:-1]] != 0)):
@@ -179,7 +179,7 @@ def _axial_factor(meta, P, waveform, *, field_active):
     _, last_start, last_duration = P["windows"][-1]
     duration = last_start + last_duration
     echo = waveform.echo_idx
-    gradient = P["G_eff_wf"]
+    gradient = P["G_eff_full"]
     if echo * dt > duration * (1 + 1e-12):
         raise ValueError("axial_diffusion: the retained walk must reach the readout")
     if np.any(gradient[:, echo:]):
@@ -197,7 +197,10 @@ def _axial_factor(meta, P, waveform, *, field_active):
             raise ValueError("axial_diffusion: the physics grid must divide each storage window")
         edges = t0 + np.arange(steps + 1) * step
         cost = _axial_step_cost(G, dt, edges)
-        exponent += _axial_run_cost(seg.arrays, column, D, cost, t0, step)
+        # A standalone window resets the waveform clock and retains the parent C1 clock.
+        window = (seg.meta.get("provenance") or {}).get("window")
+        event_t0 = t0 if window is None else int(window["index"]) * T
+        exponent += _axial_run_cost(seg.arrays, column, D, cost, event_t0, step)
     return np.exp(-exponent)
 
 

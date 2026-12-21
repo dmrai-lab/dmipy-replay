@@ -1336,6 +1336,7 @@ class ReplayPack:
         and ``increment_law="independent_gaussian"``, certifying free Gaussian z increments
         independent of the transverse path given the history. An active transverse-only
         susceptibility field stays in the phase through the ordinary field contraction.
+        The position part of the read plan covers the transverse gradient in the stored frame.
         For a compartment selection the returned weights outside the selection are zero.
         """
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
@@ -1350,15 +1351,13 @@ class ReplayPack:
         if b1_scale is None and off_resonance_T is None:
             with _host_dither.serving("ReplayPack.walker_signals"):
                 P = self._prepare(waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
-                                  read=dict(tol=tol, K=K, modes=modes), T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b, _band_checked=_band_checked)
+                                  read=dict(tol=tol, K=K, modes=modes), T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b,
+                                  axial_diffusion=axial_diffusion, _band_checked=_band_checked)
                 w = P["w"]
                 if axial_diffusion:
                     from .orbit import _axial_factor
 
                     axial = _axial_factor(self.meta, P, waveform, field_active=_field_term_active(P))
-                    P["G_eff_wf"] = P["G_eff_wf"].copy()
-                    P["G_eff_wf"][..., 2] = 0.0
-                    P["position_axes"] = (0, 1)
                     w, _ = self._select(compartment, w, P["norm"], w, P["ch"], P["n_w"])
                 E = _dither_corrected_signal(self._walker_phases(P, waveform), P, waveform)
                 if axial_diffusion:
@@ -1777,7 +1776,7 @@ class ReplayPack:
 
     def _prepare(self, waveform, *, tissue, scanner, orientation, compartment, relaxation=True, surface=True,
                  pathway=True, read=None, any_field=False, T2_b=None, T1_b=None, delta_omega_b=None,
-                 bound_route=None, _band_checked=False):
+                 bound_route=None, axial_diffusion=False, _band_checked=False):
         """Everything a replay resolves before it reads the bands: the waveform (its physical and its effective gradient,
         rotated into the substrate frame when a pose is given), the tissue's values (none for ``None``), the susceptibility
         term :func:`field_term` resolves from the pack's declared field, the tissue's chi and the scanner's B0 (``B0``
@@ -1912,10 +1911,16 @@ class ReplayPack:
         ew = w * np.exp(logw)
         norm = w.sum()
         ew, norm = self._select(compartment, ew, norm, w, ch, n_w)
+        G_eff_full = position_axes = None
+        if axial_diffusion:
+            G_eff_full = G_eff
+            G_eff = G_eff.copy()
+            G_eff[..., 2] = 0.0
+            position_axes = (0, 1)
         plan = K_use = M_use = None
         if read is not None:
             gate = waveform.effective_gate if waveform.gate is None else waveform.gate
-            plan = self._read_plan(G_eff, dt_wf, gate, windows, field, any_field=any_field, **read)
+            plan = self._read_plan(G_eff, dt_wf, gate, windows, field, any_field=any_field, position_axes=position_axes, **read)
             K_use, M_use = plan.K, plan.modes
         from ..acquisition.epg import pathway_weight
         # the voxel's factor for an unbalanced encoding (dmipy-sim#375), or the refusal without a voxel size;
@@ -1925,7 +1930,8 @@ class ReplayPack:
         return dict(G=G, dt=dt, dt_wf=dt_wf, ch=ch, n_w=n_w, w=w, ew=ew, norm=norm, B0=B0,
                     pathway=(pathway_weight(waveform) if pathway else 1.0), voxel=voxel,
                     b0_dir=b0_dir, chi_iso=chi_iso, chi_aniso=chi_aniso, T2=T2, T1=T1, rho2=rho2, rho1=rho1, D=D,
-                    G_eff_wf=G_eff, windows=windows, gate_wf=gate_wf, gate_cum=gate_cum, plan=plan, K_use=K_use, M_use=M_use)
+                    G_eff_wf=G_eff, windows=windows, gate_wf=gate_wf, gate_cum=gate_cum, plan=plan, K_use=K_use, M_use=M_use,
+                    G_eff_full=G_eff_full, position_axes=position_axes)
 
     @staticmethod
     def _bound_pool(ch, T2_b, T1_b, delta_omega_b, *, bloch, reads_relaxation, route=None):
@@ -2008,20 +2014,20 @@ class ReplayPack:
         return path_mode_count(self.arrays if self.n_windows == 1 else self._windows()[0][0].arrays, pm)
 
     def _make_plan(self, windows, K, eK, src_K, how_K, M, M_st, eM, src_M, how_M, tol, floor,
-                   floor_source="none: a full read has no truncation to bound"):
+                   floor_source="none: a full read has no truncation to bound", *, position_axes=None):
         from .planning import planned_bytes
         read = stored = 0
         for seg, _, _ in windows:
             table = {k: (((v.stored_nbytes,), 1) if hasattr(v, "stored_nbytes") else (np.shape(v), np.dtype(v.dtype).itemsize))
                      for k, v in seg.arrays.items() if k.startswith(("pos_", "susc_path"))}
-            r, st = planned_bytes(table, seg.meta, K, M)
+            r, st = planned_bytes(table, seg.meta, K, M, position_axes=position_axes)
             read += r; stored += st
         return ReadPlan(K=int(K), K_stored=int(self.K), band_error=float(eK), band_variance=src_K, bands_chosen=how_K,
                         modes=int(M), modes_stored=int(M_st), mode_error=float(eM), mode_variance=src_M, modes_chosen=how_M,
                         tol=float(tol), floor=float(floor), bytes_read=int(read), bytes_stored=int(stored),
                         floor_source=floor_source, uncertified=self.meta.get("uncertified"))
 
-    def _read_plan(self, G_eff, dt_wf, gate, windows, field, *, tol, K, modes, any_field=False):
+    def _read_plan(self, G_eff, dt_wf, gate, windows, field, *, tol, K, modes, any_field=False, position_axes=None):
         """The :class:`~dmipy_replay.replay.planning.ReadPlan` for the effective gradient ``G_eff`` (in the pack's frame) and
         ``gate`` on their grid ``dt_wf``, over ``windows`` (``[(pack, t0, T), ...]``) and the resolved ``field`` term
         (:meth:`plan`). ``any_field`` plans the modes for a field term that is not resolved yet (the primitives of an
@@ -2035,7 +2041,7 @@ class ReplayPack:
         K_st = self.K
         pm = _stored_channel((self.meta.get("compression") or {}).get("channels") or {}, "susc_field_basis")
         M_st = self._mode_count(pm) if pm is not None else 0
-        if tol is None and K is None and modes is None:
+        if tol is None and K is None and modes is None and position_axes is None:
             return self._full_plan("a full read: every stored band and mode (tol=None)")
         floor, floor_source = floor_of(self.meta, self.n_walkers)
         tol_eff = PLAN_TOL if tol is None else float(tol)
@@ -2044,7 +2050,10 @@ class ReplayPack:
         # ---- the bands
         if K is not None and not 0 <= int(K) <= K_st:
             raise ValueError(f"K = {K} is outside 0 .. {K_st}, the bands this pack stores")
-        if K is not None and int(K) == K_st or (K is None and tol is None):
+        if position_axes is not None and not np.any(G_eff):
+            position_axes = ()
+            Kp, eK, src_K, how_K = 0, 0.0, "no transverse gradient: no position bands are read", "planned"
+        elif K is not None and int(K) == K_st or (K is None and tol is None):
             Kp, eK, src_K, how_K = K_st, 0.0, "all stored bands: a full read of them", ("explicit" if K is not None else "full")
         else:
             var, src_K = band_variance(self.meta, K_st, self.T_window, self.diffusivity)
@@ -2088,7 +2097,8 @@ class ReplayPack:
                 Mp, eM = fewest(tail, range(M_st + 1), limit); how_M = "planned"
             else:
                 Mp, eM, how_M = int(modes), float(tail[int(modes)]), "explicit"
-        return self._make_plan(windows, Kp, eK, src_K, how_K, Mp, M_st, eM, src_M, how_M, tol_eff, floor, floor_source)
+        return self._make_plan(windows, Kp, eK, src_K, how_K, Mp, M_st, eM, src_M, how_M, tol_eff, floor, floor_source,
+                               position_axes=position_axes)
 
     def _mode_variance(self, seg, pm):
         """``((K_f,) variance summed over the channels, source)`` of the field modes a plan weighs: the header's record, else

@@ -247,14 +247,17 @@ def planned(array, plan):
 _RANGE = r"_b(\d+)(?:u\d+)?$"
 
 
-def planned_bytes(table, meta, K, modes):
+def planned_bytes(table, meta, K, modes, *, position_axes=None):
     """``(read, stored)``: the stored bytes of the position and field tensors a read of ``K`` bands and ``modes`` modes
     touches, and of all of them. ``table`` maps a tensor name to ``(shape, itemsize)``. A band range or mode range is
     read whole when it holds a band or mode of the prefix; a tensor of one piece (the float container's ``pos_x``, an
-    unbanded field tensor) is read whole."""
+    unbanded field tensor) is read whole. A tuple of ``position_axes`` restricts the position tensors read, with an
+    empty tuple for a read without position data."""
     import re
+    from .compression import POSITION_AXES
     from .replay import _stored_channel
 
+    axes = POSITION_AXES if position_axes is None else tuple(POSITION_AXES[i] for i in position_axes)
     cx = meta.get("compression") or {}
     container = cx.get("container")
     one_step = isinstance(container, dict)
@@ -275,12 +278,14 @@ def planned_bytes(table, meta, K, modes):
                 keep = band["bands"][0] < K
             else:
                 keep = True if not m else int(m.group(1)) < len(band_starts) and band_starts[int(m.group(1))] < K
+            if position_axes is not None:
+                keep = keep and base.startswith(axes)
         elif base.startswith("susc_path_dct"):
             keep = True if not m else int(m.group(1)) < len(mode_starts) and mode_starts[int(m.group(1))] < modes
             if modes == 0:
                 keep = False
         elif base in ("pos_band_scale", "susc_path_scale"):
-            keep = base == "pos_band_scale" or modes > 0
+            keep = bool(axes) if base == "pos_band_scale" else modes > 0
             if one_step and base == "pos_band_scale":
                 n = np.dtype(np.float64).itemsize  # the shared step stored in the file
         else:
