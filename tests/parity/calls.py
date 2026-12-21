@@ -234,9 +234,11 @@ def g05_composition(api):
     pk = _pack(api, "cylinder")
     seq = _pgse(api, pk.T_window, dirs=[[0, 0, 1], [1, 0, 0]])
     D = api.Distribution
+    scalar = {"estimator": "naive"} if "estimator" in inspect.signature(pk.replay).parameters else {}
     out = {"watson": pk.replay(seq, orientation=D.watson(8.0)), "uniform": pk.replay(seq, orientation=D.uniform()),
-           "pose_distribution": pk.replay(seq, orientation=D.pose(R1)), "pose_matrix": pk.replay(seq, orientation=R1),
-           "fod": pk.replay(seq, orientation=api.FOD.watson(6.0, (0.0, 0.6, 0.8)))}
+           "pose_distribution": pk.replay(seq, orientation=D.pose(R1)),
+           "pose_matrix": pk.replay(seq, orientation=R1, **scalar),
+           "fod": pk.replay(seq, orientation=api.FOD.watson(6.0, (0.0, 0.6, 0.8)), **scalar)}
     r = pk.pose_response(seq, backend=api.DEFAULTS["pose"])
     out["compose/watson"] = r.compose(D.watson(8.0))
     out["compose/bingham"] = r.compose(D.bingham(R1, (6.0, 2.0), lmax=6, nmax=0))

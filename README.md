@@ -22,6 +22,10 @@ signal = pack.replay(seq)                                                    # t
 signal = pack.replay(seq, tissue=pack.nominal, scanner=pack.nominal_field_T) # the substrate's nominal tissue
 ```
 
+The result reports the estimator in `signal.estimator` and the walker-level standard error in `signal.se`.
+Replay uses the pack's symmetry when the resolved field and encoding allow an average. Pass
+`estimator="naive"` to recover the original scalar read.
+
 A pack you built yourself with dmipy-sim states no certificate, so opt in with `dr.read_rpk("my_pack.rpk", allow_uncertified=True)`.
 A published, certified pack needs no opt-in.
 

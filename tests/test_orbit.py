@@ -611,7 +611,7 @@ def test_automatic_axial_read_in_a_direction_ladder(axial_pack):
 
 
 def test_automatic_axial_mean_and_se_on_shared_walkers(axial_pack):
-    seq = _axial_gradient()
+    seq = _lobed_gradient(lobes=4)
     read = dict(compartment=1, K=axial_pack.K)
     auto = axial_pack.replay(seq, complex_signal=True, **read)
     naive = axial_pack.replay(seq, estimator="naive", complex_signal=True, **read)
@@ -620,16 +620,17 @@ def test_automatic_axial_mean_and_se_on_shared_walkers(axial_pack):
     paired = orbit.walker_estimate(w, ew, observed - conditional)
     assert auto.estimator == "axial"
     np.testing.assert_allclose(naive - auto, paired.value, atol=2e-15, rtol=0)
-    assert np.all(np.abs(naive - auto) <= 3 * paired.se)
+    assert np.all(np.abs(naive - auto) <= paired.se)
     assert np.all(auto.se <= naive.se)
     np.testing.assert_allclose(auto.se, orbit.walker_estimate(w, ew, conditional).se, atol=2e-15, rtol=0)
 
 
 def test_force_naive_keeps_the_original_scalar_result_bit_for_bit(axial_pack):
     seq = _axial_gradient()
-    read = dict(K=axial_pack.K)
-    w, ew, factors = axial_pack.walker_signals(seq, **read)
-    expected = (ew[:, None] * factors).sum(0) / w.sum()
+    read = dict(compartment=1, K=axial_pack.K)
+    w, _, _ = axial_pack.walker_signals(seq, axial_diffusion=True, **read)
+    _, ew, factors = axial_pack.walker_signals(seq, **read)
+    expected = (ew[:, None] * factors).sum(0) / w[w > 0].sum()
     got = axial_pack.replay(seq, estimator="naive", complex_signal=True, **read)
-    assert got.estimator == "naive"
     assert np.asarray(got).tobytes() == expected.tobytes()
+    assert got.estimator == "naive"
