@@ -52,7 +52,7 @@ from dmipy_analytic.constants import GAMMA
 
 from ..acquisition.scanner_sequence import Protocol, ScannerSequence
 
-__all__ = ["ReplayPack", "read_rpk", "compile_scheme", "replay_signal", "replay_coefficients", "surface_logweight"]
+__all__ = ["ReplayPack", "LengthDerivative", "read_rpk", "compile_scheme", "replay_signal", "replay_coefficients", "surface_logweight"]
 
 
 def _admit_fidelity(meta, where, *, allow_uncertified):
@@ -368,6 +368,16 @@ def _view_of(meta):
     return f" ({'; '.join(views)}, replay_envelope.acquisition)" if views else " (replay_envelope.acquisition)"
 
 
+def _length_view_names():
+    """The stored tensor names the length-scaled view (:meth:`ReplayPack.at_length_scale`) multiplies by ``s``:
+    every length the walk carries -- the position axes in either container and their band scales, the contact
+    channel's lengths, the field grid's origin. The ONE statement of the view's array rule, shared with
+    :meth:`ReplayPack.length_derivative`, which differentiates the read through it."""
+    from .compression import POSITION_AXES
+    return (set(POSITION_AXES) | {f"{ax}_ends" for ax in POSITION_AXES}
+            | {"pos_band_scale", "blt_start", "blt_endpoint", "blt_bridge_dst", "blt_band_scale", "susc_grid_origin"})
+
+
 def check_acquisition_envelope(meta, waveform, *, field_active=False):
     """Refuse, by name, a waveform outside the :class:`~dmipy_replay.replay.envelope.Envelope` a pack states (RPK.md 11:
     a request inside the envelope is guaranteed, one outside is surfaced, never extrapolated). The envelope is
@@ -508,6 +518,26 @@ def _pose_matrix(pose):
         return None
     R = getattr(pose, "rotation", pose)
     return np.asarray(R, np.float64).reshape(3, 3)
+
+
+@dataclass(frozen=True)
+class LengthDerivative:
+    """The exact derivative ``dS/ds`` at ``s = 1`` of a read under the length-scaled view
+    (:meth:`ReplayPack.at_length_scale`), as returned by :meth:`ReplayPack.length_derivative`.
+
+    * ``per_walker`` -- ``(n_walkers, n_meas)`` complex: each walker's contribution to ``dS/ds`` (the read's
+      weights, pathway, voxel factor and normaliser applied), summing over the walkers to ``value`` exactly.
+    * ``value`` -- ``(n_meas,)`` complex: ``dS/ds`` of the read, a
+      :class:`~dmipy_replay.replay.planning.Planned` array whose ``.plan`` is the read plan resolved at ``s = 1``
+      and held fixed. The derivative of :meth:`ReplayPack.replay`'s magnitude is not this number:
+      ``d|S|/ds = Re(conj(S) dS/ds) / |S|``.
+    * ``se_real`` / ``se_imag`` -- ``(n_meas,)``: the walker-level standard error of ``value``'s real and
+      imaginary parts, the convention :meth:`ReplayPack.length_derivative` states.
+    """
+    per_walker: np.ndarray
+    value: np.ndarray
+    se_real: np.ndarray
+    se_imag: np.ndarray
 
 
 class ReplayPack:
@@ -1033,15 +1063,13 @@ class ReplayPack:
         ``docs/replay-guide/views.md``.
         """
         import copy
-        from .compression import POSITION_AXES
         from ..spec.substrate import SubstrateSpec
         s = float(s)
         if not np.isfinite(s) or s <= 0.0:
             raise ValueError(f"a size scale is a positive number; got {s!r}")
         if s == 1.0:
             return self
-        lengths = (set(POSITION_AXES) | {f"{ax}_ends" for ax in POSITION_AXES}
-                   | {"pos_band_scale", "blt_start", "blt_endpoint", "blt_bridge_dst", "blt_band_scale", "susc_grid_origin"})
+        lengths = _length_view_names()
         arrays = {k: (np.asarray(v, np.float64) * s if v is not None and k.rsplit("/", 1)[-1] in lengths else v)
                   for k, v in self.arrays.items()}
         meta = copy.deepcopy(self.meta)
@@ -1084,6 +1112,90 @@ class ReplayPack:
         out = type(self)(arrays, meta, source=self.source)
         out.certificate_limit = self.certificate_limit
         return out
+
+    def length_derivative(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None,
+                          tol=PLAN_TOL, K=None, modes=None, T2_b=None, T1_b=None):
+        """The exact per-walker derivative ``dS/ds`` at ``s = 1`` of this pack's read under the length-scaled view
+        (:meth:`at_length_scale`): how the signal of :meth:`replay` moves when every length of the substrate is
+        scaled by ``s``, differentiated through the same scaling the view applies, from the same stored walkers --
+        no finite difference and no re-walk.
+
+        The view multiplies every stored length by ``s`` (:func:`_length_view_names`: the position axes in either
+        container and their band scales, the contact channel's lengths, the field grid's origin) and the
+        diffusivity by ``s^2``. The read is linear in the position coefficients -- the decode is linear in the
+        scaled tensors (the integer band values are held fixed) and the one band contraction is linear in the
+        decoded coefficients -- so the per-walker phase of the view at ``s`` is exactly ``s`` times this pack's,
+        and its derivative at ``s = 1`` is this pack's own phase ``phi``, computed here through the same
+        preparation and the same contraction the read uses. The diffusivity's ``s^2`` and the wall rates' ``s``
+        move only the envelope's limits, the read plan and the tiers this function refuses; the plan is resolved
+        at ``s = 1``, as :meth:`replay` resolves it, and held fixed, and a tissue is resolved once, at ``s = 1``,
+        exactly as :meth:`replay` resolves it (its ``D`` and ``kappa`` consumed by that resolution and held fixed;
+        its ``T2`` / ``T1`` read as they are, on clocks the view does not move).
+
+        Per walker the signal factor is ``E_w = exp(i phi_w)`` times the voxel factor per measurement (as
+        :meth:`replay` carries it), and ``s`` enters it only through the phase, so ``dE_w/ds = i phi_w E_w`` and
+
+            dS/ds = sum_w pathway * ew_w * (i phi_w) * E_w / norm.
+
+        The result carries this per walker (``per_walker``, summing to ``value``) with its own error bar: the
+        walker-level standard error of the derivative estimator, the walkers treated as independent draws -- per
+        component ``sqrt(sum_w (ew_w (y_w - value))^2) / norm`` with ``y_w = pathway * (i phi_w) * E_w``, which
+        for equal weights and no relaxation is ``std(y) / sqrt(n_walkers)``.
+
+        **Scale-bound refusals**, by name (``length_derivative_scale_bound: <reason>``, as the view's refusals
+        name the views): a read that carries a susceptibility-field term (:meth:`field_term_active`) -- a field
+        keeps length scales of its own (a background map's grid, a source's standoff) that the view's phase
+        scaling does not move; a read with a surface relaxivity (``rho2`` / ``rho1``) -- the contact term reads
+        the boundary local time against ``rho / D``, which the view moves by ``s`` against the diffusivity's
+        ``s^2``; a pack whose positions are stored with subtractive dither -- the read divides by the dither's
+        attenuation, which is tied to the walked lengths. A pose *distribution* and a multi-TE
+        :class:`Protocol` are refused outright (the pose expansion's composed read and a scheme of sequences have
+        no single per-walker derivative here); ONE pose (a rotation or an axis) is exact, as :meth:`replay` reads
+        it. The RF-aware route (:meth:`replay_bloch`) has no phase to differentiate and is not served.
+
+        Arguments as :meth:`replay` (``tol`` / ``K`` / ``modes`` plan the read at ``s = 1``; ``tol=None`` reads
+        every stored band). Returns a :class:`LengthDerivative`.
+        """
+        waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
+        if isinstance(waveform, Protocol):
+            raise ValueError("length_derivative takes one ScannerSequence: a multi-TE Protocol is a scheme of "
+                             "sequences, each with its own read -- call length_derivative on each sequence")
+        rho2, rho1 = getattr(tissue, "rho2", None), getattr(tissue, "rho1", None)
+        if (rho2 is not None and float(rho2) != 0.0) or (rho1 is not None and float(rho1) != 0.0):
+            raise ValueError(f"length_derivative_scale_bound: the read carries a surface-relaxivity term "
+                             f"(rho2 = {rho2!r}, rho1 = {rho1!r}): the contact term reads the boundary local time "
+                             f"against rho / D, and the view moves that local time by s against the diffusivity's "
+                             f"s^2 -- a length scale (rho L / D) of its own that the phase derivative does not carry")
+        view = self._at_tissue(tissue)
+        if view is not self:
+            return view.length_derivative(waveform, tissue=tissue, scanner=scanner, orientation=orientation,
+                                          compartment=compartment, tol=tol, K=K, modes=modes, T2_b=T2_b, T1_b=T1_b)
+        if self._as_distribution(orientation) is not None:
+            raise ValueError("length_derivative takes ONE pose (a rotation or an axis), which replay reads exactly "
+                             "by pose covariance; a distribution of poses is the pose expansion's composed read, "
+                             "which has no per-walker derivative here")
+        if _host_dither.has_dither(self.meta):
+            raise ValueError("length_derivative_scale_bound: this pack's positions are stored with subtractive "
+                             "dither (host_dither): the read divides by the dither's attenuation, which is tied to "
+                             "the walked lengths and does not scale with the view")
+        with _host_dither.serving("ReplayPack.length_derivative"):
+            P = self._prepare(waveform, tissue=tissue, scanner=scanner, orientation=orientation,
+                              compartment=compartment, read=dict(tol=tol, K=K, modes=modes), T2_b=T2_b, T1_b=T1_b)
+            if _field_term_active(P):
+                raise ValueError(f"length_derivative_scale_bound: the read carries a susceptibility-field term "
+                                 f"(B0 = {P['B0']!r} T, chi_iso = {P['chi_iso']!r}): a field keeps length scales of "
+                                 f"its own -- a background map's grid, a source's standoff -- that the view's phase "
+                                 f"scaling does not move, so the derivative through the view is not the read's")
+            phi = self._walker_phases(P, waveform)
+        E = _signal_factor(phi, P["voxel"])
+        y = P["pathway"] * (1j * phi) * E                                  # (n_w, n_meas): dE_w/ds, before the weights
+        ew, norm = P["ew"], P["norm"]
+        value = (ew[:, None] * y).sum(0) / norm
+        dev = ew[:, None] * (y - value[None, :])
+        se_real = np.sqrt((dev.real ** 2).sum(0)) / norm
+        se_imag = np.sqrt((dev.imag ** 2).sum(0)) / norm
+        return LengthDerivative(per_walker=ew[:, None] * y / norm, value=planned(value, P["plan"]),
+                                se_real=se_real, se_imag=se_imag)
 
     def _check_envelope(self, waveform, field):
         """The one check every replay route applies to a waveform against the pack's stated envelope
