@@ -1313,7 +1313,7 @@ class ReplayPack:
 
     def walker_signals(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None,
                        b1_scale=None, off_resonance_T=None, tol=PLAN_TOL, K=None, modes=None,
-                       T2_b=None, T1_b=None, delta_omega_b=None, _band_checked=False):
+                       T2_b=None, T1_b=None, delta_omega_b=None, axial_diffusion=False, _band_checked=False):
         """The replay **before the ensemble mean**: ``(w, ew, E)`` with ``w`` the walkers' statistical weights
         ``(n_w,)``, ``ew`` those weights with the relaxation and surface terms applied, and ``E`` the complex
         signal factor of every walker at every measurement, ``(n_w, n_meas)``.
@@ -1329,19 +1329,42 @@ class ReplayPack:
         (:meth:`replay_bloch`): the transverse magnetisation of each walker at the readout, with the relaxation
         the route applied itself, so ``ew`` is then ``w``. A pack's bound pool is read as :meth:`replay` reads it
         (``T2_b``, ``T1_b``); ``delta_omega_b`` is the RF-aware route's.
+
+        ``axial_diffusion=True`` replaces the stochastic z phase with its conditional Gaussian
+        factor on the pack's physics step grid. It uses the C1 history and the walk's pool
+        diffusivities. The pack must declare the step in ``provenance.axial_diffusion.step_s``
+        and ``increment_law="independent_gaussian"``, certifying free Gaussian z increments
+        independent of the transverse path given the history. An active transverse-only
+        susceptibility field stays in the phase through the ordinary field contraction.
+        The position part of the read plan covers the transverse gradient in the stored frame: its band count
+        follows the waveform's whole gradient, as the ordinary read's plan of the same waveform does, while the
+        stated band error and the bytes read cover the transverse axes alone (a pure axial gradient reads no
+        position band at all).
+        For a compartment selection the returned weights outside the selection are zero.
         """
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
         view = self._at_tissue(tissue)
         if view is not self:
             return view.walker_signals(waveform, tissue=tissue, scanner=scanner, orientation=orientation,
                                        compartment=compartment, b1_scale=b1_scale, off_resonance_T=off_resonance_T,
-                                       tol=tol, K=K, modes=modes, T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b, _band_checked=_band_checked)
+                                       tol=tol, K=K, modes=modes, T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b,
+                                       axial_diffusion=axial_diffusion, _band_checked=_band_checked)
+        if axial_diffusion and (b1_scale is not None or off_resonance_T is not None):
+            raise ValueError("axial_diffusion: the conditional phase needs the scalar replay route")
         if b1_scale is None and off_resonance_T is None:
             with _host_dither.serving("ReplayPack.walker_signals"):
                 P = self._prepare(waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
-                                  read=dict(tol=tol, K=K, modes=modes), T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b, _band_checked=_band_checked)
+                                  read=dict(tol=tol, K=K, modes=modes), T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b,
+                                  axial_diffusion=axial_diffusion, _band_checked=_band_checked)
+                w = P["w"]
+                if axial_diffusion:
+                    from .orbit import _axial_factor
+
+                    axial = _axial_factor(self.meta, P, waveform, field_active=_field_term_active(P))
+                    w, _ = self._select(compartment, w, P["norm"], w, P["ch"], P["n_w"])
                 E = _dither_corrected_signal(self._walker_phases(P, waveform), P, waveform)
-            w = np.asarray(self.spin_weights, np.float64)
+                if axial_diffusion:
+                    E = E * axial
             return w, P["pathway"] * P["ew"], planned(E, P["plan"])
         E = self.replay_bloch(waveform, b1_scale=b1_scale, off_resonance_T=off_resonance_T, tissue=tissue, scanner=scanner,
                               orientation=orientation, compartment=compartment, complex_signal=True, per_walker=True,
@@ -1516,7 +1539,7 @@ class ReplayPack:
             raise ValueError(f"backend={backend!r}: this pack's propagators are {sorted(self.BLOCH_BACKENDS)}")
         _rb = self.BLOCH_BACKENDS[backend]()
         from .bloch import _bloch_timeline
-        from .compression import occupancy_pieces, local_time_at, positions_at
+        from .compression import occupancy_pieces, local_time_at, positions_at, window_event_t0
         from ._replay_kernel import gate_weights
         P = self._prepare(waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
                           relaxation=False, surface=False, pathway=False)
@@ -1621,7 +1644,8 @@ class ReplayPack:
                 # each piece reads the exact occupancy runs of its own interval (RPK.md 9.5.7), the pieces the
                 # propagator will cut: the block grid and every RF instant
                 edges = _bloch_timeline(rf, n_s, dt, t0=t0)[0]
-                f_comp, f_bound = occupancy_pieces(seg.arrays, col, edges, n_ids, bound_column=bcol)
+                f_comp, f_bound = occupancy_pieces(seg.arrays, col, edges, n_ids, bound_column=bcol,
+                                                   event_clock_offset=window_event_t0(seg.meta, t0, T_s) - t0)
                 kw.update(comp_traj=f_comp, **relax)
                 if bcol is not None:
                     kw.update(bound_frac=f_bound, T2_bound=float(T2_b), T1_bound=float(T1_b),
@@ -1761,7 +1785,7 @@ class ReplayPack:
 
     def _prepare(self, waveform, *, tissue, scanner, orientation, compartment, relaxation=True, surface=True,
                  pathway=True, read=None, any_field=False, T2_b=None, T1_b=None, delta_omega_b=None,
-                 bound_route=None, _band_checked=False):
+                 bound_route=None, axial_diffusion=False, _band_checked=False):
         """Everything a replay resolves before it reads the bands: the waveform (its physical and its effective gradient,
         rotated into the substrate frame when a pose is given), the tissue's values (none for ``None``), the susceptibility
         term :func:`field_term` resolves from the pack's declared field, the tissue's chi and the scanner's B0 (``B0``
@@ -1854,7 +1878,7 @@ class ReplayPack:
             if not self.has_relaxation:
                 raise ValueError("T2 / T1 were given but the pack carries no compartment channel (C1); build it "
                                  "from a walk with tiers='all'")
-            from .compression import relaxation_logweight_runs, is_current_c1, decode_occupancy
+            from .compression import relaxation_logweight_runs, is_current_c1, decode_occupancy, window_event_t0
             if not is_current_c1(ch["compartment"]):
                 decode_occupancy(self.arrays, ch["compartment"])              # raises with the re-encode message
             col = next(d for d in ch["compartment"]["columns"] if d["name"] == "comp")
@@ -1868,8 +1892,9 @@ class ReplayPack:
                 raise ValueError(f"the compartment channel addresses pool id {n_ids - 1} and the embedded spec "
                                  f"declares {min(len(T2v), len(T1v))} pools: the pack is inconsistent")
             for seg, t0, T_s in windows:                                   # on the runs between events, never a track
-                logw = logw + relaxation_logweight_runs(seg.arrays, col, T2v, T1v, gate_cum[0], gate_cum[1], t0=t0, t1=t0 + T_s,
-                                                        bound_column=bcol, T2_b=T2_b, T1_b=T1_b)
+                logw = logw + relaxation_logweight_runs(seg.arrays, col, T2v, T1v, gate_cum[0], gate_cum[1],
+                                                        t0=t0, t1=t0 + T_s, bound_column=bcol, T2_b=T2_b, T1_b=T1_b,
+                                                        event_clock_offset=window_event_t0(seg.meta, t0, T_s) - t0)
         reads_rho2 = surface and rho2 is not None and float(rho2) != 0.0
         reads_rho1 = surface and rho1 is not None and float(rho1) != 0.0
         if (reads_rho2 or reads_rho1) and any(not seg.has_surface for seg, _, _ in windows):
@@ -1896,10 +1921,19 @@ class ReplayPack:
         ew = w * np.exp(logw)
         norm = w.sum()
         ew, norm = self._select(compartment, ew, norm, w, ch, n_w)
+        G_eff_full = position_axes = None
+        if axial_diffusion:
+            G_eff_full = G_eff
+            G_eff = G_eff.copy()
+            G_eff[..., 2] = 0.0
+            position_axes = (0, 1)
         plan = K_use = M_use = None
         if read is not None:
             gate = waveform.effective_gate if waveform.gate is None else waveform.gate
-            plan = self._read_plan(G_eff, dt_wf, gate, windows, field, any_field=any_field, **read)
+            # the band count follows the waveform's whole gradient (the plan the ordinary read of the same
+            # waveform makes); the stated error and the bytes cover the transverse axes this route decodes
+            plan = self._read_plan(G_eff, dt_wf, gate, windows, field, any_field=any_field, position_axes=position_axes,
+                                   select_G=G_eff_full, **read)
             K_use, M_use = plan.K, plan.modes
         from ..acquisition.epg import pathway_weight
         # the voxel's factor for an unbalanced encoding (dmipy-sim#375), or the refusal without a voxel size;
@@ -1909,7 +1943,8 @@ class ReplayPack:
         return dict(G=G, dt=dt, dt_wf=dt_wf, ch=ch, n_w=n_w, w=w, ew=ew, norm=norm, B0=B0,
                     pathway=(pathway_weight(waveform) if pathway else 1.0), voxel=voxel,
                     b0_dir=b0_dir, chi_iso=chi_iso, chi_aniso=chi_aniso, T2=T2, T1=T1, rho2=rho2, rho1=rho1, D=D,
-                    G_eff_wf=G_eff, windows=windows, gate_wf=gate_wf, gate_cum=gate_cum, plan=plan, K_use=K_use, M_use=M_use)
+                    G_eff_wf=G_eff, windows=windows, gate_wf=gate_wf, gate_cum=gate_cum, plan=plan, K_use=K_use, M_use=M_use,
+                    G_eff_full=G_eff_full, position_axes=position_axes)
 
     @staticmethod
     def _bound_pool(ch, T2_b, T1_b, delta_omega_b, *, bloch, reads_relaxation, route=None):
@@ -1992,20 +2027,21 @@ class ReplayPack:
         return path_mode_count(self.arrays if self.n_windows == 1 else self._windows()[0][0].arrays, pm)
 
     def _make_plan(self, windows, K, eK, src_K, how_K, M, M_st, eM, src_M, how_M, tol, floor,
-                   floor_source="none: a full read has no truncation to bound"):
+                   floor_source="none: a full read has no truncation to bound", *, position_axes=None):
         from .planning import planned_bytes
         read = stored = 0
         for seg, _, _ in windows:
             table = {k: (((v.stored_nbytes,), 1) if hasattr(v, "stored_nbytes") else (np.shape(v), np.dtype(v.dtype).itemsize))
                      for k, v in seg.arrays.items() if k.startswith(("pos_", "susc_path"))}
-            r, st = planned_bytes(table, seg.meta, K, M)
+            r, st = planned_bytes(table, seg.meta, K, M, position_axes=position_axes)
             read += r; stored += st
         return ReadPlan(K=int(K), K_stored=int(self.K), band_error=float(eK), band_variance=src_K, bands_chosen=how_K,
                         modes=int(M), modes_stored=int(M_st), mode_error=float(eM), mode_variance=src_M, modes_chosen=how_M,
                         tol=float(tol), floor=float(floor), bytes_read=int(read), bytes_stored=int(stored),
                         floor_source=floor_source, uncertified=self.meta.get("uncertified"))
 
-    def _read_plan(self, G_eff, dt_wf, gate, windows, field, *, tol, K, modes, any_field=False):
+    def _read_plan(self, G_eff, dt_wf, gate, windows, field, *, tol, K, modes, any_field=False, position_axes=None,
+                   select_G=None):
         """The :class:`~dmipy_replay.replay.planning.ReadPlan` for the effective gradient ``G_eff`` (in the pack's frame) and
         ``gate`` on their grid ``dt_wf``, over ``windows`` (``[(pack, t0, T), ...]``) and the resolved ``field`` term
         (:meth:`plan`). ``any_field`` plans the modes for a field term that is not resolved yet (the primitives of an
@@ -2014,12 +2050,19 @@ class ReplayPack:
         The modes are planned at the pack's certified field scale (``field_envelope``: the largest ``B0`` and ``chi``) when it
         states one, so the count depends on the acquisition's gate and the pack alone: a replay, its per-walker depth and the
         primitives read the same modes, and the error stated bounds every field term the envelope allows. A pack that states
-        no envelope is planned at the term's own scale; for primitives, which have none, every mode is read."""
+        no envelope is planned at the term's own scale; for primitives, which have none, every mode is read.
+
+        ``position_axes`` restricts the position tensors the read decodes (the axial route reads the transverse axes
+        alone, its axial phase coming from the closed-form factor), and the stated band error and the bytes cover
+        those axes. ``select_G`` is the gradient the band COUNT is selected on, defaulting to ``G_eff``: the axial
+        route passes the waveform's whole effective gradient, so its adaptive read keeps the band count the ordinary
+        read of the same waveform plans -- the count the route had before the axial phase left the band contraction --
+        while a zero transverse gradient still reads no position band at all."""
         from .planning import band_tail, mode_tail, band_variance, fewest, floor_of
         K_st = self.K
         pm = _stored_channel((self.meta.get("compression") or {}).get("channels") or {}, "susc_field_basis")
         M_st = self._mode_count(pm) if pm is not None else 0
-        if tol is None and K is None and modes is None:
+        if tol is None and K is None and modes is None and position_axes is None:
             return self._full_plan("a full read: every stored band and mode (tol=None)")
         floor, floor_source = floor_of(self.meta, self.n_walkers)
         tol_eff = PLAN_TOL if tol is None else float(tol)
@@ -2028,18 +2071,28 @@ class ReplayPack:
         # ---- the bands
         if K is not None and not 0 <= int(K) <= K_st:
             raise ValueError(f"K = {K} is outside 0 .. {K_st}, the bands this pack stores")
-        if K is not None and int(K) == K_st or (K is None and tol is None):
+        if position_axes is not None and not np.any(G_eff):
+            position_axes = ()
+            Kp, eK, src_K, how_K = 0, 0.0, "no transverse gradient: no position bands are read", "planned"
+        elif K is not None and int(K) == K_st or (K is None and tol is None):
             Kp, eK, src_K, how_K = K_st, 0.0, "all stored bands: a full read of them", ("explicit" if K is not None else "full")
         else:
             var, src_K = band_variance(self.meta, K_st, self.T_window, self.diffusivity)
             from .compression import band_phase_variances
-            beyond = 0.0                               # the bands never stored, at the free bridge's variance (closed form)
-            for T_w, t0_w in wins:
-                pb, total = band_phase_variances(np.asarray(G_eff, np.float64), float(dt_wf), float(T_w), K_st, float(self.diffusivity), t0=t0_w)
-                beyond = beyond + 0.5 * np.clip(total - pb.sum(axis=1), 0.0, None)
-            tail = (band_tail(G_eff, dt_wf, wins, var) + np.asarray(beyond).reshape(-1, 1)).max(axis=0)
+
+            def tail_of(G):
+                beyond = 0.0                           # the bands never stored, at the free bridge's variance (closed form)
+                for T_w, t0_w in wins:
+                    pb, total = band_phase_variances(np.asarray(G, np.float64), float(dt_wf), float(T_w), K_st,
+                                                     float(self.diffusivity), t0=t0_w)
+                    beyond = beyond + 0.5 * np.clip(total - pb.sum(axis=1), 0.0, None)
+                return (band_tail(G, dt_wf, wins, var) + np.asarray(beyond).reshape(-1, 1)).max(axis=0)
+
+            tail = tail_of(G_eff)                      # the error the read states: the axes it decodes
+            select = tail if select_G is None else tail_of(select_G)
             if K is None:
-                Kp, eK = fewest(tail, range(K_st + 1), limit); how_K = "planned"
+                Kp = fewest(select, range(K_st + 1), limit)[0]; how_K = "planned"
+                eK = float(tail[Kp])
             else:
                 Kp, eK, how_K = int(K), float(tail[int(K)]), "explicit"
         # ---- the modes
@@ -2072,7 +2125,8 @@ class ReplayPack:
                 Mp, eM = fewest(tail, range(M_st + 1), limit); how_M = "planned"
             else:
                 Mp, eM, how_M = int(modes), float(tail[int(modes)]), "explicit"
-        return self._make_plan(windows, Kp, eK, src_K, how_K, Mp, M_st, eM, src_M, how_M, tol_eff, floor, floor_source)
+        return self._make_plan(windows, Kp, eK, src_K, how_K, Mp, M_st, eM, src_M, how_M, tol_eff, floor, floor_source,
+                               position_axes=position_axes)
 
     def _mode_variance(self, seg, pm):
         """``((K_f,) variance summed over the channels, source)`` of the field modes a plan weighs: the header's record, else
@@ -2555,6 +2609,7 @@ def _band_phase(P, W=None):
         return np.zeros((n_w, P["G_eff_wf"].shape[0]))            # no gradient: every walker's phase is zero, no band is read
     phi = None
     K_use = P.get("K_use")
+    axes = P.get("position_axes")
     for seg, t0, T_s in P["windows"]:
         if W is not None:
             W_s = W
@@ -2562,9 +2617,11 @@ def _band_phase(P, W=None):
         else:
             K_s = seg.K if K_use is None else K_use
             Wp = _band_projection(P, T_s, K_s, t0)
+            if axes is not None:
+                Wp = Wp[..., axes]
             W_s = (GAMMA * Wp).reshape(Wp.shape[0], -1).T
-            C = read_position_coeffs(seg.arrays, dtype=np.float64, bands=K_use)           # the planned prefix: K_use + 2 entries
-        phi_s = C.reshape(n_w, C.shape[1] * 3) @ W_s
+            C = read_position_coeffs(seg.arrays, axes=axes, dtype=np.float64, bands=K_use)
+        phi_s = C.reshape(n_w, C.shape[1] * C.shape[2]) @ W_s
         phi = phi_s if phi is None else phi + phi_s
     return phi
 

@@ -71,6 +71,14 @@ numerical cap less its other certified terms, `pack.truncation_budget`) or plays
 refused by name, and so is a field strength or susceptibility beyond the certified field scale (`pack.field_envelope`)
 or a relaxivity beyond the contact envelope.
 
+For straight fibres with a recorded independent Gaussian axial step, use
+`dmipy_replay.replay.orbit.axial_diffusion(pack, seq)` to obtain the complex
+signal and its per-measurement standard error. The read conditions on each
+walker's C1 compartment history and sums the axial attenuation on the physics
+step grid. An active hollow-cylinder susceptibility field is supported because
+its phase follows the transverse path. Use `pack.walker_signals(seq,
+axial_diffusion=True)` to get the individual factors.
+
 ## Plan before read
 
 A replay decodes only the position bands and field modes the acquisition needs: the fewest whose dropped tail costs

@@ -29,13 +29,6 @@ def _build(d, b):
     return dr.pgse(d, DELTA, BIG_DELTA, bvalues=b)
 
 
-def se(w, z):
-    """Standard error of ``sum(w z) / sum(w)`` over independent walkers, and the estimate."""
-    w = np.asarray(w, float)
-    zbar = (w * z).sum() / w.sum()
-    return float(np.sqrt((np.abs(w * (z - zbar)) ** 2).sum()) / w.sum()), zbar
-
-
 def table(title, rows):
     print(f"\n{title}")
     print("| b (s/mm^2) | mean naive | SE naive | mean sym | SE sym | variance ratio sym/naive |")
@@ -48,8 +41,8 @@ def measure(pack, make_naive, make_sym):
     w, ew, M = orbit.phase_vectors(pack, _build, LADDER, K=pack.K)
     rows = []
     for k, b in enumerate(LADDER):
-        sn, mn = se(ew, make_naive(M[:, k, :]))
-        ss, ms = se(ew, make_sym(M[:, k, :]))
+        mn, sn, _ = orbit.walker_estimate(w, ew, make_naive(M[:, k, :]))
+        ms, ss, _ = orbit.walker_estimate(w, ew, make_sym(M[:, k, :]))
         assert abs(mn - ms) < 5 * sn, "the two estimators disagree beyond the naive standard error"
         rows.append((b, mn.real, sn, ms.real, ss))
     return len(w), rows
