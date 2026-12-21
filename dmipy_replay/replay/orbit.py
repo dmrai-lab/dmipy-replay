@@ -81,7 +81,7 @@ from .._extras import need
 from .dither import _sinc
 from .field import CHANNEL_NAMES
 
-__all__ = ["FIELD_SCOPES", "OrbitResult", "axial_diffusion", "axial_orbit", "axial_read", "check_field_scope", "ensemble",
+__all__ = ["FIELD_SCOPES", "OrbitResult", "axial_diffusion", "axial_orbit", "axial_read", "check_field_scope", "ensemble", "ensemble_read",
            "field_scopes", "full_orbit", "full_read", "phase_split", "phase_vectors", "read_axis", "symmetry",
            "walker_estimate"]
 
@@ -1014,6 +1014,62 @@ def phase_split(pack, build, bvalues, **read):
     M = np.asarray(phi_off, np.float64).reshape(phi_off.shape[0], b.size, 3)
     Phi = (phi_on - M).mean(axis=2)
     return w, ew, M, Phi
+
+def ensemble_read(w, ew, values, *, eb_conf=None):
+    """``(value, se, eb)`` of the ensemble mean of per-walker ``values`` ``(n_w, ...)``, real or complex.
+
+    ``value = sum_w ew_w values_w / sum_w w_w`` over the walker axis (axis 0) -- the ensemble mean
+    :meth:`~dmipy_replay.replay.replay.ReplayPack.replay` forms, so an orbit average and any read built on
+    the same per-walker values share this one error bar. ``ew`` broadcasts against ``values`` (a per-walker
+    ``(n_w,)`` serves every column; a per-measurement ``(n_w, n_b)`` needs its trailing axes added by the
+    caller). ``se`` is the root of the summed weighted squared deviations,
+    ``sqrt(sum_w |ew_w (values_w - value)|^2) / sum_w w_w`` -- for complex ``values`` the root of the summed
+    real and imaginary parts, so an error that lives in the imaginary part is seen.
+
+    ``eb`` is None unless ``eb_conf`` is given (a confidence delta in ``(0, 1)``), and then it is the
+    empirical-Bernstein bound of Maurer and Pontil (Bernoulli 15(2), 2009) on the deviation of the
+    UNWEIGHTED walker mean of ``values`` from its expectation, formed per real component and combined in
+    quadrature for complex values; it binds ``value`` itself when the weights are uniform. Its
+    preconditions are checked, not assumed: every ``|values_w| <= 1`` (a unit-modulus kernel read against a
+    density) and at least two walkers, each refused by name otherwise.
+    """
+    w = np.asarray(w, np.float64).reshape(-1)
+    z = np.asarray(values)
+    if z.ndim < 1 or z.shape[0] != w.size:
+        raise ValueError(f"ensemble_read: the per-walker values lead with the {w.size} walkers, got shape {z.shape}")
+    if not np.all(np.isfinite(w)) or float(w.sum()) <= 0:
+        raise ValueError("ensemble_read: the spin weights are finite and sum to a positive number")
+    e = np.asarray(ew, np.float64)
+    if e.ndim >= 1 and e.shape[0] == z.shape[0]:
+        e = e.reshape(e.shape + (1,) * (z.ndim - e.ndim))       # per-walker weights lead, serving every column
+    try:
+        e = np.broadcast_to(e, z.shape)
+    except ValueError:
+        raise ValueError(f"ensemble_read: the effective weights of shape {np.asarray(ew).shape} do not broadcast "
+                         f"against the per-walker values of shape {z.shape}") from None
+    wsum = float(w.sum())
+    value = (e * z).sum(axis=0) / wsum
+    se = np.sqrt((np.abs(e * (z - value)) ** 2).sum(axis=0)) / wsum
+    eb = None
+    if eb_conf is not None:
+        delta = float(eb_conf)
+        if not np.isfinite(delta) or not 0.0 < delta < 1.0:
+            raise ValueError(f"ensemble_read: eb_conf is a confidence delta in (0, 1), got {eb_conf!r}")
+        if w.size < 2:
+            raise ValueError("ensemble_read: the empirical-Bernstein bound needs at least two walkers")
+        biggest = float(np.max(np.abs(z))) if z.size else 0.0
+        if biggest > 1.0 + 1e-9:
+            raise ValueError(f"ensemble_read: a per-walker value reaches modulus {biggest:.6g} > 1, so the "
+                             "empirical-Bernstein bound (which assumes |f_w| <= 1) does not apply")
+        log = np.log(2.0 / delta)
+
+        def _mp(x):
+            """The bound on one real component in [-1, 1], mapped to [0, 1] for Maurer--Pontil."""
+            x = (np.asarray(x, np.float64) + 1.0) / 2.0
+            return 2.0 * _bernstein_tail(x, log)
+
+        eb = np.hypot(_mp(z.real), _mp(z.imag)) if np.iscomplexobj(z) else _mp(z.real)
+    return value, se, eb
 
 
 def phase_vectors(pack, build, bvalues, **read):

@@ -220,44 +220,39 @@ def _spherical_jn_kernel(L, N):
     import jax
     import jax.numpy as jnp
 
+    from . import so3
+    c = so3.MILLER_F32
+
     @jax.jit
     def kernel(x):
-        small = jnp.abs(x) < 1e-6
+        small = jnp.abs(x) < c.small_x
         xs = jnp.where(small, 1.0, x)
-        hi, lo = jnp.zeros_like(xs), jnp.full_like(xs, 1e-30)
+        hi, lo = jnp.zeros_like(xs), jnp.full_like(xs, c.seed)
 
         def body(carry, l):
             hi, lo, out = carry
-            cur = (2 * l + 3) / xs * lo - hi
-            big = jnp.abs(cur) > 1e18
-            scale = jnp.where(big, 1e-18, 1.0)
-            out = out * scale[None, :]
-            out = jnp.where((jnp.arange(out.shape[0]) == l)[:, None], cur[None, :] * scale[None, :], out)
-            return (lo * scale, cur * scale, out), None
+            hi, lo, big = so3.miller_step(jnp, xs, hi, lo, l, c)
+            out = jnp.where(big[None, :], out * c.rescale_by, out)                  # earlier orders to the new scale
+            out = jnp.where((jnp.arange(out.shape[0]) == l)[:, None], lo[None, :], out)
+            return (hi, lo, out), None
 
         out0 = jnp.zeros((N + 1, x.shape[0]), jnp.float32)
         (hi, lo, out), _ = jax.lax.scan(body, (hi, lo, out0), jnp.arange(N, -1, -1))
-        j0 = jnp.where(small, 1.0, jnp.sin(xs) / xs)                   # j_0, or j_1 near a zero of j_0 (#604)
-        j1 = jnp.sin(xs) / (xs * xs) - jnp.cos(xs) / xs
-        use1 = (jnp.abs(j1) > jnp.abs(j0)) & ~small
-        den = jnp.where(use1, out[1], out[0])
-        scale = jnp.where(use1, j1, j0) / jnp.where(den == 0, 1.0, den)
-        out = out[:L + 1] * scale[None, :]
-        out = jnp.where(small[None, :], jnp.zeros_like(out).at[0].set(1.0), out)
-        return out
+        return so3.miller_normalise(jnp, out[:L + 1], xs, small, out[1], c)
 
     return kernel
 
 
-def spherical_jn_all(L, x, *, device="numpy", extra=24, chunk_bytes=1 << 30):
+def spherical_jn_all(L, x, *, device="numpy", extra=None, chunk_bytes=1 << 30):
     """``j_0(x) .. j_L(x)`` for every entry of ``x``, ``(L+1,) + x.shape`` float64: :func:`so3.spherical_jn_all`
     on the device in chunks, numpy's when there is none."""
     from . import so3
     x = np.asarray(x, np.float64)
+    extra = so3.MILLER_F64.extra if extra is None else int(extra)
     if resolve_device(device) == "numpy":
         return so3.spherical_jn_all(L, x, extra=extra)
     import jax.numpy as jnp
-    L = int(L); N = L + int(extra) + int(np.ceil(np.abs(x).max())) if x.size else L + int(extra)
+    L = int(L); N = so3.miller_start_order(L, np.abs(x).max() if x.size else 0.0, extra)
     kernel = _spherical_jn_kernel(L, int(N))
     flat = x.reshape(-1)
     out = np.empty((L + 1, flat.size), np.float64)
@@ -276,6 +271,7 @@ def _field_bodies_kernel(nc, L, l_used, N_bessel, n_f):
     device and never returned."""
     import jax
     import jax.numpy as jnp
+    from . import so3
     hi = jax.lax.Precision.HIGHEST
     sh = _real_sh_kernel(L)
     jn = _spherical_jn_kernel(max(l_used), N_bessel)
@@ -287,7 +283,7 @@ def _field_bodies_kernel(nc, L, l_used, N_bessel, n_f):
         J = jn(kappa.reshape(-1)).reshape(-1, c, nc)                               # (lmax+1, c, nc)
         cols = []
         for l in l_used:
-            Xl = (w[:, None] * J[l])[:, :, None] * Y[:, :, l * l:l * l + 2 * l + 1]  # (c, nc, 2l+1)
+            Xl = so3.rayleigh_body(J[l][:, :, None], Y[:, :, l * l:l * l + 2 * l + 1], w[:, None, None])  # (c, nc, 2l+1)
             cols.append(Xl.reshape(c, -1))
         X = jnp.concatenate(cols, axis=1)                                           # (c, rows)
         return jnp.matmul(X.T, F_re, precision=hi), jnp.matmul(X.T, F_im, precision=hi)
@@ -309,7 +305,7 @@ def host_bodies(kappa, m_hat, w, L, l_used, keep_n=None, J=None):
     out = {}
     for l in l_used:
         k = so3._n_cols(l, keep_n) // 2
-        out[l] = (w[:, None] * J[l])[:, :, None] * Y[:, :, l * l + l - k:l * l + l + k + 1]
+        out[l] = so3.rayleigh_body(J[l, :, :, None], Y[:, :, l * l + l - k:l * l + l + k + 1], w[:, None, None])
     return out
 
 
@@ -411,7 +407,7 @@ def bessel_tails(kappa, w, L_hi, *, device="numpy", chunk_bytes=1 << 30):
         return np.einsum("lwg,w->lg", np.abs(J), np.abs(w))
     import jax.numpy as jnp
     n_w, nc = kappa.shape
-    N = int(L_hi) + 24 + int(np.ceil(np.abs(kappa).max())) if kappa.size else int(L_hi) + 24
+    N = so3.miller_start_order(int(L_hi), np.abs(kappa).max() if kappa.size else 0.0)
     kernel = _bessel_tails_kernel(int(L_hi), N)
     out = np.zeros((int(L_hi) + 1, nc), np.float64)
     step = max(1, int(chunk_bytes // (4 * nc * (N + 4))))
@@ -527,37 +523,24 @@ def spherical_jn_torch(L, x, N):
     about to overflow is rescaled where it stands and the rescalings are counted per entry, so every stored order
     is brought to the final scale once at the end, with no host synchronisation inside the recurrence."""
     import torch
+    from . import so3
     L, N = int(L), int(N)
     f32 = x.dtype == torch.float32
-    big, s = (1e18, 1e-18) if f32 else (1e200, 1e-200)
-    small = x.abs() < (1e-6 if f32 else 1e-12)
+    c = so3.MILLER_F32 if f32 else so3.MILLER_F64
+    s = c.rescale_by
+    small = x.abs() < c.small_x
     xs = torch.where(small, torch.ones_like(x), x)
-    hi, lo = torch.zeros_like(xs), torch.full_like(xs, 1e-30)
+    hi, lo = torch.zeros_like(xs), torch.full_like(xs, c.seed)
     out = torch.empty((L + 1,) + tuple(x.shape), dtype=x.dtype, device=x.device)
     n_at = torch.empty((L + 1,) + tuple(x.shape), dtype=torch.int32, device=x.device)
     n = torch.zeros(x.shape, dtype=torch.int32, device=x.device)        # rescalings so far, per entry
     for l in range(N, -1, -1):
-        cur = (2 * l + 3) / xs * lo - hi
-        hi, lo = lo, cur
-        if l <= L:
-            out[l] = cur; n_at[l] = n                                  # this order's own rescaling counts below
-        m = cur.abs() > big
-        hi = torch.where(m, hi * s, hi); lo = torch.where(m, lo * s, lo)
+        hi, lo, m = so3.miller_step(torch, xs, hi, lo, l, c)
         n = n + m.to(torch.int32)
+        if l <= L:
+            out[l] = lo; n_at[l] = n                                   # stored at the scale counted so far
     out = out * torch.pow(torch.full_like(out, s), (n[None] - n_at).to(out.dtype))   # each order to the final scale
-    # normalised on j_0 = sin x / x, or on j_1 = sin x / x^2 - cos x / x where j_0 is the smaller: near a zero of
-    # j_0 the ratio j_0 / out_0 loses the digits a float32 recurrence has
-    j0 = torch.where(small, torch.ones_like(xs), torch.sin(xs) / xs)
-    j1 = torch.sin(xs) / (xs * xs) - torch.cos(xs) / xs
-    r1 = out[1] if L >= 1 else hi                                       # the recurrence's j_1, at the final scale
-    use1 = (j1.abs() > j0.abs()) & ~small
-    num = torch.where(use1, j1, j0); den = torch.where(use1, r1, out[0])
-    scale = num / torch.where(den == 0, torch.ones_like(den), den)
-    out = out * scale[None]
-    if L >= 1:
-        out[1:] = torch.where(small[None], torch.zeros_like(out[1:]), out[1:])
-    out[0] = torch.where(small, torch.ones_like(out[0]), out[0])
-    return out
+    return so3.miller_normalise(torch, out, xs, small, out[1] if L >= 1 else hi, c)
 
 
 def as_torch(a, device, dtype=None):
@@ -569,9 +552,10 @@ def as_torch(a, device, dtype=None):
 def _bessel_tails_torch(kappa, w, L_hi, dev, chunk_bytes):
     """:func:`bessel_tails` on torch: float32 values per walker chunk, the sums accumulated in float64."""
     import torch
+    from . import so3
     n_w, nc = kappa.shape
     k_max = float(kappa.max()) if n_w * nc else 0.0
-    N = L_hi + 24 + int(np.ceil(abs(k_max)))
+    N = so3.miller_start_order(L_hi, k_max)
     out = torch.zeros((L_hi + 1, nc), dtype=torch.float64, device=dev)
     w_d = as_torch(w, dev, torch.float64).abs()
     step = max(1, int(chunk_bytes // (4 * nc * (2 * L_hi + 8))))
@@ -609,6 +593,7 @@ def field_bodies_torch(kappa, m_hat, w, F_re, F_im, L, l_used, *, n_bessel, devi
     ``kappa`` ``(n_w, nc)``, ``m_hat`` ``(n_w, nc, 3)``, ``w`` ``(n_w,)``, ``F_re`` / ``F_im`` ``(n_w, n_f)``: arrays or
     tensors (on ``device`` already, they are read in place)."""
     import torch
+    from . import so3
     n_w, nc = kappa.shape
     l_used = tuple(int(l) for l in l_used)
     L = int(L); lmax = max(l_used)
@@ -625,7 +610,8 @@ def field_bodies_torch(kappa, m_hat, w, F_re, F_im, L, l_used, *, n_bessel, devi
             sl = slice(lo, min(lo + step, n_w)); c = sl.stop - sl.start
             Y = real_sh_torch(L, as_torch(m_hat[sl], device, torch.float32).reshape(-1, 3)).reshape(c, nc, -1)
             J = spherical_jn_torch(lmax, as_torch(kappa[sl], device, torch.float32), n_bessel)     # (lmax+1, c, nc)
-            X = (as_torch(w[sl], device, torch.float32)[:, None, None] * J.permute(1, 2, 0)[:, :, ord_]) * Y[:, :, cols]
+            X = so3.rayleigh_body(J.permute(1, 2, 0)[:, :, ord_], Y[:, :, cols],
+                                   as_torch(w[sl], device, torch.float32)[:, None, None])
             X = X.reshape(c, nc * R)                                                             # (c, nc R): (g, (l, n))
             Fr, Fi = as_torch(F_re[sl], device, torch.float32), as_torch(F_im[sl], device, torch.float32)
             for b in range(0, c, TORCH_SUM_WALKERS):                                             # float32 sums of a

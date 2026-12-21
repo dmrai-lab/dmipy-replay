@@ -453,7 +453,7 @@ def _pose_coeffs_closed_many(pack, Ps, waveforms, keep=None, tol=1e-8, l_cap=64,
             if run is not None:
                 run.progress(lo, n_grp, unit="groups")
             B = field_bodies_torch(kappa[:, sl], m_hat[:, sl, :], w, one, nil, keep_l, range(keep_l + 1),
-                                   n_bessel=keep_l + 24 + int(np.ceil(k_max)), device=t_dev).real[:, :, 0].cpu().numpy()
+                                   n_bessel=so3.miller_start_order(keep_l, k_max), device=t_dev).real[:, :, 0].cpu().numpy()
             for l in range(keep_l + 1):
                 k = so3._n_cols(l, keep_n) // 2
                 bodies[l][sl] = B[:, off_l[l] + l - k:off_l[l] + l + k + 1]
@@ -465,7 +465,7 @@ def _pose_coeffs_closed_many(pack, Ps, waveforms, keep=None, tol=1e-8, l_cap=64,
         bodies = [None] * (keep_l + 1)                                      # per order: (n_grp, 2k+1)
         if keep_n == 0:                                                     # n = 0 only: the Legendre of the angle to the axis
             for l in range(keep_l + 1):
-                bodies[l] = np.sqrt((2 * l + 1) / (4 * np.pi)) * ((w[:, None] * J[l]) * so3.legendre(l, cos_z)).sum(0)[:, None]
+                bodies[l] = np.sqrt((2 * l + 1) / (4 * np.pi)) * so3.rayleigh_body(J[l], so3.legendre(l, cos_z), w[:, None]).sum(0)[:, None]
         else:
             # the body side: every walker's vector direction's harmonics, all orders in one recurrence pass,
             # in chunks of groups sized to ~256 MB
@@ -498,7 +498,7 @@ def _pose_coeffs_closed_many(pack, Ps, waveforms, keep=None, tol=1e-8, l_cap=64,
         # of groups: B[g, (l, n), (l', m')] = sum_w w j_l(kappa) Y_ln(m^) a_l'm'(w)
         B_full = np.empty((n_grp, n_rows, F_sh.shape[1]), np.complex128)
         from .pose_device import field_bodies, field_bodies_torch
-        n_bessel = max(l_used) + 24 + int(np.ceil(k_max))                   # the Miller recurrence's start order
+        n_bessel = so3.miller_start_order(max(l_used), k_max)                   # the Miller recurrence's start order
         step = max(1, int(2.5e8 / (8 * n_w * n_cols)))                       # groups per ~256 MB of host harmonics (the numpy route)
         if kind == "torch":                                                 # the device's own layout is B_full's
             F_re, F_im = (torch.as_tensor(F_re, dtype=torch.float32, device=t_dev),
@@ -571,7 +571,7 @@ def _pose_coeffs_closed_many(pack, Ps, waveforms, keep=None, tol=1e-8, l_cap=64,
                 k = so3._n_cols(l, keep_n) // 2
                 blk = harmonics.sh_block(l, True)
                 body_i = bodies[l][group]                                                      # (n_meas, 2k+1)
-                block = (4 * np.pi * (1j ** l) / np.sqrt(2 * l + 1)) * Yg[:, blk][:, :, None] * body_i[:, None, :]
+                block = _r_so3.rayleigh_block_gain(l, l) * Yg[:, blk][:, :, None] * body_i[:, None, :]
                 coeffs[:, off:off + (2 * l + 1) * (2 * k + 1)] = block.reshape(n_meas, -1)
                 off += (2 * l + 1) * (2 * k + 1)
         else:
@@ -590,7 +590,7 @@ def _pose_coeffs_closed_many(pack, Ps, waveforms, keep=None, tol=1e-8, l_cap=64,
                         kk = so3._n_cols(Lc, keep_n) // 2
                         lab = lab_all[:, lab_sl[Lc]]                           # (n_meas, 2Lc+1)
                         body = body_all[:, body_sl[Lc]]                        # (n_meas, 2kk+1)
-                        block = (4 * np.pi * (1j ** l) / np.sqrt(2 * Lc + 1)) * lab[:, :, None] * body[:, None, :]
+                        block = _r_so3.rayleigh_block_gain(l, Lc) * lab[:, :, None] * body[:, None, :]
                         o = offs[Lc]
                         coeffs[:, o:o + (2 * Lc + 1) * (2 * kk + 1)] += block.reshape(n_meas, -1)
         resp = PoseResponse(coeffs, keep_l, keep_n, misfit=tail_all[group] + q["bound"], floor=1.0 / np.sqrt(n_w),
@@ -707,7 +707,7 @@ def _closed_with_background(pack, per, live, g_off, n_grp, kappa, m_hat, w, n_bg
     _ph("harmonics", L=int(L), L_f=int(L_f), L_b=int(L_b), keep_l=int(keep_l), keep_n=int(keep_n), n_feat=int(n_feat))
     l_used = [l for l in range(L + 1) if l <= keep_l + Lam_max]
     offs, tables = _coupling_tables(l_used, Lam_max, keep_l, keep_n)   # (l, Lambda) -> (Ls, K_lab3, K_body, slices)
-    n_bessel = max(l_used) + 24 + int(np.ceil(k_max))                     # the Miller recurrence's start order
+    n_bessel = so3.miller_start_order(max(l_used), k_max)                     # the Miller recurrence's start order
     step = max(1, int(2.5e8 / (8 * n_w * (L + 1) ** 2)))                   # groups per ~256 MB of host harmonics
     # on the host, only the products the retained azimuthal band couples (pose_device.paired_bodies); the device
     # forms every product in one fused pass
@@ -771,7 +771,7 @@ def _closed_with_background(pack, per, live, g_off, n_grp, kappa, m_hat, w, n_bg
                         body_all = body_all[pos]
                         for Lc in Ls:
                             kk = so3._n_cols(Lc, keep_n) // 2
-                            block = (4 * np.pi * (1j ** l) / np.sqrt(2 * Lc + 1)) * lab_all[:, lab_sl[Lc]][:, :, None]\
+                            block = _r_so3.rayleigh_block_gain(l, Lc) * lab_all[:, lab_sl[Lc]][:, :, None]\
                                 * body_all[:, body_sl[Lc]][:, None, :]
                             o = offs[Lc]
                             coeffs[sel, o:o + (2 * Lc + 1) * (2 * kk + 1)] += block.reshape(len(sel), -1)
@@ -902,7 +902,7 @@ def _background_bodies(pack, grp, s_first, kappa, m_hat, w, F_re, F_im, L, l_use
         for k in range(K + 1):
             X = np.empty((n_w, R))
             for l in l_used:
-                X[:, l_off[l]:l_off[l] + 2 * l + 1] = (w * c[l][k] * x ** (l + 2 * k))[:, None] * Y[:, harmonics.sh_block(l, True)]
+                X[:, l_off[l]:l_off[l] + 2 * l + 1] = so3.rayleigh_body((x ** (l + 2 * k))[:, None], Y[:, harmonics.sh_block(l, True)], (w * c[l][k])[:, None])
             M[k] = paired_products(X, row_n, F_re, F_im, col_n, keep_n) if paired else (X.T @ F_re) + 1j * (X.T @ F_im)
         t = amp[members] / amp[g_ref]                                      # (n_m,): each row's amplitude in the shell's
         l_row = np.concatenate([np.full(2 * l + 1, l) for l in l_used])
@@ -935,6 +935,7 @@ def _background_bodies_torch(pack, grp, series, single, amp, kappa, m_hat, w, F_
     group's bodies through :func:`pose_device.field_bodies_torch` in float32. Yields ``(idx, B, dev)`` with ``B``
     on the device, ``(nc, R, n_f)`` complex128 in the host's layout, and ``dev`` on the host."""
     import torch
+    from . import so3
     from .pose_device import field_bodies_torch, real_sh_torch
     n_w = w.shape[0]
     R = sum(2 * l + 1 for l in l_used)
@@ -949,7 +950,7 @@ def _background_bodies_torch(pack, grp, series, single, amp, kappa, m_hat, w, F_
                               device=t_dev)                                 # (K+1, R): c_lk per row
         M = torch.empty((K + 1, R, n_f), dtype=torch.complex128, device=t_dev)
         for k in range(K + 1):
-            X = (w_d[:, None] * c_k[k][None, :] * x[:, None] ** (l_row_d[None, :] + 2 * k)) * Y          # (n_w, R)
+            X = so3.rayleigh_body(x[:, None] ** (l_row_d[None, :] + 2 * k), Y, w_d[:, None] * c_k[k][None, :])   # (n_w, R)
             M[k] = torch.complex(X.T @ F_re, X.T @ F_im)
         t = torch.as_tensor(amp[members] / amp[g_ref], device=t_dev)
         chunk = TORCH_GROUPS
@@ -1226,74 +1227,270 @@ def _pose_coeffs(pack, P, waveform, band=None, keep=None, margin=2, n_check=256,
     return PoseResponse(coeffs.T, keep_l, keep_n, misfit, floor, phi_amp, Rq.shape[0] + Rc.shape[0])
 
 
-def analytic_pose_response(form, waveform, keep=None, *, over=8, tol=1e-8, l_cap=48):
-    """The :class:`PoseResponse` of a closed form with an axis: ``form.response(waveform, pose=R)`` expanded in the
-    SO(3) basis (RPH.md 6), so a voxel's orientation distribution contracts it exactly as it does a pack's.
+_ANALYTIC_REFINEMENTS = 3
+"""How often the analytic projection's grid is doubled before the expansion is refused: the off-grid check
+(:func:`_off_grid_deviation`) fails, the grid doubles, and past this many refinements the form is refused by
+name, its declared band contradicted."""
 
-    A form with an axis and no azimuth of its own is a function of where its axis points, ``g(R z)``, so its
-    expansion lives in the ``n = 0`` coefficients and is the harmonic expansion of ``g`` over the sphere carried
-    through the same map an axis density is (:func:`so3.axis_density_coeffs`): one sphere quadrature of the
-    form, never a quadrature over rotations. ``keep = (lmax, nmax)`` is what the composition retains; ``None``
-    in the first slot means the form's own band, found by raising ``lmax`` (4, 8, 12, 16, 24, 32, 48) until the
-    top two orders carry less than ``tol`` of the energy. The sphere rule is exact ``over`` orders past the
-    band because the form is not band-limited; ``misfit`` is the largest difference, per measurement, between
-    that expansion and one exact eight orders further, relative to the largest response, and the route is
-    refused when it exceeds ten times ``tol``. A closed form has no Monte-Carlo floor: ``floor = 0``."""
-    from . import so3
+_ANALYTIC_CHECK_DIRECTIONS = 24
+"""The fixed pseudo-random directions of the analytic projection's off-grid check, beside the encoding axes,
+the zonal kernels' endpoints and gap midpoints, and the b-tensors' extremal directions."""
+
+_ANALYTIC_MAX_DECLARED_BAND = 256
+"""The highest declared angular band :func:`analytic_pose_response` computes: a form whose axis dependence needs
+more orders than this is refused by name (its coefficients would cost more than the pack route's)."""
+
+_ANALYTIC_CHECK_BAND = 16
+"""How far above the computed band the independent check projection reaches (:func:`analytic_pose_response`):
+its orders above the computed band MEASURE the content there, which the computed band cannot see."""
+
+
+def _unique_rows(a):
+    """``np.unique(a, axis=0, return_inverse=True)`` with the inverse read as 1-D. NumPy 2.0.0 returns the
+    inverse with the input's shape -- ``(n, 1)`` for ``axis=0`` -- and reverted that in 2.0.1; every supported
+    NumPy must read the same 1-D inverse, so it is flattened here rather than assumed."""
+    rows, inverse = np.unique(a, axis=0, return_inverse=True)
+    return rows, np.asarray(inverse).reshape(-1)
+
+
+def analytic_pose_response(form, waveform, keep=None, *, over=8, tol=1e-8, l_cap=48):
+    """Expand an axially symmetric compartment for composition with dispersed orientations.
+
+    For a form declaring ``axially_symmetric_about_gradient = True``, collinear encodings give a zonal kernel
+    per measurement, whose Funk--Hecke eigenvalues are integrated in one dimension. Other rows and forms
+    use a product rule on the sphere. The projection resolves its own
+    orders up to ``l_cap`` (or the ODF's band when that is lower) and retains the smallest band whose computed
+    tail is below ``tol``. Each group of rows sharing an encoding axis is evaluated on a waveform restricted
+    to those rows (:meth:`~dmipy_replay.acquisition.scanner_sequence.ScannerSequence.select`), so the cost is
+    linear in the measurements, not quadratic.
+
+    The error bound is NOT the gap between two quadrature rules: two grids can miss the same angular feature
+    and their gap then reads zero while the signal is wrong.
+
+    **The band limit is the form's to establish.** A black-box response sampled at finitely many poses cannot
+    bound its own content between the samples: a smooth, even kernel with a narrow ring between every node of
+    every rule passes any sampled test. So a form states, beside ``response``, the angular band its response
+    is computed within -- ``angular_band(seq)`` returning ``(L, eps)``: ``L`` (an integer, or one per
+    measurement) and ``eps >= 0`` such that for every pose the response, as a function of the substrate axis, is
+    within ``eps`` (sup norm) of a spherical polynomial of degree at most ``L`` (``eps = 0`` for an exact
+    polynomial). A form without it is refused by name, as is one whose band exceeds
+    :data:`_ANALYTIC_MAX_DECLARED_BAND`. Given it, the rules here are exact on the polynomial part (the grid is
+    sized to ``L``), the content above the retained band is computed rather than extrapolated, and the reported
+    bound is
+
+    * the computed tail -- the retained band's discarded orders up to ``L``, summed with the addition theorem's
+      ``sqrt((2l+1)/4pi)`` amplitude, which bounds their contribution uniformly in direction;
+    * the declared residual ``eps``, carried through the projection (``eps (1 + (lmax + 1)^2)``);
+    * the content above the retained band up to the declared band, measured on an independent projection that
+      reaches it (:data:`_ANALYTIC_CHECK_BAND` orders above the computed band at least).
+
+    The form's own response is additionally re-evaluated at poses off the projection's grid (a fixed
+    pseudo-random set of directions, every distinct encoding axis and its antipode, the zonal kernels'
+    endpoints ``t = ±1`` and the midpoints between the grid's nodes, and the b-tensors' extremal directions)
+    against the retained expansion, as a check on the declaration: a deviation beyond the bound means the form's
+    declared band is wrong, and the expansion is refused naming it. That check can only contradict a
+    declaration, never establish one.
+    """
+    if not hasattr(waveform, "select"):
+        raise TypeError(f"analytic_pose_response evaluates row subsets of the acquisition and needs a "
+                        f"ScannerSequence (one with .select), got {type(waveform).__name__}")
     keep_l, keep_n = (None, None) if keep is None else keep
     nmax = 0 if keep_n is None else int(keep_n)
-    evaluated = {}
+    limit = int(l_cap) if keep_l is None else min(int(keep_l), int(l_cap))
+    G = np.asarray(waveform.G_eff, np.float64)
+    rows = np.arange(G.shape[0])
+    axis = G[rows, np.argmax(np.linalg.norm(G, axis=-1), axis=1)]
+    norm = np.linalg.norm(axis, axis=1)
+    axis[norm == 0] = (0.0, 0.0, 1.0)
+    axis /= np.linalg.norm(axis, axis=1, keepdims=True)
+    zonal = np.zeros(rows.size, dtype=bool)
+    if getattr(form, "axially_symmetric_about_gradient", None) is True:
+        along = np.einsum("mtj,mj->mt", G, axis)
+        residual = G - along[..., None] * axis[:, None, :]
+        zonal = np.linalg.norm(residual, axis=-1).max(axis=1) <= 1e-12 * norm
+    unbounded_above = keep_l is None or limit < int(keep_l)
+    band, eps = _declared_band(form, waveform, G.shape[0])
+    band_top = int(band.max())
+    limit_ind = max(limit + _ANALYTIC_CHECK_BAND, band_top)
+    block_max = np.sqrt((2 * np.arange(limit_ind + 1) + 1) / (4 * np.pi))[:, None]
 
-    def sh(lmax, ov):
-        """The form's harmonic coefficients over the sphere, ``(n_sh, n_meas)``, by a rule exact to ``lmax + ov``."""
-        L = int(lmax) + int(ov)
-        dirs, w = so3.sphere_quadrature(L + 1, 2 * L + 2)
-        E = np.stack([_evaluate(form, waveform, _r_so3.rotation_of(u), evaluated) for u in dirs])   # (n_q, n_meas)
-        Y = harmonics.real_sh(int(lmax), dirs, full=True)
-        return (Y * w[:, None]).T @ E
+    def amplitudes(sh, band):
+        return block_max[:band + 1] * np.stack([np.linalg.norm(sh[:, harmonics.sh_block(l, True)], axis=1)
+                                                for l in range(band + 1)])
 
-    if keep_l is None:
-        ladder = [l for l in (4, 8, 12, 16, 24, 32, 48) if l <= l_cap] or [int(l_cap)]
-        for lmax in ladder:
-            g = sh(lmax, over)
-            per_l = np.array([float((np.abs(g[harmonics.sh_block(l, True)]) ** 2).sum()) for l in range(lmax + 1)])
-            tot = float(per_l.sum())
-            if tot > 0 and per_l[-2:].sum() <= tol * tot:
-                break
-    else:
-        lmax = int(keep_l)
-    M = _axis_map_cached(lmax, nmax)                                 # (n_feat, n_sh): a scaled isometry per order
-    scale = np.einsum("ij,ij->j", M, M)                              # so the response's coefficients are M g / |M_l|^2
-    scale = np.where(scale > 0, scale, 1.0)
-    f1 = M @ (sh(lmax, over) / scale[:, None])
-    f2 = M @ (sh(lmax, over + 8) / scale[:, None])
-    ref = float(np.abs(_evaluate(form, waveform, np.eye(3), evaluated)).max()) or 1.0
-    misfit = np.abs(f1 - f2).max(axis=0) / ref
-    if misfit.max() > 10 * tol:
-        raise ValueError(f"the closed form {form!r} expands to lmax = {lmax} with a sphere rule that has not converged "
-                         f"(misfit {misfit.max():.3g} of the largest response between over = {over} and {over + 8}): "
-                         f"raise the orientation field's order or pass over=")
-    out = PoseResponse(f2.T, lmax, nmax, misfit, 0.0, 0.0, 0)
+    # the grid the coefficients are read on: a rule with n nodes is exact to degree 2n - 1, and the products read
+    # are the declared polynomial (degree band_top) against the orders up to limit
+    over_now = max(int(over) + 8, (band_top - limit) // 2 + 2)
+    for attempt in range(_ANALYTIC_REFINEMENTS + 1):
+        sh = _analytic_sh(form, waveform, axis, zonal, limit, over_now)
+        sh_ind = _analytic_sh(form, waveform, axis, zonal, limit_ind, over_now)
+        order_bounds = amplitudes(sh, limit)
+        tail = np.vstack((np.cumsum(order_bounds[:0:-1], axis=0)[::-1], np.zeros(G.shape[0])))
+        first_order = min(4, limit) if keep_l is None else 0
+        lmax = max(first_order, int(np.argmax(np.all(tail <= tol, axis=1))))
+        if unbounded_above:
+            edge = order_bounds[max(1, limit - 1):]
+            if np.any(edge.sum(axis=0) > tol):
+                raise ValueError(f"the analytic pose response of {form!r} still has a tail at order {limit}; "
+                                 f"raise l_cap")
+        above = _measured_tail(amplitudes(sh_ind, limit_ind), limit)
+        nodes = _r_so3.leggauss(limit + over_now + 1)[0]
+        dev = _off_grid_deviation(form, waveform, sh[:, :(lmax + 1) ** 2], lmax, axis, zonal, nodes)
+        bound = tail[lmax] + above + eps * (1.0 + (lmax + 1) ** 2)
+        if np.all(dev <= bound + tol):
+            break
+        if attempt == _ANALYTIC_REFINEMENTS:
+            raise ValueError(
+                f"the analytic pose response of {form!r} departs from its expansion off the projection's grid by "
+                f"{float(np.max(dev)):.4g} against a bound of {float(np.max(bound + tol)):.4g}, which its declared "
+                f"angular band (angular_band -> L = {band_top}, eps = {eps:.3g}) does not allow: the declaration "
+                f"is wrong, or the response has a feature the grid cannot resolve at order {limit} (the grid was "
+                f"already refined {attempt} times). Composing here would return a plausible wrong number "
+                f"rather than a wrong-looking one.")
+        over_now *= 2
+    coeffs = _r_so3._lift_axis_sh(sh[:, :(lmax + 1) ** 2], lmax, nmax) / (4 * np.pi)
+    out = PoseResponse(coeffs, lmax, nmax, bound + dev, 0.0, 0.0, 0)
     out.route = "analytic"
     return out
 
 
-_AXIS_MAPS = {}
+def _declared_band(form, waveform, n_meas):
+    """The angular band the form states for ``waveform`` (``angular_band``, see :func:`analytic_pose_response`):
+    ``(L, eps)`` with ``L`` an ``(n_meas,)`` integer array and ``eps`` the largest residual, validated. A form
+    that does not state one, or states one that is not a finite non-negative residual with a non-negative
+    integer band within :data:`_ANALYTIC_MAX_DECLARED_BAND`, is refused by name: the band cannot be established
+    from samples of the response."""
+    name = type(form).__name__
+    declare = getattr(form, "angular_band", None)
+    if not callable(declare):
+        raise ValueError(
+            f"the analytic pose response of {name} needs its angular band limit, which is not established: the form "
+            f"has no angular_band(seq) -> (L, eps) stating the degree L of a spherical polynomial its response "
+            f"stays within eps of, and a band limit cannot be read from samples of the response (a narrow feature "
+            f"between the samples is invisible to them, and the expansion would silently return a wrong number)")
+    L, eps = declare(waveform)
+    L = np.broadcast_to(np.asarray(L), (n_meas,))
+    eps = float(eps)
+    if not np.issubdtype(L.dtype, np.integer) or np.any(L < 0) or not np.isfinite(eps) or eps < 0.0:
+        raise ValueError(f"{name}.angular_band returned (L, eps) = ({L!r}, {eps!r}): L is a non-negative integer "
+                         f"(one, or one per measurement) and eps a finite non-negative residual")
+    if int(L.max()) > _ANALYTIC_MAX_DECLARED_BAND:
+        raise ValueError(f"{name} declares an angular band of {int(L.max())}, past the {_ANALYTIC_MAX_DECLARED_BAND} "
+                         f"orders the analytic pose projection computes; its response is not expanded here")
+    return L.astype(np.int64), eps
 
 
-def _axis_map_cached(lmax, nmax):
-    from . import so3
-    key = (int(lmax), int(nmax))
-    if key not in _AXIS_MAPS:
-        _AXIS_MAPS[key] = np.asarray(so3._axis_map(int(lmax), int(nmax)), np.float64)
-    return _AXIS_MAPS[key]
+def _measured_tail(order_bounds_ind, limit):
+    """The bound on the kernel's content above the computed band, per measurement: the sum of the order
+    amplitudes of the independent projection from ``limit + 1`` to its top order, which reaches the declared band,
+    above which the polynomial part has nothing (its residual is carried by the caller)."""
+    n_meas = order_bounds_ind.shape[1]
+    return order_bounds_ind[limit + 1:].sum(axis=0) if order_bounds_ind.shape[0] > limit + 1 else np.zeros(n_meas)
 
 
-def _evaluate(form, waveform, R, cache):
-    key = tuple(np.round(np.asarray(R, np.float64).reshape(-1), 12))
-    if key not in cache:
-        cache[key] = np.asarray(form.response(waveform, pose=np.asarray(R, np.float64).reshape(3, 3)), np.complex128).reshape(-1)
-    return cache[key]
+def _off_grid_deviation(form, waveform, sh_ret, lmax, axis, zonal, nodes):
+    """Per measurement, the largest departure between the form's own response and the retained expansion,
+    re-evaluated at poses off the projection's grid: a fixed pseudo-random set of directions (evaluated on
+    the whole acquisition), every distinct encoding axis and its antipode, for the zonal rows the kernel's
+    endpoints ``t = ±1`` and the midpoints between the grid's nodes (evaluated on the group's rows), and for
+    the other rows the b-tensor's extremal directions (evaluated on the row alone). ``sh_ret`` is the
+    retained expansion ``(n_meas, (lmax+1)^2)`` in the full real SH layout; ``nodes`` the zonal grid's.
+    """
+    n_meas = axis.shape[0]
+    dev = np.zeros(n_meas)
+
+    def check(u, rows, sub):
+        u = np.asarray(u, np.float64).reshape(-1, 3)
+        E = np.stack([np.asarray(form.response(sub, pose=_r_so3.rotation_of(x))).reshape(-1) for x in u])
+        Y = harmonics.real_sh(lmax, u, full=True)
+        dev[rows] = np.maximum(dev[rows], np.abs(E - Y @ sh_ret[rows].T).max(axis=0))
+
+    rng = np.random.default_rng(0)
+    d = rng.normal(size=(_ANALYTIC_CHECK_DIRECTIONS, 3))
+    d /= np.linalg.norm(d, axis=1, keepdims=True)
+    check(d, np.arange(n_meas), waveform)
+
+    directions, groups = _unique_rows(np.column_stack((axis, zonal)))
+    points = np.concatenate(([-1.0], nodes, [1.0]))
+    t_check = np.concatenate(([-1.0], 0.5 * (points[:-1] + points[1:]), [1.0]))
+    btensor = np.asarray(waveform.btensor(), np.float64) if not zonal.all() else None
+    for g, direction in enumerate(directions):
+        a = direction[:3]
+        rows = np.flatnonzero(groups == g)
+        sub = waveform.select(rows) if rows.size < n_meas else waveform
+        if zonal[rows[0]]:
+            R = _r_so3.rotation_of(a)
+            u = np.stack([R @ np.array([np.sqrt(max(1.0 - t * t, 0.0)), 0.0, t]) for t in t_check])
+            check(u, rows, sub)
+        else:
+            check(np.stack([a, -a]), rows, sub)
+            for m in rows:
+                _w, V = np.linalg.eigh(btensor[m])
+                check(np.concatenate([V.T, -V.T]), np.array([m]), waveform.select([m]))
+    return dev
+
+
+def _analytic_sh(form, waveform, axes, zonal, lmax, over):
+    """Project the compartment onto full real SH using one-dimensional rules for zonal rows.
+
+    Each group of rows sharing an encoding axis is evaluated on a waveform restricted to those rows
+    (:meth:`~dmipy_replay.acquisition.scanner_sequence.ScannerSequence.select`): the other rows' responses at
+    these poses are not needed, and evaluating the whole acquisition once per node and direction and then
+    slicing costs quadratically many row evaluations.
+    """
+    n = lmax + over + 1
+    n_meas = len(axes)
+    sh = np.zeros((n_meas, (lmax + 1) ** 2), np.complex128)
+    if zonal.any():
+        nodes, weights = _r_so3.leggauss(n)
+        polar = np.column_stack((np.sqrt(1 - nodes ** 2), np.zeros(n), nodes))
+        directions, groups = _unique_rows(axes[zonal])
+        for group, direction in enumerate(directions):
+            rows = np.flatnonzero(zonal)[groups == group]
+            sub = waveform.select(rows) if rows.size < n_meas else waveform
+            values = np.stack([np.asarray(form.response(sub, pose=_r_so3.rotation_of(u))).reshape(-1)
+                               for u in polar @ _r_so3.rotation_of(direction).T])
+            eigen = _r_so3.zonal_eigenvalues(nodes, weights, values, range(lmax + 1))
+            Y = harmonics.real_sh(lmax, direction[None, :], full=True)[0]
+            sh[rows] = np.repeat(eigen.T, 2 * np.arange(lmax + 1) + 1, axis=1) * Y
+    if not zonal.all():
+        rows = np.flatnonzero(~zonal)
+        sub = waveform.select(rows) if rows.size < n_meas else waveform
+        sh[rows] = _analytic_spherical_sh(form, sub, n, lmax)
+    return sh
+
+
+def _analytic_spherical_sh(form, waveform, n, lmax):
+    """Project with Gauss–Legendre latitudes and uniform longitudes, factoring the longitude sum by order."""
+    n_phi = 2 * n
+    dirs, _ = _r_so3.sphere_quadrature(n, n_phi)
+    rings = dirs.reshape(n, n_phi, 3)
+    _, weights = _r_so3.leggauss(n)
+    meridian = harmonics.real_sh(lmax, rings[:, 0], full=True)
+    phi = np.arange(n_phi) * (2 * np.pi / n_phi)
+    about_z = np.broadcast_to(np.eye(3), (n_phi, 3, 3)).copy()
+    about_z[:, 0, 0] = about_z[:, 1, 1] = np.cos(phi)
+    about_z[:, 1, 0] = np.sin(phi)
+    about_z[:, 0, 1] = -about_z[:, 1, 0]
+    orders = np.arange(1, lmax + 1)
+    moments = np.empty((n, 2 * lmax + 1, waveform.n_meas), dtype=np.complex128)
+    for j, ring in enumerate(rings):
+        # Conjugating the meridian rotation preserves rotation_of's pose convention around the ring.
+        poses = about_z @ _r_so3.rotation_of(ring[0]) @ about_z.swapaxes(1, 2)
+        values = np.stack([np.asarray(form.response(waveform, pose=pose)).reshape(-1) for pose in poses])
+        modes = np.fft.fft(values, axis=0, norm="forward")
+        # Both signed frequencies are needed because the response can be complex.
+        moments[j, lmax] = modes[0]
+        moments[j, lmax + orders] = (modes[orders] + modes[-orders]) / 2
+        moments[j, lmax - orders] = (modes[-orders] - modes[orders]) / (2j)
+    moments *= (2 * np.pi * weights)[:, None, None]
+    sh = np.empty((waveform.n_meas, (lmax + 1) ** 2), dtype=np.complex128)
+    for l in range(lmax + 1):
+        block = harmonics.sh_block(l, True)
+        # At longitude zero the cosine basis gives the latitude factor for both signs of m.
+        latitude = meridian[:, l * l + l + np.abs(np.arange(-l, l + 1))]
+        sh[:, block] = np.einsum("tmf,tm->fm", moments[:, lmax - l:lmax + l + 1], latitude)
+    return sh
 
 
 TORCH_GROUPS = 128
@@ -1347,7 +1544,7 @@ def _factor_of(J, Y_n, F_sh, K_fb_conj, channels, L_b, n_cols, new):
     Fb = new((n_w, (L_b + 1) ** 2))
     for l2 in range(L_b + 1):
         b2 = harmonics.sh_block(l2, True)
-        Fb[:, b2] = (4 * np.pi * (1j ** l2)) * J[l2][:, None] * Y_n[:, b2]
+        Fb[:, b2] = _r_so3.rayleigh_body(J[l2][:, None], Y_n[:, b2], _r_so3.rayleigh_gain(l2))
     if F_sh is None:
         return Fb
     F = new((n_w, n_cols))

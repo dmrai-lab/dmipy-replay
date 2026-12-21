@@ -173,6 +173,24 @@ class Encoding:
         return int(self.gradient_directions.shape[0])
 
 
+#: The :class:`Encoding` fields that carry one value per measurement (the rest are the family's scalars).
+ENCODING_PER_MEASUREMENT = ("bvalues", "gradient_directions", "TE", "qvalues", "gradient_strengths", "delta",
+                            "Delta", "delta_built", "Delta_built", "tau_perp_SE", "ramp_time",
+                            "oscillation_frequency", "gradient_rise_time", "n_oscillation_cycles",
+                            "gradient_duration")
+
+
+def _select_encoding(enc, rows, n):
+    """The :class:`Encoding` restricted to the measurement ``rows``: its per-measurement fields sliced, its
+    scalars unchanged (:meth:`ScannerSequence.select`)."""
+    kw = {}
+    for name in ENCODING_PER_MEASUREMENT:
+        v = getattr(enc, name)
+        if v is not None and np.ndim(v) >= 1 and np.shape(v)[0] == n:
+            kw[name] = np.asarray(v)[rows]
+    return replace(enc, **kw)
+
+
 @dataclass(frozen=True, eq=False)
 class ScannerSequence:
     """What the scanner does from t = 0 to the echo. See the module docstring for the fields."""
@@ -810,10 +828,73 @@ class ScannerSequence:
             raise ValueError(f"G must keep the shape {self.G.shape}, got {G.shape}")
         return replace(self, G=G)
 
+    def select(self, rows):
+        """The acquisition restricted to the measurements ``rows`` (an index array into ``range(n_meas)``).
+
+        Every per-measurement field is sliced to them -- ``G``, ``imposed_gradient``, a per-measurement
+        ``background_gradient``, ``encoding``, the concomitant's per-measurement entries and a
+        per-measurement ``gradient_nonlinearity`` -- so each derived quantity of the result (``G_eff``,
+        ``btensor``, ``b``) is the subset's own; the global fields (the RF schedule, the readout, the timing,
+        the gate, the prescription) are unchanged. ``build_spec`` and ``build_record`` record the FULL
+        acquisition's build and are carried unchanged, as provenance rather than an input to a response. What
+        a consumer needs when it reads only some measurements' response -- the analytic pose projection
+        (:func:`~dmipy_replay.replay.pose.analytic_pose_response`), which would otherwise evaluate the whole
+        acquisition once per node and direction and then slice."""
+        rows = np.asarray(rows, dtype=np.int64).reshape(-1)
+        n = self.n_meas
+        if rows.size == 0 or int(rows.min()) < 0 or int(rows.max()) >= n:
+            raise ValueError(f"rows are indices into range({n}), got {rows!r}")
+        if rows.size == n and np.array_equal(rows, np.arange(n)):
+            return self
+        kw = {"G": self.G[rows]}
+        if self.imposed_gradient is not None:
+            kw["imposed_gradient"] = self.imposed_gradient[rows]
+        if self.background_gradient is not None:
+            bg = self.background_gradient
+            kw["background_gradient"] = tuple(bg[int(i)] for i in rows) if len(bg) == n else bg
+        if self.encoding is not None:
+            kw["encoding"] = _select_encoding(self.encoding, rows, n)
+        if self.concomitant is not None:
+            n_read = len(self.readout) if self.readout else 1
+            kw["concomitant"] = {k: _select_concomitant(k, v, rows, n, n_read) for k, v in self.concomitant.items()}
+        if self.gradient_nonlinearity is not None:
+            gn = self.gradient_nonlinearity
+            kw["gradient_nonlinearity"] = tuple(gn[int(i)] for i in rows) if len(gn) == n else gn
+        return replace(self, **kw)
+
     def __repr__(self):
         enc = f", b={np.array2string(self.encoding.bvalues, precision=3)}" if self.encoding is not None else ""
         return (f"ScannerSequence({self.family!r}, n_meas={self.n_meas}, n_t={self.n_t}, dt={self.dt:g}, "
                 f"rf={self.rf!r}, readout={self.readout}{enc})")
+
+
+def _select_concomitant(key, value, rows, n, n_read):
+    """One entry of a concomitant record restricted to the measurements ``rows`` of ``n``, in the kinds the public
+    accessors accept. ``position_m`` is one point or one per measurement, read as ``reshape(-1, 3)``; ``phase_rad`` is
+    ``n * n_read`` values read as ``reshape(n, n_read)`` (a ``(n,)`` tuple, a ``(n, 1)`` array, a flat array ...).
+    An ndarray stays an ndarray (``(len(rows), width)``) and a sequence stays nested tuples, so what the accessors read
+    from the subset is what they read from the full record at those rows. Any other entry is sliced only when it is
+    a sequence or array of length ``n``; a scalar (``B0_T``) is global."""
+    width = {"position_m": 3, "phase_rad": n_read}.get(key)
+    if width is None:
+        if isinstance(value, np.ndarray) and value.ndim >= 1 and value.shape[0] == n:
+            return value[rows]
+        if isinstance(value, (list, tuple)) and len(value) == n:
+            return tuple(value[int(i)] for i in rows)
+        return value
+    a = np.asarray(value, dtype=np.float64)
+    if a.size % width or (key == "position_m" and a.size // width not in (1, n)) \
+            or (key == "phase_rad" and a.size // width != n):
+        return value                                  # not a shape the accessor reads as per-row; left as it was
+    a = a.reshape(-1, width)
+    if a.shape[0] != n:                               # one point for every measurement
+        return value
+    a = a[rows]
+    if isinstance(value, np.ndarray):
+        return a
+    if key == "phase_rad" and width == 1 and np.ndim(value) == 1:
+        return tuple(float(v) for v in a[:, 0])       # the (n,) tuple stays (m,)
+    return tuple(tuple(float(v) for v in row) for row in a)
 
 
 class Protocol(tuple):
