@@ -1,12 +1,19 @@
 """The Bloch route's longitudinal model, as its docstring states it: ``M_z`` decays by ``exp(-t / T1)`` and does not
 recover toward equilibrium. An ideal 90-180 spin echo reads the same as a propagator that recovers; a stimulated
-echo's recall and a repeated excitation train do not (they read the decay-only closed form). A change to the model
-changes these tests and the docstring together."""
+echo's recall and a repeated excitation train do not (they read the decay-only closed form). A schedule whose
+preparation pulse is followed by a recovery interval while the tissue states a finite T1 is refused by name
+instead (``bloch_longitudinal_recovery``) -- on it the omitted regrowth is the T1 curve itself -- and the served
+cases (no preparation, no interval after it, no finite T1) are pinned here too. A change to the model changes
+these tests and the docstring together."""
+from pathlib import Path
+
 import numpy as np
 import pytest
 
-from dmipy_replay.acquisition.rf import RFEvent
-from dmipy_replay.replay.bloch import replay_bloch
+import dmipy_replay as dr
+from dmipy_replay.acquisition.rf import B1Pulse, RFEvent
+from dmipy_replay.replay.bloch import BlochRefusal, _bloch_timeline, replay_bloch
+from dmipy_replay.sequences import gre, inversion_recovery, saturation_recovery
 
 H, T1, T2 = 1e-4, 1.0, 0.08
 
@@ -60,3 +67,112 @@ def test_a_pulse_that_tips_regrown_magnetisation_back_is_outside_the_model(read,
     assert abs(s - _closed_form(*read, recover=False)) <= 1e-12            # the route is the decay-only model
     ref = _closed_form(*read, recover=True)
     assert abs(s - ref) / abs(ref) == pytest.approx(omitted, rel=1e-2)    # the recovery it omits
+
+
+# ── the named refusal ──────────────────────────────────────────────────────────────────────────────────────────
+
+RECOVERY_T1, RECOVERY_T2 = 0.8, 0.09
+
+
+def _replay_sequence(seq, **kw):
+    """Replay a built sequence on its own grid through the vector-Bloch route, on static walkers."""
+    n_t = seq.G.shape[1]
+    traj = np.zeros((4, n_t, 3), np.float32)
+    return replay_bloch(traj, seq.dt, seq.G, seq.dt, seq.rf, **kw)
+
+
+def _refused():
+    return pytest.raises(BlochRefusal, match=r"^bloch_longitudinal_recovery: ")
+
+
+def test_an_inversion_recovery_with_a_finite_t1_is_refused_by_name():
+    seq = inversion_recovery(0.5, TE=0.003, dt=H)
+    with _refused() as exc:
+        _replay_sequence(seq, T1=RECOVERY_T1, T2=RECOVERY_T2)
+    assert exc.value.name == "bloch_longitudinal_recovery"
+
+
+def test_a_saturation_recovery_with_a_finite_t1_is_refused_by_name():
+    seq = saturation_recovery(0.3, TE=0.003, dt=H, crusher_duration=0.05, crusher_cycles=4.0)
+    with _refused():
+        _replay_sequence(seq, T1=RECOVERY_T1, T2=RECOVERY_T2)
+
+
+def test_a_finite_pulse_preparation_is_refused_by_name():
+    """The interval runs from the END of a finite preparation pulse to the next pulse."""
+    pulse = B1Pulse.adiabatic_hs(0.008, H, peak_b1=22e-6)
+    seq = inversion_recovery(0.16, TE=0.003, dt=H, pulse=pulse)
+    with _refused():
+        _replay_sequence(seq, T1=RECOVERY_T1, T2=RECOVERY_T2)
+
+
+def test_a_per_pool_finite_t1_is_refused_by_name():
+    """The pack route states T1 per pool (``T1_per_comp`` with the pieces' occupancies); the refusal reads it."""
+    seq = inversion_recovery(0.5, TE=0.003, dt=H)
+    n_t = seq.G.shape[1]
+    n_p = _bloch_timeline(seq.rf, n_t, seq.dt)[0].shape[0] - 1
+    comp = np.ones((4, n_p, 1))                                     # every walker in the one pool, every piece
+    traj = np.zeros((4, n_t, 3), np.float32)
+    with _refused():
+        replay_bloch(traj, seq.dt, seq.G, seq.dt, seq.rf, comp_traj=comp,
+                     T1_per_comp=[RECOVERY_T1], T2_per_comp=[RECOVERY_T2])
+
+
+def test_the_pack_route_refuses_the_same_sequence_by_name():
+    """``ReplayPack.replay_bloch`` resolves the tissue's T1 per pool and reaches the one shared terms."""
+    p = dr.read_rpk(Path(__file__).parent / "data" / "cylinder.rpk", allow_uncertified=True)
+    seq = inversion_recovery(0.02, TE=0.004, dt=H)
+    tissue = dr.Tissue(T1={"extra": 1.0, "intra": RECOVERY_T1}, T2={"extra": 0.1, "intra": RECOVERY_T2})
+    with _refused():
+        p.replay_bloch(seq, tissue=tissue)
+
+
+def test_a_window_inside_the_recovery_interval_is_refused():
+    """The pack route replays window by window (``t0``); a window inside the interval still omits regrowth."""
+    seq = inversion_recovery(0.5, TE=0.003, dt=H)
+    n_t = seq.G.shape[1]
+    traj = np.zeros((4, n_t, 3), np.float32)
+    with _refused():
+        replay_bloch(traj, seq.dt, seq.G, seq.dt, seq.rf, T1=RECOVERY_T1, T2=RECOVERY_T2, t0=0.25)
+
+
+# ── the served cases ───────────────────────────────────────────────────────────────────────────────────────────
+
+def test_a_preparation_with_no_recovery_interval_is_served():
+    """TI = 0: the excitation follows the preparation at once, and both models read the same."""
+    seq = inversion_recovery(0.0, TE=0.003, dt=H)
+    s = complex(_replay_sequence(seq, T1=T1, T2=T2)[0])
+    pulses = [(e.t_s, e.flip_deg, e.axis_deg) for e in seq.rf]
+    T = (seq.G.shape[1] - 1) * seq.dt
+    assert abs(s - _closed_form(pulses, T, recover=True)) <= 1e-12
+    assert abs(s - _closed_form(pulses, T, recover=False)) <= 1e-12   # no interval: nothing regrows
+
+
+def test_a_finite_preparation_with_no_recovery_interval_is_served():
+    pulse = B1Pulse.adiabatic_hs(0.008, H, peak_b1=22e-6)
+    seq = inversion_recovery(0.0, TE=0.003, dt=H, pulse=pulse)
+    s = _replay_sequence(seq, T1=RECOVERY_T1, T2=RECOVERY_T2)
+    assert np.all(np.isfinite(s))
+
+
+@pytest.mark.parametrize("t1", [None, np.inf])
+def test_a_preparation_with_no_finite_t1_is_served(t1):
+    """No finite T1 means ``E1`` = 1: nothing decays and nothing regrows, so the model is exact."""
+    seq = inversion_recovery(0.5, TE=0.003, dt=H)
+    s = _replay_sequence(seq, T1=t1, T2=RECOVERY_T2)
+    assert np.all(np.isfinite(s))
+
+
+def test_a_window_after_the_recovery_interval_is_served():
+    """A window that starts after the next pulse holds no part of the preparation's interval."""
+    seq = inversion_recovery(0.5, TE=0.003, dt=H)
+    n_t = seq.G.shape[1]
+    traj = np.zeros((4, n_t, 3), np.float32)
+    s = replay_bloch(traj, seq.dt, seq.G, seq.dt, seq.rf, T1=RECOVERY_T1, T2=RECOVERY_T2, t0=0.6)
+    assert np.all(np.isfinite(s))
+
+
+def test_a_sequence_without_a_preparation_is_served():
+    seq = gre(0.006)
+    s = _replay_sequence(seq, T1=RECOVERY_T1, T2=RECOVERY_T2)
+    assert np.all(np.isfinite(s))

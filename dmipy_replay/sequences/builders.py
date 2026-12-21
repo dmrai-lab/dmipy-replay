@@ -34,7 +34,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from ..acquisition.rf import RFEvent, RFSchedule, role_of
+from ..acquisition.rf import B1Pulse, RFEvent, RFSchedule, role_of
 from ..acquisition.scanner_sequence import REFOCUS_ATOL, Encoding, Protocol, ScannerSequence
 from ..constants import DEFAULT_SLEW_RATE, resolve_slew
 from ..math.gradient_conversions import g_from_b, q_from_b
@@ -46,7 +46,8 @@ from .assemble import (PreparedEchoTrain, EchoTrain, GradientEcho, SpinEchoPairs
                        _state_timings, _steps_before, _peak_q)
 
 __all__ = ["pgse", "pgste", "fexi", "fexi_protocol", "fexi_bvalues", "gre", "mgre", "bssfp", "cpmg", "constant_gradient", "ogse", "ste", "pte", "dde", "tde",
-           "from_waveform", "from_btensor_waveform", "from_pgste_waveform", "instantaneous", "to_gradient_array"]
+           "inversion_recovery", "saturation_recovery", "from_waveform", "from_btensor_waveform",
+           "from_pgste_waveform", "instantaneous", "to_gradient_array"]
 
 _INT_TOL = 1e-6
 
@@ -274,10 +275,10 @@ def pgste(gradient_directions, delta, TM, *, bvalues=None, gradient_strengths=No
 
 # ── filter-exchange imaging ──────────────────────────────────────────────────────────────────────────────────────
 
-def _samples(x, dt, what):
+def _samples(x, dt, what, *, rtol=1e-6):
     """``x`` seconds as the whole number of samples of ``dt`` it must be, or a refusal naming the nearest."""
     n = float(x) / float(dt)
-    if abs(n - round(n)) > 1e-6 * max(1.0, abs(n)):
+    if abs(n - round(n)) > max(1e-6, rtol * abs(n)):
         raise ValueError(f"{what} = {float(x)*1e3:.6g} ms is {n:.4f} samples of {float(dt)*1e6:.4g} us: it must be a whole "
                          f"number of them ({int(np.floor(n))} or {int(np.ceil(n))} samples)")
     return int(round(n))
@@ -541,6 +542,92 @@ def mgre(echo_times, *, gradient_directions=None, bvalues=None, gradient_strengt
                                             slew_rate=slew_rate, timing=timing)))
 
 
+# ── T1 recovery ────────────────────────────────────────────────────────────────────────────────────────────────
+
+def inversion_recovery(TI, *, TE, dt, pulse=None):
+    """Prepare an inversion, wait ``TI``, then play a single unweighted :func:`gre` readout.
+
+    All times are in seconds. The preparation starts at zero and ``TI`` runs from its end to the
+    GRE excitation. ``TE`` runs from excitation to readout. Both intervals and the preparation
+    duration must be whole steps of ``dt``.
+
+    With no ``pulse`` the preparation is an ideal instantaneous 180°, giving
+    ``Mz / M0 = 1 - 2 exp(-TI / T1)`` at excitation from equilibrium. Pass a :class:`B1Pulse`,
+    such as :meth:`B1Pulse.adiabatic_hs`, to play a sampled inversion envelope instead.
+    Simulating recovery requires a Bloch propagator with longitudinal regrowth.
+    """
+    return _recovery_readout("inversion", "TI", TI, 180.0, TE=TE, dt=dt, pulse=pulse)
+
+
+def saturation_recovery(TS, *, TE, dt, crusher_duration, crusher_cycles, pulse=None):
+    """Prepare a spoiled saturation, wait until ``TS``, then play a single unweighted :func:`gre` readout.
+
+    All times are in seconds. ``TS`` runs from the end of the saturation RF to GRE excitation and
+    includes the crusher, which starts immediately after the RF. ``TE`` runs from excitation to
+    readout. All intervals and the RF duration must be whole steps of ``dt``.
+
+    With no ``pulse`` the RF is an ideal instantaneous 90°. Pass a :class:`B1Pulse`, such as
+    :meth:`B1Pulse.hard` with a 90° flip, to play a sampled saturation envelope instead.
+    ``crusher_cycles`` declares the voxel-scale phase winding over ``crusher_duration``.
+    For ideal spoiled saturation, ``Mz / M0 = 1 - exp(-TS / T1)`` at excitation from equilibrium.
+    Simulating recovery requires a Bloch propagator with longitudinal regrowth and crusher support.
+    """
+    return _recovery_readout("saturation", "TS", TS, 90.0, TE=TE, dt=dt, pulse=pulse,
+                             crusher_parameters=(crusher_duration, crusher_cycles))
+
+
+def _recovery_readout(label, delay_name, delay, flip, *, TE, dt, pulse, crusher_parameters=None):
+    family = f"{label}_recovery"
+    dt = _finite(dt, "dt", family)
+    TE = _finite(TE, "TE", family)
+    delay = _finite(delay, delay_name, family)
+    if dt <= 0 or TE <= 0:
+        raise ValueError(f"{family}: dt and TE must be positive, got dt={dt:g}, TE={TE:g}")
+    if delay < 0:
+        raise ValueError(f"{family}: {delay_name} must be nonnegative, got {delay:g}")
+    n_delay = _samples(delay, dt, delay_name, rtol=0.0)
+    n_echo = _samples(TE, dt, "TE", rtol=0.0)
+    if n_echo < 1:
+        raise ValueError(f"{family}: TE must be at least one dt")
+
+    if pulse is None:
+        prep = RFEvent(0.0, flip, label)
+    else:
+        if not isinstance(pulse, B1Pulse):
+            raise TypeError(f"{family}: pulse must be a B1Pulse")
+        if not np.isfinite(pulse.duration) or pulse.duration <= 0 or not np.isfinite(pulse.b1).all():
+            raise ValueError(f"{family}: pulse must have a positive finite duration and finite samples")
+        prep = RFEvent(pulse.duration / 2.0, label=label, envelope=pulse)
+    prep_end = prep.window[1]
+    n_prep = _samples(prep_end, dt, "pulse duration", rtol=0.0)
+    if pulse is not None and n_prep < 1:
+        raise ValueError(f"{family}: pulse duration must be at least one dt")
+
+    spec = {delay_name: delay, "TE": TE, "dt": dt, "pulse": pulse}
+    crusher = None
+    if crusher_parameters is not None:
+        duration, cycles = crusher_parameters
+        duration = _finite(duration, "crusher_duration", family)
+        cycles = _finite(cycles, "crusher_cycles", family)
+        n_crusher = _samples(duration, dt, "crusher_duration", rtol=0.0)
+        if not 0 < n_crusher <= n_delay:
+            raise ValueError(f"{family}: crusher_duration must be at least one dt and fit inside {delay_name}")
+        if cycles <= 0:
+            raise ValueError(f"{family}: crusher_cycles must be positive, got {cycles:g}")
+        crusher = {"windows_s": [(prep_end, (n_prep + n_crusher) * dt)], "n_cycles": cycles}
+        spec.update(crusher_duration=duration, crusher_cycles=cycles)
+
+    readout = gre(n_echo * dt, n_t=n_echo + 1)
+    offset = n_prep + n_delay
+    start = offset * dt
+    encoding = replace(readout.encoding, TE=readout.encoding.TE + start,
+                       minimum_te=readout.encoding.minimum_te + start)
+    return replace(readout, dt=dt, G=np.pad(readout.G, ((0, 0), (offset, 0), (0, 0))),
+                   rf=RFSchedule((prep, *readout.rf.shifted(start))),
+                   readout=tuple(offset + i for i in readout.readout), encoding=encoding, crusher=crusher,
+                   family=family, build_spec=(family, spec)).validate()
+
+
 # ── balanced steady state ────────────────────────────────────────────────────────────────────────────────────────
 
 def bssfp(TR, flip_deg, *, n_dummy, phase_increment_deg=180.0, TE=None, n_t_per_TR=40):
@@ -565,8 +652,8 @@ def bssfp(TR, flip_deg, *, n_dummy, phase_increment_deg=180.0, TE=None, n_t_per_
     (``n_t_per_TR`` samples a TR) is taken. Simulate it with
     :func:`dmipy_replay.acquisition.epg.bssfp_signal`.
     """
-    TR, flip_deg, inc = (_finite(TR, "TR"), _finite(flip_deg, "flip_deg"),
-                         _finite(phase_increment_deg, "phase_increment_deg"))
+    TR, flip_deg, inc = (_finite(TR, "TR", "bssfp"), _finite(flip_deg, "flip_deg", "bssfp"),
+                         _finite(phase_increment_deg, "phase_increment_deg", "bssfp"))
     if TR <= 0:
         raise ValueError(f"bssfp: TR must be positive (s), got {TR!r}")
     if not 0 < flip_deg <= 180:
@@ -580,7 +667,7 @@ def bssfp(TR, flip_deg, *, n_dummy, phase_increment_deg=180.0, TE=None, n_t_per_
         raise ValueError(f"bssfp: n_t_per_TR must be a whole number of at least 4 samples per TR, got {n_t_per_TR!r}")
     n_per = int(n_t_per_TR)
     te_default = TE is None
-    TE = TR / 2.0 if te_default else _finite(TE, "TE")
+    TE = TR / 2.0 if te_default else _finite(TE, "TE", "bssfp")
     if not 0 < TE <= TR * (1 + _INT_TOL):
         raise ValueError(f"bssfp: TE must lie in (0, TR] = (0, {TR:g}] s, got {TE!r}")
     te_steps = TE / TR * n_per
@@ -604,13 +691,13 @@ def bssfp(TR, flip_deg, *, n_dummy, phase_increment_deg=180.0, TE=None, n_t_per_
                            build_spec=('bssfp', spec), build_record=record).validate()
 
 
-def _finite(x, name):
+def _finite(x, name, family):
     try:
         v = float(x)
     except (TypeError, ValueError):
-        raise ValueError(f"bssfp: {name} must be a number, got {x!r}") from None
+        raise ValueError(f"{family}: {name} must be a number, got {x!r}") from None
     if not np.isfinite(v):
-        raise ValueError(f"bssfp: {name} must be finite, got {x!r}")
+        raise ValueError(f"{family}: {name} must be finite, got {x!r}")
     return v
 
 
