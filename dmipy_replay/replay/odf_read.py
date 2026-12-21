@@ -85,6 +85,7 @@ class ODFRead:
     walker_bound: np.ndarray
     l_max: int
     per_walker: np.ndarray
+    estimator: str = "odf"
 
 
 def odf_read(pack, build, bvalues, directions, fod, *, axis, trunc_tol=1e-9, eb_conf=None, **read):
@@ -119,8 +120,15 @@ def odf_read(pack, build, bvalues, directions, fod, *, axis, trunc_tol=1e-9, eb_
         raise ValueError("odf_read: the ODF's coefficients are not all finite")
     l_odf = int(fod.lmax)
 
-    # TODO(field-scope): wire orbit.check_field_scope here when it is available.
     w, ew, M = phase_vectors(pack, build, bvalues, **read)
+    f, bound, walker_bound, l_max = _odf_factors(M, a, d, c, l_odf, w, ew, trunc_tol)
+    ew = np.asarray(ew, np.float64)
+    value, se, eb = ensemble_read(w, ew if ew.ndim == 1 else ew[:, :, None], f, eb_conf=eb_conf)
+    return ODFRead(value, se, eb, bound, walker_bound, l_max, f)
+
+
+def _odf_factors(M, a, d, c, l_odf, w, ew, trunc_tol, *, pairwise=False):
+    """Funk–Hecke factors and truncation bounds, with one direction per row when pairwise."""
     M = np.asarray(M, np.float64)
     n_w, n_b = M.shape[0], M.shape[1]
     ew = np.asarray(ew, np.float64)
@@ -149,7 +157,6 @@ def odf_read(pack, build, bvalues, directions, fod, *, axis, trunc_tol=1e-9, eb_
     ok = np.all(ens <= trunc_tol, axis=1)
     i_star = int(np.argmax(ok))                                   # ok[-1] always holds: the bound is 0 there
     factor = funk_hecke_scale(orders[: i_star + 1])[:, None, None]
-    f = np.einsum("lwb,ld->wbd", kap[: i_star + 1] * factor, p_at[: i_star + 1])
-
-    value, se, eb = ensemble_read(w, ew[:, :, None], f, eb_conf=eb_conf)
-    return ODFRead(value, se, eb, ens[i_star], after[i_star], int(orders[i_star]), f)
+    contraction = "lwb,lb->wb" if pairwise else "lwb,ld->wbd"
+    f = np.einsum(contraction, kap[: i_star + 1] * factor, p_at[: i_star + 1])
+    return f, ens[i_star], after[i_star], int(orders[i_star])

@@ -223,23 +223,41 @@ class Planned(np.ndarray):
     per-walker factors of :meth:`~dmipy_replay.replay.replay.ReplayPack.walker_signals`. It is an ``ndarray`` in every other
     respect; slicing, arithmetic and reductions keep the plan, and the array a plan-free reader makes has ``plan = None``."""
     plan = None
+    estimator = None
+    se = None
 
     def __array_finalize__(self, obj):
         self.plan = getattr(obj, "plan", None)
+        self.estimator = getattr(obj, "estimator", None)
+        self.se = getattr(obj, "se", None)
+
+    def __repr__(self):
+        array = super().__repr__()
+        return array if self.estimator is None else f"{array[:-1]}, estimator={self.estimator!r})"
+
+    def __getitem__(self, key):
+        out = super().__getitem__(key)
+        if isinstance(out, Planned) and self.se is not None and self.se.shape == self.shape:
+            out.se = self.se[key]
+        return out
 
     def __reduce__(self):
         fn, args, state = super().__reduce__()
-        return fn, args, (state, self.plan)
+        return fn, args, (state, self.plan, self.estimator, self.se)
 
     def __setstate__(self, state):
         super().__setstate__(state[0])
         self.plan = state[1]
+        if len(state) == 4:
+            self.estimator, self.se = state[2:]
 
 
-def planned(array, plan):
+def planned(array, plan, *, estimator=None, se=None):
     """``array`` as a :class:`Planned` carrying ``plan`` (no copy)."""
     out = np.asarray(array).view(Planned)
     out.plan = plan
+    out.estimator = estimator
+    out.se = se
     return out
 
 

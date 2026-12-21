@@ -597,3 +597,39 @@ def test_axial_z_refuses_an_active_field_without_a_transverse_source(axial_pack)
     read = dict(tissue=dr.Tissue(chi_iso=-3e-7), scanner=7.0, K=pack.K)
     with pytest.raises(ValueError, match="susceptibility-field term.*transverse-only"):
         pack.walker_signals(_axial_gradient(), axial_diffusion=True, **read)
+
+
+def test_automatic_axial_read_in_a_direction_ladder(axial_pack):
+    seq = dr.pgse([[0, 0, 1], [1, 0, 0]], 0.0005, 0.0015, bvalues=[2e6, 2e6], n_t=80, slew_rate=np.inf)
+    read = dict(compartment=1, K=axial_pack.K, complex_signal=True)
+    automatic = axial_pack.replay(seq, **read)
+    explicit = axial_pack.replay(seq, estimator="axial", **read)
+    assert automatic.estimator == "axial"
+    assert "estimator='axial'" in repr(automatic)
+    np.testing.assert_array_equal(automatic, explicit)
+    np.testing.assert_array_equal(automatic.se, explicit.se)
+
+
+def test_automatic_axial_mean_and_se_on_shared_walkers(axial_pack):
+    seq = _axial_gradient()
+    read = dict(compartment=1, K=axial_pack.K)
+    auto = axial_pack.replay(seq, complex_signal=True, **read)
+    naive = axial_pack.replay(seq, estimator="naive", complex_signal=True, **read)
+    w, ew, conditional = axial_pack.walker_signals(seq, axial_diffusion=True, **read)
+    _, _, observed = axial_pack.walker_signals(seq, **read)
+    paired = orbit.walker_estimate(w, ew, observed - conditional)
+    assert auto.estimator == "axial"
+    np.testing.assert_allclose(naive - auto, paired.value, atol=2e-15, rtol=0)
+    assert np.all(np.abs(naive - auto) <= 3 * paired.se)
+    assert np.all(auto.se <= naive.se)
+    np.testing.assert_allclose(auto.se, orbit.walker_estimate(w, ew, conditional).se, atol=2e-15, rtol=0)
+
+
+def test_force_naive_keeps_the_original_scalar_result_bit_for_bit(axial_pack):
+    seq = _axial_gradient()
+    read = dict(K=axial_pack.K)
+    w, ew, factors = axial_pack.walker_signals(seq, **read)
+    expected = (ew[:, None] * factors).sum(0) / w.sum()
+    got = axial_pack.replay(seq, estimator="naive", complex_signal=True, **read)
+    assert got.estimator == "naive"
+    assert np.asarray(got).tobytes() == expected.tobytes()

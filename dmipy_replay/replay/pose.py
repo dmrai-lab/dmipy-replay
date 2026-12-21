@@ -1297,17 +1297,11 @@ def analytic_pose_response(form, waveform, keep=None, *, over=8, tol=1e-8, l_cap
     keep_l, keep_n = (None, None) if keep is None else keep
     nmax = 0 if keep_n is None else int(keep_n)
     limit = int(l_cap) if keep_l is None else min(int(keep_l), int(l_cap))
+    from ..acquisition.scanner_sequence import _gradient_profiles
+
     G = np.asarray(waveform.G_eff, np.float64)
-    rows = np.arange(G.shape[0])
-    axis = G[rows, np.argmax(np.linalg.norm(G, axis=-1), axis=1)]
-    norm = np.linalg.norm(axis, axis=1)
-    axis[norm == 0] = (0.0, 0.0, 1.0)
-    axis /= np.linalg.norm(axis, axis=1, keepdims=True)
-    zonal = np.zeros(rows.size, dtype=bool)
-    if getattr(form, "axially_symmetric_about_gradient", None) is True:
-        along = np.einsum("mtj,mj->mt", G, axis)
-        residual = G - along[..., None] * axis[:, None, :]
-        zonal = np.linalg.norm(residual, axis=-1).max(axis=1) <= 1e-12 * norm
+    axis, _, collinear = _gradient_profiles(G)
+    zonal = collinear & (getattr(form, "axially_symmetric_about_gradient", None) is True)
     unbounded_above = keep_l is None or limit < int(keep_l)
     band, eps = _declared_band(form, waveform, G.shape[0])
     band_top = int(band.max())

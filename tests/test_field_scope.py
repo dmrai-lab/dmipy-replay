@@ -977,3 +977,45 @@ def test_ensemble_bound_is_computed_on_the_unclipped_values(monkeypatch):
         return np.sqrt(2.0 * x.var(ddof=1) * log / n) + 7.0 * log / (3.0 * (n - 1))
     expected = 2.0 * s * (tail((f + s) / (2.0 * s)) + tail(np.full(n, 0.5)))
     assert bound == pytest.approx(expected, rel=1e-12)
+
+
+def test_default_read_refuses_to_average_an_active_varying_field():
+    pack = pack_of("isolated_lumen.rpk")
+    meta = copy.deepcopy(pack.meta)
+    # Keep the axial walk and the recorded phases, but invalidate the declaration of a uniform lumen.
+    source = meta["compression"]["channels"]["susceptibility_grid"]["source"]
+    source["n_images"] = 1
+    varying = dr.ReplayPack(pack.arrays, meta)
+    wf = gre_cell([[0.6, 0, 0.8]], [3e8])
+    read = dict(compartment=1, scanner=scanner_x(), tissue=CELL_TISSUE, tol=None, complex_signal=True)
+    assert orbit.symmetry(varying, 1) == ("axial", (0.0, 0.0, 1.0))
+    assert varying.field_term_active(wf, **{k: v for k, v in read.items() if k != "complex_signal"})
+    with pytest.raises(ValueError, match="axial-orbit: .*susceptibility-field term.*intra.*varying"):
+        varying.replay(wf, estimator="axial-orbit", **read)
+    fallback = varying.replay(wf, **read)
+    assert fallback.estimator == "naive"
+    np.testing.assert_array_equal(fallback, varying.replay(wf, estimator="naive", **read))
+
+
+def test_default_orbit_read_serves_the_uniform_lumen():
+    pytest.importorskip("scipy")
+    pack = pack_of("isolated_lumen.rpk")
+    b = np.array([3e8])
+    read = dict(compartment=1, scanner=scanner_x(), tissue=CELL_TISSUE, tol=None)
+    expected = orbit.axial_read(pack, gre_cell, b, np.arccos(0.8), **read)
+    actual = pack.replay(gre_cell([[0.6, 0, 0.8]], b), complex_signal=True, **read)
+    assert actual.estimator == "axial-orbit"
+    np.testing.assert_allclose(actual, expected.value, atol=2e-14, rtol=0)
+
+
+def test_default_collinear_fod_read_agrees_with_funk_hecke():
+    from dmipy_replay.replay.odf_read import odf_read
+
+    pack = pack_of("cylinder.rpk")
+    directions = np.eye(3)[:2]
+    b = np.array([5e8, 1e9])
+    fod = dr.FOD.isotropic()
+    expected = odf_read(pack, pgse_cyl, b, directions, fod, axis=(0, 0, 1), K=pack.K)
+    actual = pack.replay(pgse_cyl(directions, b), orientation=fod, complex_signal=True, K=pack.K)
+    assert actual.estimator == "odf"
+    np.testing.assert_allclose(actual, expected.value.diagonal(), atol=2e-14, rtol=0)

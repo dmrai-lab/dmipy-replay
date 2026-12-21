@@ -21,6 +21,12 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The default replay selects an estimator using the pack's declared symmetry and the acquisition's resolved
+  field scope. It can integrate the declared Gaussian axial increments, average a rotational orbit, or
+  use Funk–Hecke for a field-free collinear read of a fibre orientation distribution. A varying active
+  field keeps the original read. Replay arrays report the estimator and its walker-level standard error.
+  Use `estimator="naive"` for the original signal or name a symmetry estimator to require it.
+
 - The Miller recurrence for the spherical Bessel functions is written once (`so3.miller_step`, `so3.miller_normalise`,
   generic over the array namespace); the host, JAX and torch kernels call it.
 

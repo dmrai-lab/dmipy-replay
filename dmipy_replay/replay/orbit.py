@@ -301,8 +301,12 @@ def axial_orbit(M, polar_angle, *, axis):
         raise ValueError("axial_orbit: the polar angle is not finite")
     M_a = M @ a
     M_perp = np.sqrt(np.maximum(np.einsum("...i,...i->...", M, M) - M_a * M_a, 0.0))
-    j0 = need("scipy.special").j0
-    return np.exp(1j * np.cos(theta) * M_a) * j0(np.sin(theta) * M_perp)
+    return _axial_average(np.cos(theta) * M_a, np.sin(theta) * M_perp)
+
+
+def _axial_average(phase, radius):
+    """Average exp(i phase) over a sinusoidal phase modulation of amplitude radius."""
+    return np.exp(1j * phase) * need("scipy.special").j0(radius)
 
 
 # --------------------------------------------------------------------------- the declared structure
@@ -633,7 +637,7 @@ def _reached_pools(pack, compartment):
     return sorted({names[i] for i in np.unique(ids) if 0 <= i < len(names)})
 
 
-def check_field_scope(pack, waveform, *, compartment=None, what="this read", **read):
+def check_field_scope(pack, waveform, *, compartment=None, what="this read", _prepared=None, **read):
     """The ONE gate of every orientation-average read: ``None`` when the read may average, otherwise the named
     refusal.
 
@@ -646,9 +650,13 @@ def check_field_scope(pack, waveform, *, compartment=None, what="this read", **r
 
     ``what`` names the read in the message; ``read`` carries the read's knobs (only the keys
     :meth:`ReplayPack.field_term_active` accepts are passed on)."""
-    kw = {k: read[k] for k in _FIELD_TERM_KEYS if k in read}
-    kw["compartment"] = compartment
-    if not pack.field_term_active(waveform, **kw):
+    if _prepared is None:
+        kw = {k: read[k] for k in _FIELD_TERM_KEYS if k in read}
+        active = pack.field_term_active(waveform, compartment=compartment, **kw)
+    else:
+        from .replay import _field_term_active
+        active = _field_term_active(_prepared)
+    if not active:
         return None
     scopes = field_scopes(pack)
     reached = _reached_pools(pack, compartment)

@@ -50,7 +50,7 @@ from .planning import CONTINUOUS_BAND_CAP, PLAN_TOL, ReadPlan, planned, waveform
 
 from dmipy_analytic.constants import GAMMA
 
-from ..acquisition.scanner_sequence import Protocol, ScannerSequence
+from ..acquisition.scanner_sequence import Protocol, ScannerSequence, _gradient_profiles
 
 __all__ = ["ReplayPack", "read_rpk", "compile_scheme", "replay_signal", "replay_coefficients", "surface_logweight"]
 
@@ -1165,16 +1165,22 @@ class ReplayPack:
         return [float(v) for v in _by_pool_id(spec, values, what)]
 
     def replay(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None, complex_signal=False,
-               tol=PLAN_TOL, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None):
+               tol=PLAN_TOL, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None, estimator="auto"):
         """The signal of ``waveform`` on this pack: the gradient always, and every other tier whose inputs are given
         and which the pack carries.
+
+        **Estimator.** The default chooses a conditional axial or orientation average where the walk and field
+        declarations allow it. Use estimator="naive" for the original read, or request "axial", "axial-orbit",
+        "full-orbit" or "odf" explicitly to require that estimator. The array states its estimator and complex
+        walker-level SE in .estimator and .se, including for magnitude output. The pose expansion reports NaN
+        for SE. A multi-TE result reports the estimator for each sequence.
 
         **Plan before read.** Only the position bands and field modes the acquisition needs are decoded: the fewest
         whose truncation costs at most ``tol`` times the pack's Monte-Carlo floor (:meth:`plan`). The signal returned is a
         :class:`~dmipy_replay.replay.planning.Planned` array (an ``ndarray``) whose ``.plan`` is the
         :class:`~dmipy_replay.replay.planning.ReadPlan` of this call: the bands and modes read, their planned error and the
         source of the variances. ``K=`` and ``modes=`` read that many instead (the error of that read is stated the same
-        way); ``tol=None`` reads every stored band and mode. The result is bit for bit the replay of a full decode cut at
+        way); ``tol=None`` reads every stored band and mode. The naive result is bit for bit the replay of a full decode cut at
         the same ``K`` and ``modes``. A pose distribution (``orientation=``) is the pose expansion's and reads every band.
 
         ``waveform`` is a :class:`~dmipy_replay.acquisition.scanner_sequence.ScannerSequence`: its ``G_eff``, the
@@ -1220,32 +1226,130 @@ class ReplayPack:
         ``inf`` for no decay) are required with a tissue that relaxes and are refused on a pack without the column;
         ``delta_omega_b`` (rad/s), the bound pool's offset, is read by :meth:`replay_bloch` only. No default exists for any.
         """
+        if estimator not in ("auto", "naive", "axial", "axial-orbit", "full-orbit", "odf"):
+            raise ValueError(f"unknown replay estimator {estimator!r}")
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
         if isinstance(waveform, Protocol):                # a multi-TE scheme: each sequence replayed, placed at its rows
             kw = dict(tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
                       complex_signal=complex_signal, tol=tol, K=K, modes=modes, T2_b=T2_b, T1_b=T1_b,
-                      delta_omega_b=delta_omega_b)
+                      delta_omega_b=delta_omega_b, estimator=estimator)
             parts = [self.replay(seq, **kw) for seq in waveform]
-            out = planned(waveform.scatter(parts), tuple(p.plan for p in parts))      # one plan per sequence
-            return out
+            return planned(waveform.scatter(parts), tuple(p.plan for p in parts),
+                           estimator=tuple(p.estimator for p in parts), se=waveform.scatter([p.se for p in parts]))
         view = self._at_tissue(tissue)
         if view is not self:
             return view.replay(waveform, tissue=tissue, scanner=scanner, orientation=orientation,
                                compartment=compartment, complex_signal=complex_signal, tol=tol, K=K, modes=modes,
-                               T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b)
+                               T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b, estimator=estimator)
+        from .fod import FOD
+
         dist = self._as_distribution(orientation)
-        if dist is not None:
-            if T2_b is not None or T1_b is not None or delta_omega_b is not None:
-                raise ValueError("the pose expansion does not read the bound pool: T2_b, T1_b and delta_omega_b are given "
-                                 "to a replay at one pose")
-            S = self.pose_response(waveform, tissue=tissue, scanner=scanner, compartment=compartment).compose(dist)
-            return planned(S if complex_signal else np.abs(S), self._full_plan("the pose expansion reads every band and mode"))
+        fod = orientation if isinstance(orientation, FOD) else None
+        if dist is not None and any(x is not None for x in (T2_b, T1_b, delta_omega_b)):
+            raise ValueError("the pose expansion does not read the bound pool: T2_b, T1_b and delta_omega_b are given "
+                             "to a replay at one pose")
+        scalar = dict(tissue=tissue, scanner=scanner, orientation=orientation if dist is None else None,
+                      compartment=compartment, T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b)
+        plan_args = dict(tol=tol, K=K, modes=modes)
         with _host_dither.serving("ReplayPack.replay"):
-            P = self._prepare(waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
-                              read=dict(tol=tol, K=K, modes=modes), T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b)
-            E = _dither_corrected_signal(self._walker_phases(P, waveform), P, waveform)
-        S = (P["pathway"] * P["ew"][:, None] * E).sum(0) / P["norm"]
-        return planned(S if complex_signal else np.abs(S), P["plan"])
+            if dist is None or (fod is not None and estimator in ("auto", "odf")):
+                P = self._prepare(waveform, read=plan_args, **scalar)
+                chosen = None if estimator == "naive" else self._symmetry_read(
+                    waveform, P, estimator, fod, scalar, plan_args)
+                if chosen is not None:
+                    name, P, E = chosen
+                elif dist is None:
+                    name = "naive"
+                    E = _dither_corrected_signal(self._walker_phases(P, waveform), P, waveform)
+                if chosen is not None or dist is None:
+                    from .orbit import walker_estimate
+
+                    ew = P["pathway"] * P["ew"]
+                    S = (ew[:, None] * E).sum(0) / P["norm"]
+                    w, _ = self._select(compartment, P["w"], P["norm"], P["w"], P["ch"], P["n_w"])
+                    se = walker_estimate(w, ew, E).se if P["norm"] > 0 else np.full(S.shape, np.nan)
+                    return planned(S if complex_signal else np.abs(S), P["plan"], estimator=name, se=se)
+        if estimator not in ("auto", "naive"):
+            raise ValueError(f"{estimator}: this pose distribution needs the pose expansion")
+        S = self.pose_response(waveform, tissue=tissue, scanner=scanner, compartment=compartment).compose(dist)
+        return planned(S if complex_signal else np.abs(S), self._full_plan("the pose expansion reads every band and mode"),
+                       estimator="pose", se=np.full(S.shape, np.nan))
+
+    def _symmetry_read(self, waveform, P, requested, fod, read, plan_args):
+        """Try the existing scope and symmetry contracts on the prepared scalar read."""
+        from . import orbit
+
+        automatic = requested == "auto"
+        what = "automatic symmetry read" if automatic else requested
+        compartment = read["compartment"]
+        try:
+            orbit._check_orbit_selection(compartment, read, what)
+            sym = orbit.symmetry(self, compartment)
+            if sym is None:
+                raise ValueError(f"{what}: the pack declares no rotational symmetry for this selection")
+            if _host_dither.has_dither(self.meta):
+                raise ValueError(f"{what}: orbit averaging does not support subtractive dither")
+            scopes = orbit.check_field_scope(self, waveform, compartment=compartment, what=what, _prepared=P)
+        except ValueError:
+            if automatic:
+                return None
+            raise
+
+        G = P["G_eff_wf"]
+        axis = orbit.read_axis(self, sym[1]) if sym[0] == "axial" else None
+        if fod is None and axis is not None and requested in ("auto", "axial"):
+            provenance = self.meta.get("provenance") or {}
+            try_axial = requested == "axial" or (provenance.get("axial_diffusion") is not None and np.any(G[..., 2]))
+            if try_axial:
+                try:
+                    if not np.allclose(np.abs(axis), [0, 0, 1], rtol=0, atol=1e-12):
+                        raise ValueError("axial_diffusion: the cylinder must be parallel to stored z")
+                    axial_P = self._prepare(waveform, read=plan_args, axial_diffusion=True, **read)
+                    factor = orbit._axial_factor(self.meta, axial_P, waveform, field_active=_field_term_active(axial_P))
+                except ValueError as exc:
+                    if not automatic:
+                        raise ValueError(f"axial: {exc}") from exc
+                    if not str(exc).startswith("axial_diffusion:"):
+                        raise
+                else:
+                    return "axial", axial_P, _dither_corrected_signal(self._walker_phases(axial_P, waveform),
+                                                                    axial_P, waveform) * factor
+        if fod is not None and requested in ("auto", "odf"):
+            if scopes is None and axis is not None:
+                directions, profile, collinear = _gradient_profiles(G)
+                if collinear.all():
+                    from .odf_read import _odf_factors
+
+                    M = _directional_phases(P, profile)
+                    w, _ = self._select(compartment, P["w"], P["norm"], P["w"], P["ch"], P["n_w"])
+                    factors, _, _, _ = _odf_factors(M, axis, directions, fod.coeffs, fod.lmax, w, P["ew"],
+                                                     1e-9, pairwise=True)
+                    return "odf", P, factors * P["voxel"]
+            if not automatic:
+                raise ValueError("odf: this read requires a collinear encoding, axial symmetry and no field term")
+            return None
+
+        if fod is None and axis is not None and requested in ("auto", "axial-orbit"):
+            parallel = (G @ axis)[..., None] * axis
+            contrasts = np.concatenate((parallel, G - parallel, np.cross(axis, G)), axis=0)
+            fixed, cosine, sine = np.split(_band_phase(dict(P, G_eff_wf=contrasts, projections={})), 3, axis=1)
+            field = self._walker_field_phase(P, waveform)
+            try:
+                averaged = orbit._axial_average(fixed if field is None else fixed + field, np.hypot(cosine, sine))
+            except ImportError:
+                if not automatic:
+                    raise
+            else:
+                return "axial-orbit", P, averaged * P["voxel"]
+        if fod is None and sym[0] == "full" and requested in ("auto", "full-orbit"):
+            _, profile, collinear = _gradient_profiles(G)
+            if collinear.all():
+                field = self._walker_field_phase(P, waveform)
+                averaged = orbit.full_orbit(_directional_phases(P, profile))
+                return "full-orbit", P, averaged * _signal_factor(0.0 if field is None else field, P["voxel"])
+        if not automatic:
+            raise ValueError(f"{requested}: the waveform and declared symmetry do not support this estimator")
+        return None
 
     def replay_weighted(self, waveform, *, tissue, v_budget, weights_tol, scanner=None, orientation=None,
                         complex_signal=False, strata=None, tol=PLAN_TOL, K=None, modes=None, floor_max=None,
@@ -1478,9 +1582,14 @@ class ReplayPack:
         The gradient term is :func:`_band_phase` and nothing else, so it is the same number
         :func:`~dmipy_replay.replay.study.walker_primitives` contracts, on every route and at every ``b``
         (dmipy-sim#484)."""
-        phi = _band_phase(P, W=P.get("W"))                                            # (n_w, n_meas)
-        if not _field_term_active(P):                                                # a field term of zero (field_term), or a plan that reads no mode
-            return phi
+        phi = _band_phase(P, W=P.get("W"))
+        field = self._walker_field_phase(P, waveform)
+        return phi if field is None else phi + field
+
+    def _walker_field_phase(self, P, waveform):
+        """The prepared acquisition's susceptibility phase, shared by scalar and orbit reads."""
+        if not _field_term_active(P):
+            return None
         ch, b0_dir, B0, chi_aniso = P["ch"], P["b0_dir"], P["B0"], P["chi_aniso"]
         gm = ch.get("susceptibility_grid")
         chi_i = float(P["chi_iso"])
@@ -1489,7 +1598,7 @@ class ReplayPack:
         from .field import contract# the field route: every term a contraction
         Psi, names = _path_field_channels(P, waveform)
         aniso = chi_aniso if (_has_aniso(gm, names) and chi_aniso) else 0.0
-        return phi + contract(Psi, b0_dir, B0=float(B0), chi_iso=chi_i, chi_aniso=aniso)[:, None]
+        return contract(Psi, b0_dir, B0=float(B0), chi_iso=chi_i, chi_aniso=aniso)[:, None]
 
     def replay_bloch(self, waveform, *, b1_scale=None, off_resonance_T=None, tissue=None, scanner=None,
                      orientation=None, compartment=None, complex_signal=False, per_walker=False,
@@ -2587,6 +2696,12 @@ def _field_term_active(P):
     """The one rule for a nonzero susceptibility-field term in a prepared read: B0 resolved (not zero, :func:`field_term`)
     and a plan that reads at least one mode."""
     return P["B0"] is not None and P["M_use"] != 0
+
+
+def _directional_phases(P, profile):
+    """The three coordinate phases of each collinear row, at the prepared band count."""
+    basis = (profile[:, None, :, None] * np.eye(3)[None, :, None, :]).reshape(-1, profile.shape[1], 3)
+    return _band_phase(dict(P, G_eff_wf=basis, projections={})).reshape(P["n_w"], profile.shape[0], 3)
 
 
 def _band_phase(P, W=None):

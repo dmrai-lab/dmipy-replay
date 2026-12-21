@@ -897,6 +897,17 @@ def _select_concomitant(key, value, rows, n, n_read):
     return tuple(tuple(float(v) for v in row) for row in a)
 
 
+def _gradient_profiles(G):
+    """Return each gradient row's direction, signed time profile and collinearity mask."""
+    axis = G[np.arange(G.shape[0]), np.argmax(np.linalg.norm(G, axis=-1), axis=1)]
+    norm = np.linalg.norm(axis, axis=1)
+    axis[norm == 0] = (0.0, 0.0, 1.0)  # zero gradient has the same phase along every direction
+    axis /= np.linalg.norm(axis, axis=1, keepdims=True)
+    profile = np.einsum("mtj,mj->mt", G, axis)
+    residual = G - profile[..., None] * axis[:, None, :]
+    return axis, profile, np.linalg.norm(residual, axis=-1).max(axis=1) <= 1e-12 * norm
+
+
 class Protocol(tuple):
     """A multi-TE scheme: a tuple of :class:`ScannerSequence`\\ s, one echo time each, and how their measurements
     interleave in the acquisition. A single ``ScannerSequence`` has one schedule and one TE, so a scheme with
