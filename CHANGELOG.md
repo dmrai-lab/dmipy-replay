@@ -21,9 +21,12 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 - Field scope for the orientation-average reads (`dmipy_replay.replay.orbit`). `field_scopes(pack)` declares each compartment
   `off`, `uniform` or `varying` from the pack's whole declared field structure: only the lumen of ONE isolated hollow cylinder (a
-  source with one centre, one inner and one outer radius, summation `none` as the writer records a field without images, no cell side and no periodic axis, exactly the writer's record: two-coordinate centre, `channels` listed, `mean_subtracted` false; matched by the walls' centres and radii, the
+  source with one centre, one inner and one outer radius, summation `none` as the writer records a field without images, no cell side and no periodic axis, accepted as a STRICT schema of exactly the writer's record: the key set equals the writer's — an extra key such as `n_images`, `lattice_rows` or `series_order`, and a missing key, are both refused — and every value has its exact type, checked without NumPy coercion: a boolean is not a number, the centre is exactly two real numbers, `channels` is the writer's own channel list, `mean_subtracted` exactly false, `L` null, `periodic` three false booleans; matched by the walls' centres and radii, the
   wall impermeable and non-binding, the sheath the only magnetic pool) is `uniform`; a lattice, a strand superposition or any
-  incomplete record is `varying`. `check_field_scope` refuses a field-active read of a `varying` compartment by name.
+  incomplete record is `varying`. `check_field_scope` refuses a field-active read of a `varying` compartment by name. A short spin
+  echo is not field-free by itself: under the default `tol=` the resolved plan drops its field modes (0 of 16 on the committed
+  short spin echo, zero residual) and the read is served, while `tol=None` keeps all 16 modes and the residual (0.00633306 rad) —
+  the read is then field-active and refused on a varying field.
   `phase_split(pack, build, bvalues, **read)` returns `(w, ew, M, Phi)`: the gradient-only phase vectors and the per-walker field
   phases, where the scope allows. **`phase_vectors` keeps its `(w, ew, M)` return and still refuses every field-active read**;
   the four-tuple is the new function's. `axial_read`, `full_read` and `ensemble` give the averaged reads with their standard

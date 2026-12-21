@@ -69,11 +69,13 @@ absent), accurate to roundoff at every argument.
 """
 import dataclasses
 import math
+from numbers import Real
 
 import numpy as np
 
 from .._extras import need
 from .dither import _sinc
+from .field import CHANNEL_NAMES
 
 __all__ = ["FIELD_SCOPES", "OrbitResult", "axial_orbit", "axial_read", "check_field_scope", "ensemble",
            "field_scopes", "full_orbit", "full_read", "phase_split", "phase_vectors", "read_axis", "symmetry"]
@@ -157,43 +159,61 @@ def _impermeable_unbinding(wall):
 ISOLATED_SUMMATION = "none"
 
 
-def _isolated_source(src):
-    """``(centre_xy, inner_radius, outer_radius)`` of a field source record that declares ONE isolated hollow
-    cylinder, else ``None``: the writer's record of a field with no images (kind ``"hollow_cylinder"``, summation
-    ``"none"``, no cell side ``L``, ``periodic`` declared and false on all three axes) with a single centre, inner
-    and outer radius. A lattice (``"lattice"``, ``"lattice_near_far"``), an unknown summation, a positive cell side,
-    a missing or contradictory periodic flag, or any record missing one of these is not decidable as isolated.
+def _json_real(value):
+    """Whether ``value`` is a real number and not a boolean, checked on the value itself: no NumPy coercion, under
+    which a boolean coordinate would silently become 0.0 / 1.0 and a numeric string would parse as a number."""
+    return isinstance(value, Real) and not isinstance(value, bool)
 
-    Exactly the writer's shape is accepted, nothing it cannot emit: a record that is a mapping, centres of TWO
-    coordinates (the writer reshapes them to ``(n, 2)``), numeric (not string) centres and radii, ``channels`` present
-    (the writer always lists them) and ``mean_subtracted`` the boolean ``False`` (the writer never subtracts the mean
-    for this source). A three-coordinate centre, missing ``channels`` or ``mean_subtracted: true`` is a record some
-    other producer wrote: ``None`` (every pool varying)."""
-    if not isinstance(src, dict):
+
+def _one_real(value):
+    """Whether ``value`` is a list of exactly one real number (not a boolean)."""
+    return type(value) is list and len(value) == 1 and _json_real(value[0])
+
+
+#: The STRICT schema of the writer's isolated-source record: exactly the record the writer emits for a hollow
+#: cylinder field with no transverse images (``summation: "none"``). The key set EQUALS the writer's — an extra key
+#: such as ``n_images``, ``lattice_rows`` or ``series_order``, and a missing key, are both refused — and every value
+#: has its exact type, checked on the value itself without NumPy coercion (a boolean is not a number). ``kind`` and
+#: ``summation`` are the exact strings; the one centre is exactly two real numbers, the inner and outer radii one
+#: real number each; ``L`` is null; ``channels`` is the writer's own channel list in the writer's order
+#: (:data:`dmipy_replay.replay.field.CHANNEL_NAMES`, which the writer imports to write its records), so a null,
+#: empty, truncated or foreign list is refused; ``mean_subtracted`` is exactly the boolean ``False``; ``periodic``
+#: is a list of exactly three false booleans. ``test_the_isolated_source_schema_is_the_writers_record`` asserts the
+#: schema's keys equal the committed writer-made fixture record's keys, so the schema cannot drift from what the
+#: writer emits.
+ISOLATED_SOURCE_SCHEMA = {
+    "kind": lambda v: type(v) is str and v == "hollow_cylinder",
+    "centers": lambda v: type(v) is list and len(v) == 1 and type(v[0]) is list and len(v[0]) == 2
+    and all(_json_real(c) for c in v[0]),
+    "inner_radii": _one_real,
+    "outer_radii": _one_real,
+    "L": lambda v: v is None,
+    "summation": lambda v: type(v) is str and v == ISOLATED_SUMMATION,
+    "channels": lambda v: type(v) is list and v == list(CHANNEL_NAMES),
+    "mean_subtracted": lambda v: v is False,
+    "periodic": lambda v: type(v) is list and len(v) == 3 and all(type(p) is bool and not p for p in v),
+}
+
+
+def _isolated_source(src):
+    """``((centre_x, centre_y), inner_radius, outer_radius)`` of a field source record that is EXACTLY the writer's
+    record of ONE isolated hollow cylinder, else ``None``: the record must satisfy :data:`ISOLATED_SOURCE_SCHEMA`
+    (the writer's key set exactly, every value its exact type) and declare one finite centre, one positive inner
+    radius below one finite outer radius. A lattice (``"lattice"``, ``"lattice_near_far"``), an unknown summation, a
+    positive cell side, a periodic axis, an extra or missing key, a boolean or string coordinate, a null, empty,
+    truncated or foreign ``channels``, ``mean_subtracted`` other than ``False``, or a non-mapping record is a source
+    this reader cannot decide as isolated: ``None`` (every pool varying). A record that passes the schema but
+    describes a different cylinder (another centre) is returned — the declared walls then refuse it."""
+    if not isinstance(src, dict) or set(src) != set(ISOLATED_SOURCE_SCHEMA):
         return None
-    if src.get("kind") != "hollow_cylinder" or src.get("summation") != ISOLATED_SUMMATION:
+    if not all(check(src[key]) for key, check in ISOLATED_SOURCE_SCHEMA.items()):
         return None
-    if "L" not in src or src["L"] is not None:
+    centre = src["centers"][0]
+    inner, outer = src["inner_radii"][0], src["outer_radii"][0]
+    if not (all(math.isfinite(c) for c in centre) and math.isfinite(inner) and math.isfinite(outer)
+            and 0.0 < inner < outer):
         return None
-    if "channels" not in src or src.get("mean_subtracted") is not False:
-        return None
-    periodic = src.get("periodic")
-    if not isinstance(periodic, (list, tuple)) or len(periodic) != 3 \
-            or any(not isinstance(p, bool) or p for p in periodic):
-        return None
-    try:
-        raw = [np.asarray(src[k]) for k in ("centers", "inner_radii", "outer_radii")]
-        if any(a.dtype.kind not in "fi" for a in raw):
-            return None
-        centres, inner, outer = (a.astype(np.float64) for a in raw)
-    except (KeyError, TypeError, ValueError):
-        return None
-    if centres.shape != (1, 2) or inner.shape != (1,) or outer.shape != (1,):
-        return None
-    if not (np.all(np.isfinite(centres)) and np.isfinite(inner[0]) and np.isfinite(outer[0])
-            and 0.0 < inner[0] < outer[0]):
-        return None
-    return centres[0], float(inner[0]), float(outer[0])
+    return (float(centre[0]), float(centre[1])), float(inner), float(outer)
 
 
 def _is_this_cylinder(wall, centre_xy, radius):
@@ -221,7 +241,8 @@ def field_scopes(pack):
       is identically zero.
     * ``"uniform"`` only for the lumen of ONE isolated hollow cylinder, established from the whole declared structure:
       the source record declares a single hollow cylinder (one centre, one inner and one outer radius, summation
-      ``"none"`` as the writer records it for a field without images, no cell side, no periodic axis); the substrate
+      ``"none"`` as the writer records it for a field without images, no cell side, no periodic axis) — exactly the
+      writer's record, key for key and type for type (:data:`ISOLATED_SOURCE_SCHEMA`); the substrate
       has exactly one wall bounding the lumen pool, a cylinder along z at that centre with that inner radius, impermeable and non-binding, whose outside pool is the
       pack's only magnetic pool; and that pool's outer wall is the cylinder at the same centre with the outer radius.
       The along-B0 field of an isolated hollow cylinder is uniform in its lumen (Wharton–Bowtell). Every other
@@ -487,6 +508,13 @@ def ensemble(w, f, *, norm=None, bernstein=None):
 
     When the selected weights are all equal and ``norm`` is their sum, ``value`` IS the plain arithmetic mean of the
     selected ``f`` and is computed as that mean (no weighted product, which could underflow or round away from it).
+    The normaliser counts as the selected weights' sum when it matches it to a RELATIVE 1e-12 (no absolute
+    tolerance): the same sum recomputed in a different order can differ in its last bits (2.0000000000000004
+    against 2), and that roundoff must not turn the plain mean into a weighted quotient. The tolerance only selects
+    the formula — where it applies, the value is computed AS the plain mean (``f.mean()``), so the empirical-
+    Bernstein bound, proved for the plain mean, describes the returned value exactly and the tolerance cannot move
+    it; a normaliser genuinely different from the sum (a relative difference above 1e-12) takes the weighted branch,
+    where the bound is refused by name.
 
     ``bernstein`` gives the confidence ``delta`` (0 < delta < 1) for an empirical-Bernstein bound on the error of
     the returned ``value``, proved for the UNWEIGHTED mean of i.i.d. per-walker values whose real and imaginary parts

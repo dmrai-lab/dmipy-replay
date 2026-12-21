@@ -7,9 +7,10 @@ per walker a phase vector, a field phase and a compartment, on an exactly orbit-
 read and the diffusion-only rotated read are compared by compartment — zero bias where the declaration says
 ``uniform``, the exact cross-term bias where it says ``varying``.
 
-Real packs carry the declaration and the refusal; the fixture carries the bias physics, because no committed pack
-combines a walked uniform-field compartment with a readable field channel (the committed cell packs declare a lattice,
-which is varying). In the field-on reads sampled on two committed field packs the coupling was of order one paired
+Real packs carry the declaration and the refusal: the writer-made ``isolated_lumen.rpk`` (maker script beside it,
+sha256 checked here) walks ONE isolated myelinated cylinder — its lumen is declared uniform and its field-active
+read is served end to end — while the committed cell packs declare a lattice, which is varying. The oracle fixture
+carries the bias physics. In the field-on reads sampled on two committed field packs the coupling was of order one paired
 standard error — an observation of those reads, not a repository-wide noise claim. The fixture's 6,144 entries per
 compartment are 96 base walkers with 64 deterministic azimuth copies each: the copies are not independent, so the
 standard errors below are computed from the 96 base walkers.
@@ -26,6 +27,7 @@ import pytest
 
 import dmipy_replay as dr
 from dmipy_replay.replay import orbit
+from dmipy_replay.replay.field import CHANNEL_NAMES
 
 DATA = Path(__file__).parent / "data"
 
@@ -40,6 +42,8 @@ SHA256 = {
     "field_scope_oracle.npz": "1167fa5660a34faea124c91756f351c6cb49f997de91ba357f35880cbfd26047",
     # made by the writer's own assembly path: tests/data/make_isolated_lumen_pack.py
     "isolated_lumen.rpk": "e6a1b0874fb154ed34f78b1cadc4cfd28dd41ff384c770b7910cecedcbd63e59",
+    # the writer's own field-source records for all three summation modes: tests/data/make_writer_field_modes.py
+    "writer_field_modes.json": "c7c215554ad2b44971f75966c6011488d820c33b6307e5a22a74ca1e3e060229",
 }
 
 
@@ -62,7 +66,10 @@ def gre_cell(d, b):
 
 
 def se_cell(d, b):
-    """A refocused spin echo inside the same windows (no field term)."""
+    """A refocused spin echo inside the same windows. It is field-free only as the read RESOLVES, not by being a
+    spin echo: by its plan (the default ``tol=`` drops the echo's residual field modes; ``tol=None`` keeps them and
+    the read is then field-active) and by its tissue (the reads below pass no chi, so no term exists at any
+    ``tol=``)."""
     d = np.atleast_2d(d)
     return dr.pgse(d, 8e-5, 1.2e-4, gradient_strengths=[0.29] * len(d), slew_rate=1e5, n_t=400)
 
@@ -106,8 +113,8 @@ def test_field_scopes_are_decided_from_the_declared_structure():
 def _isolated_hollow_cylinder():
     """The substrate and source record of ONE isolated hollow cylinder (a lumen, a magnetic sheath, the outside), as
     plain data, the source written as the writer records a field without images (``summation: "none"``, ``L: null``,
-    ``periodic`` all false; the committed ``isolated_lumen.rpk`` carries this record): the only structure
-    :func:`field_scopes` declares a lumen uniform for."""
+    ``periodic`` all false, ``channels`` the writer's own list; the committed ``isolated_lumen.rpk`` carries this
+    record): the only structure :func:`field_scopes` declares a lumen uniform for."""
     zero = {"permeability": {"in_to_out": 0, "out_to_in": 0}, "mt_reactivity": {"inside": 0, "outside": 0}}
 
     def cyl(r):
@@ -122,7 +129,7 @@ def _isolated_hollow_cylinder():
         "compression": {"channels": {"susceptibility_grid": {"source": {
             "kind": "hollow_cylinder", "summation": "none", "L": None, "centers": [[1e-6, 2e-6]],
             "inner_radii": [1.4e-6], "outer_radii": [2.0e-6], "periodic": [False, False, False],
-            "channels": ["iso_local", "iso_P_xx"], "mean_subtracted": False}}}},
+            "channels": list(CHANNEL_NAMES), "mean_subtracted": False}}}},
     }
     return meta
 
@@ -210,6 +217,116 @@ def test_the_isolated_source_accepts_exactly_the_writers_record():
         got = scopes(edit)
         assert set(got.values()) == {"varying"}, f"{what}: {got}"
     assert orbit._isolated_source("hollow_cylinder") is None and orbit._isolated_source(["x"]) is None
+
+
+def test_the_isolated_source_schema_is_the_writers_record():
+    """The schema is the writer's record, not a hand list: its keys EQUAL the committed writer-made fixture
+    record's keys (``isolated_lumen.rpk``, sha256 checked), every fixture value satisfies its checker, and the
+    fixture's own types are the schema's types — so a key the writer adds, a key the schema invents, or a value
+    whose type the schema misstates fails here."""
+    pack = pack_of("isolated_lumen.rpk")
+    record = pack.meta["compression"]["channels"]["susceptibility_grid"]["source"]
+    assert set(orbit.ISOLATED_SOURCE_SCHEMA) == set(record)
+    for key, check in orbit.ISOLATED_SOURCE_SCHEMA.items():
+        assert check(record[key]), f"{key}: {record[key]!r}"
+    assert type(record["kind"]) is str and type(record["summation"]) is str
+    assert type(record["centers"]) is list and len(record["centers"]) == 1
+    assert all(type(c) is float for c in record["centers"][0])
+    assert all(type(r) is float for r in record["inner_radii"] + record["outer_radii"])
+    assert record["L"] is None
+    assert record["channels"] == list(CHANNEL_NAMES) and all(type(c) is str for c in record["channels"])
+    assert type(record["mean_subtracted"]) is bool and record["mean_subtracted"] is False
+    assert all(type(p) is bool and not p for p in record["periodic"])
+    assert orbit._isolated_source(record) is not None
+
+
+def _writer_modes():
+    """The writer's own field-source records for all three ``summation`` modes (maker script beside the file,
+    sha256 checked here)."""
+    path = DATA / "writer_field_modes.json"
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert digest == SHA256["writer_field_modes.json"], f"writer_field_modes.json: sha256 {digest} != pinned"
+    return json.loads(path.read_text())
+
+
+_DELETE = object()
+
+
+def _probe_mutation_cases():
+    """The review probe's case set, verbatim: the writer's three ``summation`` records, every one-field mutation of
+    the ``none`` record, a non-mapping source, and each lattice record with one key replaced by the ``none``
+    record's value. Each case carries the outcome the strict schema must give it as ``(predicate, lumen)`` —
+    whether :func:`_isolated_source` accepts the record and whether the pack's lumen is declared uniform. Only the
+    exact writer record is accepted and uniform; a schema-valid record at another centre passes the predicate but
+    is refused by the pack's declared walls."""
+    modes = _writer_modes()
+    ref = modes["none"]
+    pack = pack_of("isolated_lumen.rpk")
+    assert pack.meta["compression"]["channels"]["susceptibility_grid"]["source"] == ref
+    mutations = {
+        "third_coordinate": ("centers", [[*ref["centers"][0], 1e-6]]),
+        "numeric_strings": ("centers", [[str(x) for x in ref["centers"][0]]]),
+        "mixed_boolean_center": ("centers", [[False, ref["centers"][0][1]]]),
+        "shifted_center": ("centers", [[1e-6, 0.0]]),
+        "second_center": ("centers", [*ref["centers"], *ref["centers"]]),
+        "inner_radius_string": ("inner_radii", [str(ref["inner_radii"][0])]),
+        "nonpositive_inner_radius": ("inner_radii", [0.0]),
+        "outer_radius_string": ("outer_radii", [str(ref["outer_radii"][0])]),
+        "missing_channels": ("channels", _DELETE),
+        "null_channels": ("channels", None),
+        "empty_channels": ("channels", []),
+        "truncated_channels": ("channels", ref["channels"][:-1]),
+        "wrong_channels_type": ("channels", "invalid"),
+        "mean_subtracted_true": ("mean_subtracted", True),
+        "mean_subtracted_zero": ("mean_subtracted", 0),
+        "missing_mean_subtracted": ("mean_subtracted", _DELETE),
+        "legacy_image_marker": ("n_images", 6),
+        "lattice_marker": ("lattice_rows", modes["lattice"]["lattice_rows"]),
+        "near_far_marker": ("series_order", modes["lattice_near_far"]["series_order"]),
+        "positive_cell_side": ("L", 60e-6),
+        "missing_cell_side": ("L", _DELETE),
+        "periodic_x": ("periodic", [True, False, False]),
+        "numeric_periodic": ("periodic", [0, False, False]),
+        "missing_periodic": ("periodic", _DELETE),
+        "summation_lattice_only": ("summation", "lattice"),
+        "summation_near_far_only": ("summation", "lattice_near_far"),
+        "unknown_summation": ("summation", "unknown"),
+        "missing_summation": ("summation", _DELETE),
+        "wrong_kind": ("kind", "other"),
+    }
+    cases = [(mode, record, mode == "none", mode == "none") for mode, record in modes.items()]
+    for label, (key, value) in mutations.items():
+        record = copy.deepcopy(ref)
+        if value is _DELETE:
+            del record[key]
+        else:
+            record[key] = value
+        cases.append((label, record, label == "shifted_center", False))
+    cases.append(("non_mapping_source", "hollow_cylinder", False, False))
+    for mode in ("lattice", "lattice_near_far"):
+        for key in ("summation", "L", "periodic"):
+            cases.append((f"{mode}_replace_{key}", {**modes[mode], key: ref[key]}, False, False))
+    return cases
+
+
+_PROBE_CASES = _probe_mutation_cases()
+
+
+@pytest.mark.parametrize("label, record, predicate, lumen", _PROBE_CASES, ids=[case[0] for case in _PROBE_CASES])
+def test_the_probe_mutations_classify_as_varying(label, record, predicate, lumen):
+    """The probe's mutation table, ported: every one-field mutation of the writer's isolated-source record — and
+    every record the writer cannot emit for an isolated source — classifies as varying (the strict schema refuses
+    it, or the pack's declared walls do), so no pool is declared uniform and a field-active read of the lumen is
+    refused. Only the exact writer record is accepted, and it alone declares the lumen uniform."""
+    pack = pack_of("isolated_lumen.rpk")
+    assert (orbit._isolated_source(record) is not None) == predicate, label
+    meta = copy.deepcopy(pack.meta)
+    meta["compression"]["channels"]["susceptibility_grid"]["source"] = record
+    scopes = orbit.field_scopes(types.SimpleNamespace(meta=meta, susceptibility_field="present"))
+    if lumen:
+        assert scopes == {"extra": "varying", "intra": "uniform", "myelin": "varying"}, label
+    else:
+        assert set(scopes.values()) == {"varying"}, f"{label}: {scopes}"
 
 
 def test_the_writers_own_isolated_lumen_pack_is_uniform_and_served_end_to_end():
