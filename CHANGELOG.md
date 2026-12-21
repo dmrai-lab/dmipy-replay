@@ -19,6 +19,20 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `ReplayPack.length_derivative(waveform, ...)`: the exact per-walker derivative `dS/ds` at `s = 1` of a read under
+  the length-scaled view `at_length_scale(s)` -- how the signal moves when every length of the substrate is scaled
+  by `s`, differentiated through the same scaling the view applies, from the same stored walkers, with no finite
+  difference. The read is linear in the position coefficients, so the view's per-walker phase at `s` is `s` times
+  the pack's and `dE_w/ds = i phi_w E_w`; the result (`LengthDerivative`) carries each walker's contribution, the
+  value (a `Planned` array with the read plan resolved at `s = 1` and held fixed) and the walker-level standard
+  error of the derivative estimator, real and imaginary parts. Reads that carry their own length scales are
+  refused by name (`length_derivative_scale_bound: <reason>`): a susceptibility-field term, a surface relaxivity
+  (`rho2`/`rho1`), and a pack whose positions are stored with subtractive dither; a pose distribution and a
+  multi-TE `Protocol` are refused outright. The view's array rule is stated once (`_length_view_names`, shared
+  with `at_length_scale`). Oracles: the symmetric finite difference over the view converges quadratically in the
+  step (log-log slope 2), and on the isolated cylinder the derivative agrees with dmipy-analytic's matrix method
+  differentiated along the view's path (diameter `s d`, diffusivity `s^2 D`) within the error bar
+  (`tests/test_length_derivative.py`).
 - `dmipy_replay.replay.orbit`: the closed-form symmetry-orbit average of each walker's phase read, `axial_orbit(M, polar_angle, *, axis)`
   (`exp(i cos(theta) M_a) J0(sin(theta) |M_perp|)`, a cylinder) and `full_orbit(M)` (`sin|M| / |M|`, a sphere), for the
   walkers' phase vectors `M`, which `phase_vectors(pack, build, bvalues)` forms from `ReplayPack.walker_phases` (the one
