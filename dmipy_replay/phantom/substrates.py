@@ -31,7 +31,12 @@ class AnalyticSubstrate(Protocol):
     the response at a peak or frame directly, using a 3x3 rotation with the axis along the third column.
     For dispersed orientations, it integrates the angular response against the voxel's distribution (RPH.md 6).
     An oriented form takes an orientation field in :meth:`Phantom.compose` like a pack and is refused without
-    one. ``model`` names the form for the file: sim's own (``free_water``) or a namespaced one,
+    one. A form may set ``axially_symmetric_about_gradient = True`` to permit a one-dimensional rule on rows
+    with collinear effective gradients (within the projection's numerical tolerance). This declares that the
+    row's response depends on the pose only through ``u · ĝ``, where ``u`` is the substrate axis and ``ĝ`` is
+    the unit direction of the strongest effective gradient sample (the z axis for a zero gradient).
+    Without this declaration the projection uses a spherical rule. The angular band is required either way.
+    ``model`` names the form for the file: sim's own (``free_water``) or a namespaced one,
     ``"<package>:<Name>"``, read back by ``<package>.phantom.analytic_substrate(meta)`` (RPH.md 3.1).
 
     A closed form is **full-tier**: every knob a pack takes has an exact value for it. A form with no
@@ -199,6 +204,7 @@ class FreeWater(_Declared):
     kind = "analytic"
     model = "free_water"
     oriented = False
+    axially_symmetric_about_gradient = True
 
     def __init__(self, *, m0, tissue, name="csf/free-water"):
         from dmipy_replay.spec.tissue import Tissue

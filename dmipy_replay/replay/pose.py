@@ -1256,8 +1256,9 @@ def _unique_rows(a):
 def analytic_pose_response(form, waveform, keep=None, *, over=8, tol=1e-8, l_cap=48):
     """Expand an axially symmetric compartment for composition with dispersed orientations.
 
-    Collinear encodings give a zonal kernel per measurement, whose Funk--Hecke eigenvalues are integrated in
-    one dimension; noncollinear encodings use a product rule on the sphere. The projection resolves its own
+    For a form declaring ``axially_symmetric_about_gradient = True``, collinear encodings give a zonal kernel
+    per measurement, whose Funk--Hecke eigenvalues are integrated in one dimension. Other rows and forms
+    use a product rule on the sphere. The projection resolves its own
     orders up to ``l_cap`` (or the ODF's band when that is lower) and retains the smallest band whose computed
     tail is below ``tol``. Each group of rows sharing an encoding axis is evaluated on a waveform restricted
     to those rows (:meth:`~dmipy_replay.acquisition.scanner_sequence.ScannerSequence.select`), so the cost is
@@ -1302,9 +1303,11 @@ def analytic_pose_response(form, waveform, keep=None, *, over=8, tol=1e-8, l_cap
     norm = np.linalg.norm(axis, axis=1)
     axis[norm == 0] = (0.0, 0.0, 1.0)
     axis /= np.linalg.norm(axis, axis=1, keepdims=True)
-    along = np.einsum("mtj,mj->mt", G, axis)
-    residual = G - along[..., None] * axis[:, None, :]
-    zonal = np.linalg.norm(residual, axis=-1).max(axis=1) <= 1e-12 * norm
+    zonal = np.zeros(rows.size, dtype=bool)
+    if getattr(form, "axially_symmetric_about_gradient", None) is True:
+        along = np.einsum("mtj,mj->mt", G, axis)
+        residual = G - along[..., None] * axis[:, None, :]
+        zonal = np.linalg.norm(residual, axis=-1).max(axis=1) <= 1e-12 * norm
     unbounded_above = keep_l is None or limit < int(keep_l)
     band, eps = _declared_band(form, waveform, G.shape[0])
     band_top = int(band.max())
@@ -1407,11 +1410,12 @@ def _off_grid_deviation(form, waveform, sh_ret, lmax, axis, zonal, nodes):
     d /= np.linalg.norm(d, axis=1, keepdims=True)
     check(d, np.arange(n_meas), waveform)
 
-    directions, groups = _unique_rows(axis)
+    directions, groups = _unique_rows(np.column_stack((axis, zonal)))
     points = np.concatenate(([-1.0], nodes, [1.0]))
     t_check = np.concatenate(([-1.0], 0.5 * (points[:-1] + points[1:]), [1.0]))
     btensor = np.asarray(waveform.btensor(), np.float64) if not zonal.all() else None
-    for g, a in enumerate(directions):
+    for g, direction in enumerate(directions):
+        a = direction[:3]
         rows = np.flatnonzero(groups == g)
         sub = waveform.select(rows) if rows.size < n_meas else waveform
         if zonal[rows[0]]:
@@ -1450,15 +1454,42 @@ def _analytic_sh(form, waveform, axes, zonal, lmax, over):
             Y = harmonics.real_sh(lmax, direction[None, :], full=True)[0]
             sh[rows] = np.repeat(eigen.T, 2 * np.arange(lmax + 1) + 1, axis=1) * Y
     if not zonal.all():
-        dirs, weights = _r_so3.sphere_quadrature(n, 2 * n)
         rows = np.flatnonzero(~zonal)
         sub = waveform.select(rows) if rows.size < n_meas else waveform
-        for start in range(0, len(dirs), 64):
-            block = slice(start, start + 64)
-            E = np.stack([np.asarray(form.response(sub, pose=_r_so3.rotation_of(u))).reshape(-1)
-                          for u in dirs[block]])
-            Y = harmonics.real_sh(lmax, dirs[block], full=True)
-            sh[rows] += E.T @ (weights[block, None] * Y)
+        sh[rows] = _analytic_spherical_sh(form, sub, n, lmax)
+    return sh
+
+
+def _analytic_spherical_sh(form, waveform, n, lmax):
+    """Project with Gauss–Legendre latitudes and uniform longitudes, factoring the longitude sum by order."""
+    n_phi = 2 * n
+    dirs, _ = _r_so3.sphere_quadrature(n, n_phi)
+    rings = dirs.reshape(n, n_phi, 3)
+    _, weights = _r_so3.leggauss(n)
+    meridian = harmonics.real_sh(lmax, rings[:, 0], full=True)
+    phi = np.arange(n_phi) * (2 * np.pi / n_phi)
+    about_z = np.broadcast_to(np.eye(3), (n_phi, 3, 3)).copy()
+    about_z[:, 0, 0] = about_z[:, 1, 1] = np.cos(phi)
+    about_z[:, 1, 0] = np.sin(phi)
+    about_z[:, 0, 1] = -about_z[:, 1, 0]
+    orders = np.arange(1, lmax + 1)
+    moments = np.empty((n, 2 * lmax + 1, waveform.n_meas), dtype=np.complex128)
+    for j, ring in enumerate(rings):
+        # Conjugating the meridian rotation preserves rotation_of's pose convention around the ring.
+        poses = about_z @ _r_so3.rotation_of(ring[0]) @ about_z.swapaxes(1, 2)
+        values = np.stack([np.asarray(form.response(waveform, pose=pose)).reshape(-1) for pose in poses])
+        modes = np.fft.fft(values, axis=0, norm="forward")
+        # Both signed frequencies are needed because the response can be complex.
+        moments[j, lmax] = modes[0]
+        moments[j, lmax + orders] = (modes[orders] + modes[-orders]) / 2
+        moments[j, lmax - orders] = (modes[-orders] - modes[orders]) / (2j)
+    moments *= (2 * np.pi * weights)[:, None, None]
+    sh = np.empty((waveform.n_meas, (lmax + 1) ** 2), dtype=np.complex128)
+    for l in range(lmax + 1):
+        block = harmonics.sh_block(l, True)
+        # At longitude zero the cosine basis gives the latitude factor for both signs of m.
+        latitude = meridian[:, l * l + l + np.abs(np.arange(-l, l + 1))]
+        sh[:, block] = np.einsum("tmf,tm->fm", moments[:, lmax - l:lmax + l + 1], latitude)
     return sh
 
 

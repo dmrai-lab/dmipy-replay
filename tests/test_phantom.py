@@ -101,6 +101,7 @@ def _zeppelin_phantom_memory_case():
     class Zeppelin:
         kind, name, m0, oriented, tissue = "analytic", "zeppelin", 1.0, True, None
         axial, radial = 1.7e-9, 0.3e-9
+        axially_symmetric_about_gradient = True
 
         def to_meta(self):
             return {"id": self.name, "kind": self.kind, "m0": self.m0,
@@ -196,6 +197,7 @@ class _AxisForm:
     ``t`` for large ``a`` -- the shape the analytic projection's error bound has to answer for."""
 
     oriented = True
+    axially_symmetric_about_gradient = True
     kind, name, m0, tissue = "analytic", "test-axis-form", 1.0, None
 
     def __init__(self, a):
@@ -219,6 +221,23 @@ def _analytic_seq(dirs, b=1e9):
     import dmipy_replay as dr
     dirs = np.asarray(dirs, np.float64).reshape(-1, 3)
     return dr.pgse(dirs, 0.006, 0.02, bvalues=np.full(len(dirs), b), n_t=200)
+
+
+def test_declared_axial_form_keeps_the_meridian_rule(monkeypatch):
+    from dmipy_replay.replay import so3
+    from dmipy_replay.replay.pose import analytic_pose_response
+    seq = _analytic_seq([[0.0, 0.0, 1.0]])
+    form = _AxisForm(3.0)
+
+    def reject_sphere(*args):
+        pytest.fail("the declared axial form should use the meridian rule")
+
+    monkeypatch.setattr(so3, "sphere_quadrature", reject_sphere)
+    result = analytic_pose_response(form, seq, keep=(0, 0))
+    nodes, weights = so3.leggauss(17)
+    expected = 0.5 * (weights @ np.exp(-form.a * (1.0 - nodes ** 2)))
+    got = result.compose(so3.Distribution.uniform(result.lmax, result.nmax))[0]
+    np.testing.assert_allclose(got, expected, rtol=0.0, atol=2e-15)
 
 
 def test_the_zonal_projection_reads_a_two_dimensional_unique_inverse(monkeypatch):
@@ -306,6 +325,7 @@ class _RingForm:
     bound. It states no band unless it is given one."""
 
     oriented = True
+    axially_symmetric_about_gradient = True
     kind, name, m0, tissue = "analytic", "test-ring-form", 1.0, None
 
     def __init__(self, centre, sigma, band=None):
@@ -382,3 +402,50 @@ def test_a_ring_kernel_with_an_established_band_is_computed_within_its_bound():
         composed = r.compose(so3.Distribution.uniform(r.lmax, r.nmax))
         assert abs(composed[0] - true) <= r.misfit[0] + 1e-12, (kw, composed[0], true, r.misfit[0])
     assert r.misfit[0] < 1e-6 and abs(composed[0] - true) < 1e-9     # with the whole band the bound is tight
+
+
+@pytest.mark.parametrize("near_collinear", [False, True], ids=["collinear", "near-collinear"])
+def test_exact_transverse_polynomial_respects_its_bound(near_collinear):
+    from dmipy_replay.phantom import Grid, Phantom, Watson
+    from dmipy_replay.replay import so3
+    from dmipy_replay.replay.pose import analytic_pose_response
+
+    degree = 256
+    sample = 10
+
+    class Transverse:
+        kind, name, m0, oriented, tissue = "analytic", "transverse", 1.0, True, None
+
+        def to_meta(self):
+            return {"id": self.name, "kind": self.kind, "m0": self.m0,
+                    "model": "test:Transverse", "params": {}, "oriented": self.oriented}
+
+        def angular_band(self, seq):
+            return degree, 0.0
+
+        def response(self, seq, pose):
+            if near_collinear:
+                transverse = seq.G[:, sample, :2]
+                transverse = transverse / np.linalg.norm(transverse, axis=1, keepdims=True)
+                return (transverse @ pose[:2, 2]) ** degree
+            return np.full(seq.n_meas, pose[1, 2] ** degree)
+
+    form = Transverse()
+    seq = _analytic_seq([[0.0, 0.0, 1.0]])
+    if near_collinear:
+        gradient = seq.G.copy()
+        gradient[0, sample, 1] = 1e-13 * np.max(np.abs(gradient))
+        seq = seq.with_gradient(gradient)
+    result = analytic_pose_response(form, seq, keep=(0, 0))
+    got = result.compose(so3.Distribution.uniform(result.lmax, result.nmax))[0]
+    expected = 1.0 / (degree + 1)
+    assert abs(got - expected) <= result.misfit[0]
+    np.testing.assert_allclose(got, expected, rtol=0.0, atol=1e-13)
+
+    grid = Grid(shape=(1, 1, 1), voxel_size_m=(1e-3, 1e-3, 1e-3))
+    z = np.array([0.0, 0.0, 1.0]).reshape(grid.shape + (3,))
+    phantom = Phantom.compose(grid, fractions={form: np.ones(grid.shape)},
+                              orientation={form: Watson(mu=z, kappa=0.0, lmax=0)})
+    replayed = phantom.replay(seq, complex_signal=True).item()
+    assert abs(replayed - expected) <= result.misfit[0]
+    np.testing.assert_allclose(replayed, expected, rtol=np.finfo(np.float32).eps, atol=0.0)
