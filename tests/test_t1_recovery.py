@@ -134,3 +134,91 @@ def test_inversion_refuses_invalid_or_off_grid_timing(TI, TE_, dt, name):
 def test_saturation_refuses_an_invalid_crusher(TS, duration, cycles, name):
     with pytest.raises(ValueError, match=name):
         dr.saturation_recovery(TS, TE=TE, dt=DT, crusher_duration=duration, crusher_cycles=cycles)
+
+
+def _spgr_echo(seq, t1):
+    """Propagate hard rotations and recovery, with ideal transverse spoiling at each crusher end."""
+    mz = 1.0
+    previous = 0.0
+    for pulse, (_, spoil_end) in zip(seq.rf[:-1], seq.crusher["windows_s"], strict=True):
+        mz = 1.0 + (mz - 1.0) * np.exp(-(pulse.t_s - previous) / t1)
+        mz *= np.cos(np.deg2rad(pulse.flip_deg))
+        mz = 1.0 + (mz - 1.0) * np.exp(-(spoil_end - pulse.t_s) / t1)
+        previous = spoil_end
+    excite = seq.rf[-1]
+    mz = 1.0 + (mz - 1.0) * np.exp(-(excite.t_s - previous) / t1)
+    te = seq.readout[0] * seq.dt - excite.t_s
+    return mz * np.sin(np.deg2rad(excite.flip_deg)) * np.exp(-te / T2)
+
+
+@pytest.mark.parametrize("TR,t1", [(0.01, 0.9), (0.024, 0.45)])
+def test_vfa_spgr_steady_state_matches_the_closed_form_and_ernst_angle(TR, t1):
+    e1 = np.exp(-TR / t1)
+    ernst = np.rad2deg(np.arccos(e1))
+    angles = np.array([ernst - 2, ernst, ernst + 2, 45])
+    protocol = dr.vfa_spgr(angles, TR, TE, dt=DT, n_dummy=int(np.ceil(25 * t1 / TR)),
+                           crusher_duration=0.002, crusher_cycles=2)
+    signals = [_spgr_echo(seq, t1) for seq in protocol]
+    alpha = np.deg2rad(angles)
+    expected = np.sin(alpha) * (1 - e1) / (1 - e1 * np.cos(alpha)) * np.exp(-TE / T2)
+    np.testing.assert_allclose(signals, expected, rtol=2e-10, atol=0)
+    assert np.argmax(signals) == 1
+
+
+def test_vfa_spgr_preserves_angle_order_and_composes_gre_with_post_echo_crushers():
+    from dmipy_replay.sequences import vfa_spgr
+
+    TR, n_dummy, duration = 0.012, 3, 0.009
+    angles = [25, 6, 25, 175]
+    protocol = vfa_spgr(angles, TR, TE, dt=DT, n_dummy=n_dummy, crusher_duration=duration, crusher_cycles=2)
+    assert isinstance(protocol, dr.Protocol)
+    assert protocol.n_meas == len(angles)
+    readout = gre(TE, n_t=round(TE / DT) + 1)
+    offset = round(n_dummy * TR / DT)
+    for i, (seq, angle) in enumerate(zip(protocol, angles, strict=True)):
+        np.testing.assert_array_equal(protocol.rows[i], [i])
+        assert seq.dt == DT
+        assert seq.family == "vfa_spgr"
+        assert seq.T == pytest.approx(n_dummy * TR + TE)
+        assert [pulse.t_s for pulse in seq.rf] == pytest.approx(np.arange(n_dummy + 1) * TR)
+        assert all(pulse.is_hard and pulse.flip_deg == angle for pulse in seq.rf)
+        assert seq.rf.n_refocusing == 0
+        assert seq.rf[-1].label == readout.rf[0].label
+        np.testing.assert_array_equal(seq.rf.sign(np.arange(seq.n_t) * DT), 1)
+        assert seq.readout == (offset + readout.readout[0],)
+        assert seq.encoding.TE[0] == pytest.approx(seq.T)
+        np.testing.assert_array_equal(seq.effective_gate[:offset], 0)
+        np.testing.assert_array_equal(seq.effective_gate[offset:], readout.effective_gate)
+        np.testing.assert_array_equal(seq.G[:, offset:], readout.G)
+        np.testing.assert_array_equal(seq.G[:, :offset], 0)
+
+        windows = seq.crusher["windows_s"]
+        np.testing.assert_allclose(windows, [(k * TR + TE, (k + 1) * TR) for k in range(n_dummy)])
+        rate, has_crusher = _build_crusher(seq.crusher, DT, seq.n_t)
+        assert has_crusher
+        voxel_positions = (np.arange(32) + 0.5) / 32
+        for start, end in windows:
+            winding = rate[round(start / DT):round(end / DT)].sum()
+            assert winding == pytest.approx(4 * np.pi)
+            assert abs(np.exp(1j * winding * voxel_positions).mean()) < 1e-14
+
+
+@pytest.mark.parametrize("updates, name", [
+    ({"flip_angles_deg": []}, "flip_angles_deg"),
+    ({"flip_angles_deg": [[5], [20]]}, "flip_angles_deg"),
+    ({"flip_angles_deg": ["invalid"]}, "flip_angles_deg"),
+    ({"flip_angles_deg": [0, 20]}, "flip_angles_deg"),
+    ({"flip_angles_deg": [np.nan, 20]}, "flip_angles_deg"),
+    ({"flip_angles_deg": [181]}, "flip_angles_deg"),
+    ({"TR": 0.01205}, "TR"), ({"TR": np.inf}, "TR"), ({"TR": -0.02}, "TR"),
+    ({"TE": 0.00305}, "TE"), ({"TE": 0.012}, "TE"), ({"TE": 0}, "TE"),
+    ({"dt": 0}, "dt"), ({"n_dummy": 0}, "n_dummy"), ({"n_dummy": 1.5}, "n_dummy"),
+    ({"crusher_duration": 0.01}, "crusher_duration"),
+    ({"crusher_duration": 0.00205}, "crusher_duration"),
+    ({"crusher_cycles": 0}, "crusher_cycles"),
+])
+def test_vfa_spgr_refuses_invalid_or_off_grid_inputs(updates, name):
+    args = dict(flip_angles_deg=[5, 15], TR=0.012, TE=TE, dt=DT, n_dummy=2,
+                crusher_duration=0.002, crusher_cycles=2)
+    with pytest.raises(ValueError, match=name):
+        dr.vfa_spgr(**(args | updates))

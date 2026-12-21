@@ -174,14 +174,30 @@ sr = saturation_recovery(0.5, TE=0.003, dt=1e-4, crusher_duration=0.004, crusher
 ```
 
 IR defaults to an ideal instantaneous 180° and SR to an ideal instantaneous 90° followed by the crusher.
-Use a Bloch propagator with longitudinal regrowth for the T1-dependent signal. The reader's vector-Bloch
-replay models longitudinal decay only, so it refuses these recovery sequences by name
-(`bloch_longitudinal_recovery`) when the tissue states a finite T1, rather than returning a wrong curve.
+
+`vfa_spgr` builds an ordered protocol of independent unweighted GRE trains, one per flip angle. Each
+train plays the specified dummy excitations at TR intervals and reads the final excitation at TE.
+The crusher follows the nominal echo time of every dummy repetition.
+
+```python
+from dmipy_replay import vfa_spgr
+
+vfa = vfa_spgr([5, 12, 20], TR=0.015, TE=0.003, dt=1e-4, n_dummy=500,
+               crusher_duration=0.004, crusher_cycles=4)
+```
+
+In the ideal spoiled steady state, signal scales as `sin(alpha) * (1 - E1) / (1 - E1*cos(alpha))`,
+where `E1 = exp(-TR/T1)`. The peak occurs at the Ernst angle, `arccos(E1)`. Choose the dummy count
+for convergence at the expected T1 and flip angles, and use B1+ calibration for the effective flip
+angles in a T1 fit.
+
+The reader's vector-Bloch replay models longitudinal decay only. When the tissue states a finite T1,
+it raises `bloch_longitudinal_recovery` on these inversion, saturation, and VFA schedules with a
+recovery interval. Their T1-dependent signals require a propagator with longitudinal regrowth.
 
 Look-Locker would need a timed train of low-flip-angle readouts after one inversion, propagation of the
-perturbation from each readout, and a correction from apparent T1 to T1. Variable flip angle (VFA) would
-need spoiled GRE trains at specified flip angles and TR, a steady-state signal model, and the effective
-flip angles from B1+ calibration.
+perturbation from each readout with longitudinal regrowth between readouts, and a correction from
+apparent T1 to T1.
 
 ## Dependencies and licence
 
