@@ -172,7 +172,9 @@ class ReadPlan:
 
     ``bands_chosen`` / ``modes_chosen`` say whether the count is the plan's (``"planned"``) or the caller's
     (``"explicit"``, ``K=`` / ``modes=``); an explicit count carries the same error. ``modes_stored`` is 0 and ``modes``
-    is 0 when the replay reads no field. Dropped independent phases add, so :attr:`error` is the sum."""
+    is 0 when the replay reads no field. Dropped independent phases add, so :attr:`error` is the sum.
+    ``cutoff_error`` gives the planned error for each measurement from omitting stored bands and modes.
+    A full plan without a measurement grid represents zero cutoff error with an empty tuple."""
     K: int
     K_stored: int
     band_error: float
@@ -190,6 +192,7 @@ class ReadPlan:
     floor_source: str = FLOOR_CERTIFICATE         #: where :attr:`floor` came from (:func:`floor_of`)
 
     uncertified: str | None = None               #: advisory inherited from an admitted pack
+    cutoff_error: tuple[float, ...] = ()
 
     @property
     def limit(self):
@@ -203,6 +206,7 @@ class ReadPlan:
 
     def as_dict(self):
         out = dict(asdict(self), error=self.error, limit=self.limit)
+        del out["cutoff_error"]  # Keep the summary schema for consumers of the scalar plan.
         if self.uncertified is None:
             del out["uncertified"]
         return out
@@ -225,39 +229,53 @@ class Planned(np.ndarray):
     plan = None
     estimator = None
     se = None
+    cutoff_error = None
 
     def __array_finalize__(self, obj):
         self.plan = getattr(obj, "plan", None)
         self.estimator = getattr(obj, "estimator", None)
         self.se = getattr(obj, "se", None)
+        self.cutoff_error = getattr(obj, "cutoff_error", None)
 
     def __repr__(self):
         array = super().__repr__()
-        return array if self.estimator is None else f"{array[:-1]}, estimator={self.estimator!r})"
+        if self.estimator is None:
+            return array
+        se = "None" if self.se is None else np.array2string(self.se, threshold=8)
+        cutoff = "None" if self.cutoff_error is None else np.array2string(self.cutoff_error, threshold=8)
+        return f"{array[:-1]}, estimator={self.estimator!r}, se={se}, cutoff_error={cutoff})"
 
     def __getitem__(self, key):
         out = super().__getitem__(key)
-        if isinstance(out, Planned) and self.se is not None and self.se.shape == self.shape:
-            out.se = self.se[key]
+        if isinstance(out, Planned):
+            if self.se is not None and self.se.shape == self.shape:
+                out.se = self.se[key]
+            if self.cutoff_error is not None and self.cutoff_error.shape == self.shape:
+                out.cutoff_error = self.cutoff_error[key]
         return out
 
     def __reduce__(self):
         fn, args, state = super().__reduce__()
-        return fn, args, (state, self.plan, self.estimator, self.se)
+        return fn, args, (state, self.plan, self.estimator, self.se, self.cutoff_error)
 
     def __setstate__(self, state):
         super().__setstate__(state[0])
         self.plan = state[1]
-        if len(state) == 4:
-            self.estimator, self.se = state[2:]
+        if len(state) >= 4:
+            self.estimator, self.se = state[2:4]
+        if len(state) == 5:
+            self.cutoff_error = state[4]
 
 
-def planned(array, plan, *, estimator=None, se=None):
+def planned(array, plan, *, estimator=None, se=None, cutoff_error=None):
     """``array`` as a :class:`Planned` carrying ``plan`` (no copy)."""
     out = np.asarray(array).view(Planned)
     out.plan = plan
     out.estimator = estimator
     out.se = se
+    if cutoff_error is None and estimator is not None and isinstance(plan, ReadPlan):
+        cutoff_error = np.asarray(plan.cutoff_error) if plan.cutoff_error else np.zeros(out.shape)
+    out.cutoff_error = cutoff_error
     return out
 
 

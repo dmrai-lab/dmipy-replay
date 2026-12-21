@@ -1185,6 +1185,12 @@ class ReplayPack:
         way); ``tol=None`` reads every stored band and mode. The naive result is bit for bit the replay of a full decode cut at
         the same ``K`` and ``modes``. A pose distribution (``orientation=``) is the pose expansion's and reads every band.
 
+        ``.cutoff_error`` has the signal's shape. It gives the planner's bound on the change from omitting
+        stored position bands and field modes, using the same projected phase variances as the read plan.
+        With ``tol=None`` it is zero because every stored band and mode is used, unless an explicit count
+        cuts them off. The pack's certificate covers bands beyond storage, and ``.se`` gives the walker
+        sampling error.
+
         ``waveform`` is a :class:`~dmipy_replay.acquisition.scanner_sequence.ScannerSequence`: its ``G_eff``, the
         effective gradient, is what this route integrates, and its RF schedule says where the 180 is (a schedule
         without one is a gradient echo). It is read on the pack grid (``n_t`` samples of ``dt``, zero outside
@@ -1237,7 +1243,8 @@ class ReplayPack:
                       delta_omega_b=delta_omega_b, estimator=estimator)
             parts = [self.replay(seq, **kw) for seq in waveform]
             return planned(waveform.scatter(parts), tuple(p.plan for p in parts),
-                           estimator=tuple(p.estimator for p in parts), se=waveform.scatter([p.se for p in parts]))
+                           estimator=tuple(p.estimator for p in parts), se=waveform.scatter([p.se for p in parts]),
+                           cutoff_error=waveform.scatter([p.cutoff_error for p in parts]))
         view = self._at_tissue(tissue)
         if view is not self:
             return view.replay(waveform, tissue=tissue, scanner=scanner, orientation=orientation,
@@ -2137,7 +2144,7 @@ class ReplayPack:
         return path_mode_count(self.arrays if self.n_windows == 1 else self._windows()[0][0].arrays, pm)
 
     def _make_plan(self, windows, K, eK, src_K, how_K, M, M_st, eM, src_M, how_M, tol, floor,
-                   floor_source="none: a full read has no truncation to bound", *, position_axes=None):
+                   floor_source="none: a full read has no truncation to bound", *, position_axes=None, cutoff_error=()):
         from .planning import planned_bytes
         read = stored = 0
         for seg, _, _ in windows:
@@ -2148,7 +2155,7 @@ class ReplayPack:
         return ReadPlan(K=int(K), K_stored=int(self.K), band_error=float(eK), band_variance=src_K, bands_chosen=how_K,
                         modes=int(M), modes_stored=int(M_st), mode_error=float(eM), mode_variance=src_M, modes_chosen=how_M,
                         tol=float(tol), floor=float(floor), bytes_read=int(read), bytes_stored=int(stored),
-                        floor_source=floor_source, uncertified=self.meta.get("uncertified"))
+                        floor_source=floor_source, uncertified=self.meta.get("uncertified"), cutoff_error=cutoff_error)
 
     def _read_plan(self, G_eff, dt_wf, gate, windows, field, *, tol, K, modes, any_field=False, position_axes=None,
                    select_G=None):
@@ -2179,6 +2186,7 @@ class ReplayPack:
         limit = tol_eff * floor
         wins = [(T_s, t0) for _, t0, T_s in windows]
         # ---- the bands
+        band_cutoff = np.zeros(G_eff.shape[0])
         if K is not None and not 0 <= int(K) <= K_st:
             raise ValueError(f"K = {K} is outside 0 .. {K_st}, the bands this pack stores")
         if position_axes is not None and not np.any(G_eff):
@@ -2190,21 +2198,24 @@ class ReplayPack:
             var, src_K = band_variance(self.meta, K_st, self.T_window, self.diffusivity)
             from .compression import band_phase_variances
 
-            def tail_of(G):
+            def tails_of(G):
                 beyond = 0.0                           # the bands never stored, at the free bridge's variance (closed form)
                 for T_w, t0_w in wins:
                     pb, total = band_phase_variances(np.asarray(G, np.float64), float(dt_wf), float(T_w), K_st,
                                                      float(self.diffusivity), t0=t0_w)
                     beyond = beyond + 0.5 * np.clip(total - pb.sum(axis=1), 0.0, None)
-                return (band_tail(G, dt_wf, wins, var) + np.asarray(beyond).reshape(-1, 1)).max(axis=0)
+                stored = band_tail(G, dt_wf, wins, var)
+                total = (stored + np.asarray(beyond).reshape(-1, 1)).max(axis=0)
+                return stored, total
 
-            tail = tail_of(G_eff)                      # the error the read states: the axes it decodes
-            select = tail if select_G is None else tail_of(select_G)
+            stored_tail, tail = tails_of(G_eff)         # the axes the read decodes
+            select = tail if select_G is None else tails_of(select_G)[1]
             if K is None:
                 Kp = fewest(select, range(K_st + 1), limit)[0]; how_K = "planned"
                 eK = float(tail[Kp])
             else:
                 Kp, eK, how_K = int(K), float(tail[int(K)]), "explicit"
+            band_cutoff = stored_tail[:, Kp]
         # ---- the modes
         env = self.field_envelope
         if not (field.active or any_field):
@@ -2236,7 +2247,7 @@ class ReplayPack:
             else:
                 Mp, eM, how_M = int(modes), float(tail[int(modes)]), "explicit"
         return self._make_plan(windows, Kp, eK, src_K, how_K, Mp, M_st, eM, src_M, how_M, tol_eff, floor, floor_source,
-                               position_axes=position_axes)
+                               position_axes=position_axes, cutoff_error=tuple(map(float, band_cutoff + eM)))
 
     def _mode_variance(self, seg, pm):
         """``((K_f,) variance summed over the channels, source)`` of the field modes a plan weighs: the header's record, else

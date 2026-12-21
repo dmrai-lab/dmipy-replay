@@ -11,6 +11,8 @@ the project follows [Semantic Versioning](https://semver.org/).
   the pack's declared symmetry when the read supports it. Check `result.estimator` to see which estimator ran
   and `result.se` for one standard error from that read's walkers. Pass `estimator="naive"` to get the previous
   result for the same waveform and read settings.
+- Replay results show `.cutoff_error` beside `.se`. Each row gives the planned error from omitting bands and modes
+  stored in the pack. With `tol=None` and no explicit count limits the cutoff error is zero.
 
 - The Miller recurrence for the spherical Bessel functions is written once (`so3.miller_step`, `so3.miller_normalise`,
   generic over the array namespace); the host, JAX and torch kernels call it.

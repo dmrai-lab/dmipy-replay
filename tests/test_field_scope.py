@@ -1020,6 +1020,50 @@ def test_default_collinear_fod_read_agrees_with_funk_hecke():
     np.testing.assert_allclose(actual, expected.value.diagonal(), atol=2e-14, rtol=0)
 
 
+@pytest.mark.parametrize("filename, build, shells, read", [
+    ("cylinder.rpk", pgse_cyl, [0.0, 1e9, 3e9, 1e10], {}),
+    ("field.rpk", gre_field, [0.0, 1e4, 5e4, 2e5], dict(tissue=FIELD_TISSUE, scanner=scanner_x())),
+], ids=["field-free", "field-active"])
+def test_cutoff_error_bounds_each_shell_against_the_stored_pack(filename, build, shells, read):
+    pack = pack_of(filename)
+    seq = build(np.tile([1, 0, 0], (len(shells), 1)), shells)
+    adaptive = pack.replay(seq, **read)
+    full = pack.replay(seq, tol=None, **read)
+
+    assert adaptive.plan.K < pack.K
+    if read:
+        assert adaptive.plan.mode_error > 0
+        assert adaptive.plan.modes < full.plan.modes
+    else:
+        assert adaptive.plan.modes_stored == 0
+    assert adaptive.cutoff_error.shape == adaptive.shape
+    assert adaptive.cutoff_error[0] == adaptive.plan.mode_error   # b=0 has only the gate's field term
+    assert np.all(np.diff(adaptive.cutoff_error) > 0)
+    np.testing.assert_array_equal(full.cutoff_error, np.zeros(full.shape))
+    np.testing.assert_array_less(np.abs(adaptive - full), adaptive.cutoff_error + 2e-15)
+
+
+def test_cutoff_error_follows_compartment_slices_pickle_and_protocol_rows():
+    import pickle
+
+    from dmipy_replay.acquisition.scanner_sequence import Protocol
+
+    pack = pack_of("cylinder.rpk")
+    seq = pgse_cyl(np.tile([1, 0, 0], (4, 1)), [0.0, 1e9, 3e9, 1e10])
+    selected = pack.replay(seq, compartment=1)
+    np.testing.assert_array_equal(selected.cutoff_error, pack.replay(seq).cutoff_error)
+    assert "se=" in repr(selected) and "cutoff_error=" in repr(selected)
+    subset = pickle.loads(pickle.dumps(selected[[3, 0]]))
+    np.testing.assert_array_equal(subset.cutoff_error, selected.cutoff_error[[3, 0]])
+    np.testing.assert_array_equal(subset.se, selected.se[[3, 0]])
+
+    protocol = Protocol([seq.select([0, 1]), seq.select([2, 3])], rows=([1, 3], [0, 2]))
+    combined = pack.replay(protocol, compartment=1)
+    for indices, part in zip(protocol.rows, protocol):
+        expected = pack.replay(part, compartment=1)
+        np.testing.assert_array_equal(combined.cutoff_error[indices], expected.cutoff_error)
+
+
 def test_ensemble_refuses_complex64_modulus_rounded_to_one():
     f = np.array([1 + 2e-5j, 0], dtype=np.complex64)
     assert np.abs(f[0]) == 1
