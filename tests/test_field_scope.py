@@ -121,7 +121,8 @@ def _isolated_hollow_cylinder():
                       {"name": "sheath", "surface": cyl(2.0e-6), "inside_pool": 2, "outside_pool": 0, **zero}]},
         "compression": {"channels": {"susceptibility_grid": {"source": {
             "kind": "hollow_cylinder", "summation": "none", "L": None, "centers": [[1e-6, 2e-6]],
-            "inner_radii": [1.4e-6], "outer_radii": [2.0e-6], "periodic": [False, False, False]}}}},
+            "inner_radii": [1.4e-6], "outer_radii": [2.0e-6], "periodic": [False, False, False],
+            "channels": ["iso_local", "iso_P_xx"], "mean_subtracted": False}}}},
     }
     return meta
 
@@ -177,6 +178,38 @@ def test_a_lumen_is_uniform_only_for_the_whole_declared_isolated_structure():
     for what, edit in edits.items():
         got = varied(edit)
         assert got == {n: "varying" for n in names}, f"{what}: {got}"
+
+
+def test_the_isolated_source_accepts_exactly_the_writers_record():
+    """The writer reshapes source centres to TWO coordinates and always emits ``channels`` and
+    ``mean_subtracted: false``; ``summation`` is one of ``none`` / ``lattice`` / ``lattice_near_far`` and only ``none``
+    can be uniform. The writer-made record (``isolated_lumen.rpk``) is accepted; each record the writer cannot emit —
+    three coordinates, no ``channels``, ``mean_subtracted`` true, a numeric string, a non-mapping — is ``varying``."""
+    pack = pack_of("isolated_lumen.rpk")
+    real = pack.meta["compression"]["channels"]["susceptibility_grid"]["source"]
+    assert orbit._isolated_source(real) is not None
+    assert orbit.field_scopes(pack)["intra"] == "uniform"
+    for summation in ("lattice", "lattice_near_far"):
+        assert orbit._isolated_source({**real, "summation": summation}) is None
+
+    def scopes(edit):
+        rec = copy.deepcopy(real)
+        edit(rec)
+        meta = copy.deepcopy(pack.meta)
+        meta["compression"]["channels"]["susceptibility_grid"]["source"] = rec
+        return orbit.field_scopes(types.SimpleNamespace(meta=meta, susceptibility_field="present"))
+
+    mutations = {
+        "three-coordinate centre": lambda r: r.update(centers=[c + [0.0] for c in r["centers"]]),
+        "channels missing": lambda r: r.pop("channels"),
+        "mean_subtracted true": lambda r: r.update(mean_subtracted=True),
+        "mean_subtracted missing": lambda r: r.pop("mean_subtracted"),
+        "centre as numeric strings": lambda r: r.update(centers=[["0.0", "0.0"]]),
+    }
+    for what, edit in mutations.items():
+        got = scopes(edit)
+        assert set(got.values()) == {"varying"}, f"{what}: {got}"
+    assert orbit._isolated_source("hollow_cylinder") is None and orbit._isolated_source(["x"]) is None
 
 
 def test_the_writers_own_isolated_lumen_pack_is_uniform_and_served_end_to_end():

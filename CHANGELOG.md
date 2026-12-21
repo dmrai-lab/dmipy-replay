@@ -21,7 +21,7 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 - Field scope for the orientation-average reads (`dmipy_replay.replay.orbit`). `field_scopes(pack)` declares each compartment
   `off`, `uniform` or `varying` from the pack's whole declared field structure: only the lumen of ONE isolated hollow cylinder (a
-  source with one centre, one inner and one outer radius, summation `none` as the writer records a field without images, no cell side and no periodic axis, matched by the walls' centres and radii, the
+  source with one centre, one inner and one outer radius, summation `none` as the writer records a field without images, no cell side and no periodic axis, exactly the writer's record: two-coordinate centre, `channels` listed, `mean_subtracted` false; matched by the walls' centres and radii, the
   wall impermeable and non-binding, the sheath the only magnetic pool) is `uniform`; a lattice, a strand superposition or any
   incomplete record is `varying`. `check_field_scope` refuses a field-active read of a `varying` compartment by name.
   `phase_split(pack, build, bvalues, **read)` returns `(w, ew, M, Phi)`: the gradient-only phase vectors and the per-walker field

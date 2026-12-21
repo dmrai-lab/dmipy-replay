@@ -33,9 +33,10 @@ that varies with the walker's orientation about the axis is correlated with its 
 the diffusion phase breaks that correlation. So the scope is declared per compartment, decided by the reader from the pack's declared field structure (:func:`field_scopes`):
 
 * ``"off"`` — the pack declares no susceptibility field (no magnetic pool), or the read carries no field term: the
-  plan the read RESOLVES to reads no field mode (the default plan, ``tol=``, can drop a field term that a ``tol=None``
-  read keeps: a short spin echo leaves up to about 6e-3 rad of it under ``tol=None`` and none under the default), the
-  sequence refocuses it to that plan's tolerance, the chi is zero, or there is no B0. The field is then absent from
+  plan the read RESOLVES to reads no field mode. A spin echo is not field-free by itself: the default plan (``tol=``)
+  drops the field term of a short spin echo, while ``tol=None`` keeps its residual (0.00633306 rad on the committed
+  short spin echo) and the read is then field-active, refused wherever a compartment is not declared uniform. The field
+  is absent when the plan drops it, the chi is zero, or there is no B0. The field is then absent from
   the read as it resolves, and every average is valid;
 * ``"uniform"`` — the field is present but constant within the compartment: the lumen of ONE declared isolated
   hollow cylinder (its along-B0 field is the uniform Wharton–Bowtell one), established from the whole declared
@@ -161,26 +162,38 @@ def _isolated_source(src):
     cylinder, else ``None``: the writer's record of a field with no images (kind ``"hollow_cylinder"``, summation
     ``"none"``, no cell side ``L``, ``periodic`` declared and false on all three axes) with a single centre, inner
     and outer radius. A lattice (``"lattice"``, ``"lattice_near_far"``), an unknown summation, a positive cell side,
-    a missing or contradictory periodic flag, or any record missing one of these is not decidable as isolated."""
+    a missing or contradictory periodic flag, or any record missing one of these is not decidable as isolated.
+
+    Exactly the writer's shape is accepted, nothing it cannot emit: a record that is a mapping, centres of TWO
+    coordinates (the writer reshapes them to ``(n, 2)``), numeric (not string) centres and radii, ``channels`` present
+    (the writer always lists them) and ``mean_subtracted`` the boolean ``False`` (the writer never subtracts the mean
+    for this source). A three-coordinate centre, missing ``channels`` or ``mean_subtracted: true`` is a record some
+    other producer wrote: ``None`` (every pool varying)."""
+    if not isinstance(src, dict):
+        return None
     if src.get("kind") != "hollow_cylinder" or src.get("summation") != ISOLATED_SUMMATION:
         return None
     if "L" not in src or src["L"] is not None:
+        return None
+    if "channels" not in src or src.get("mean_subtracted") is not False:
         return None
     periodic = src.get("periodic")
     if not isinstance(periodic, (list, tuple)) or len(periodic) != 3 \
             or any(not isinstance(p, bool) or p for p in periodic):
         return None
     try:
-        centres, inner, outer = (np.asarray(src[k], np.float64) for k in ("centers", "inner_radii", "outer_radii"))
+        raw = [np.asarray(src[k]) for k in ("centers", "inner_radii", "outer_radii")]
+        if any(a.dtype.kind not in "fi" for a in raw):
+            return None
+        centres, inner, outer = (a.astype(np.float64) for a in raw)
     except (KeyError, TypeError, ValueError):
         return None
-    if centres.shape[0:1] != (1,) or centres.ndim != 2 or centres.shape[1] not in (2, 3) or inner.shape != (1,) \
-            or outer.shape != (1,):
+    if centres.shape != (1, 2) or inner.shape != (1,) or outer.shape != (1,):
         return None
     if not (np.all(np.isfinite(centres)) and np.isfinite(inner[0]) and np.isfinite(outer[0])
             and 0.0 < inner[0] < outer[0]):
         return None
-    return centres[0, :2], float(inner[0]), float(outer[0])
+    return centres[0], float(inner[0]), float(outer[0])
 
 
 def _is_this_cylinder(wall, centre_xy, radius):
@@ -218,7 +231,8 @@ def field_scopes(pack):
       structure is missing, unsupported or undecidable (conservative: an orientation average is refused rather than
       guessed valid).
 
-    A read that carries no field term (a refocused sequence, a zero chi, no B0) is field-free whatever the pack
+    A read whose resolved plan carries no field term (a zero chi, no B0, or a refocused sequence whose residual the
+    default ``tol=`` drops; ``tol=None`` keeps that residual and the read is field-active) is field-free whatever the pack
     declares; :func:`check_field_scope` answers that case before consulting this declaration. A pack without an
     embedded substrate spec is refused by :attr:`ReplayPack.susceptibility_field`, as every replay route refuses
     it."""
@@ -442,7 +456,8 @@ def check_field_scope(pack, waveform, *, compartment=None, what="this read", **r
         f"with orientation within them (the pack's declared field structure does not declare them uniform), so an "
         f"orientation average would rotate only the diffusion phase, decouple it from each walker's own field phase "
         f"and drop the gradient x field cross-term: the read is biased, not noisy. Read walker_phases per direction, "
-        f"use a read that refocuses the field (a spin echo) or leaves it inactive, or replay a compartment declared "
+        f"use a read whose resolved plan carries no field term (a spin echo under the default tol=, which drops "
+        f"its residual; tol=None keeps it) or leaves the field inactive, or replay a compartment declared "
         f"uniform")
 
 
@@ -807,7 +822,8 @@ def phase_vectors(pack, build, bvalues, **read):
             "scanner's B0, not refocused by the sequence). It is the same for every gradient direction, so the phase "
             "vector M assembled from the x, y, z phases would carry it sum(n) times instead of once and n . M would not be "
             "the phase of a gradient along n; read walker_phases / walker_signals per direction, use a read that "
-            "refocuses the field (a spin echo) or leaves it inactive, or use phase_split, which separates the field "
+            "carries no field term (a spin echo under the default tol=, which drops its residual; tol=None "
+            "keeps it) or leaves the field inactive, or use phase_split, which separates the field "
             "phase where the compartments are declared uniform")
     w, ew, phi = pack.walker_phases(wf, **read)
     return w, ew, np.asarray(phi, np.float64).reshape(phi.shape[0], b.size, 3)
