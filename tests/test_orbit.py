@@ -634,3 +634,13 @@ def test_force_naive_keeps_the_original_scalar_result_bit_for_bit(axial_pack):
     got = axial_pack.replay(seq, estimator="naive", complex_signal=True, **read)
     assert np.asarray(got).tobytes() == expected.tobytes()
     assert got.estimator == "naive"
+
+
+def test_unbalanced_encoding_keeps_the_direct_phase(axial_pack):
+    seq = dr.ScannerSequence(G=np.array([[[0.0, 0.0, 0.02], [0.0, 0.0, 0.0]]]),
+                             dt=AXIAL_STEP, family="gre", voxel_scale="declared")
+    read = dict(compartment=1, K=axial_pack.K)
+    assert seq.unbalanced
+    assert axial_pack.replay(seq, **read).estimator == "naive"
+    with pytest.raises(ValueError, match="axial-orbit: an unbalanced encoding"):
+        axial_pack.replay(seq, estimator="axial-orbit", **read)

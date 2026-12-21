@@ -1289,6 +1289,8 @@ class ReplayPack:
                 raise ValueError(f"{what}: the pack declares no rotational symmetry for this selection")
             if _host_dither.has_dither(self.meta):
                 raise ValueError(f"{what}: orbit averaging does not support subtractive dither")
+            if waveform.unbalanced:
+                raise ValueError(f"{what}: an unbalanced encoding retains phase from the substrate's position")
             scopes = orbit.check_field_scope(self, waveform, compartment=compartment, what=what, _prepared=P)
         except ValueError:
             if automatic:
