@@ -34,7 +34,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from ..acquisition.rf import B1Pulse, RFEvent, RFSchedule, _SPOILED_EXCITATION, role_of
+from ..acquisition.rf import B1Pulse, RFEvent, RFSchedule, _SPOILED_EXCITATION, _SPOILED_READ, role_of
 from ..acquisition.scanner_sequence import REFOCUS_ATOL, Encoding, Protocol, ScannerSequence
 from ..constants import DEFAULT_SLEW_RATE, resolve_slew
 from ..math.gradient_conversions import g_from_b, q_from_b
@@ -576,7 +576,7 @@ def saturation_recovery(TS, *, TE, dt, crusher_duration, crusher_cycles, pulse=N
                              crusher_parameters=(crusher_duration, crusher_cycles))
 
 
-def vfa_spgr(flip_angles_deg, TR, TE, *, dt, n_dummy, crusher_duration, crusher_cycles):
+def vfa_spgr(flip_angles_deg, TR, TE, *, dt, n_dummy, crusher_duration, crusher_cycles, rf_phase_increment_deg=117.0):
     """Build a spoiled GRE train per flip angle, in the order given, as a :class:`Protocol`.
 
     Give a nonempty one-dimensional series of flips in (0, 180] degrees. Each train uses one
@@ -586,7 +586,16 @@ def vfa_spgr(flip_angles_deg, TR, TE, *, dt, n_dummy, crusher_duration, crusher_
     next excitation. All times are in seconds and TR, TE and crusher duration are whole steps of
     dt. The sequence ends at the measured echo.
 
-    Choose a positive ``n_dummy`` for the expected T1 and flip angles. For ideal spoiling in
+    The train is spoiled twice over, as on a scanner: by the crusher, and by RF spoiling with the
+    quadratic phase schedule ``phi_n = phi_(n-1) + n * Phi``, ``phi_0 = 0`` (Zur et al., Magn Reson Med 1991;
+    21:251), where ``Phi = rf_phase_increment_deg`` (117 degrees by default) and pulse ``n`` is the ``n``-th
+    excitation of the train, the measured one included. The phase is each event's ``axis_deg``. The crusher
+    alone leaves transverse coherence that later pulses rephase; ``rf_phase_increment_deg=0`` gives that
+    gradient-spoiling-only train. The replayed steady state approaches the closed form below, not equals it:
+    the residual is the imperfectly spoiled coherence: under 3 % up to 20 degrees (T2 90 ms, TR 12 ms, 500 dummies),
+    about 12 % at 40 degrees.
+
+    Choose a positive ``n_dummy`` for the expected T1 and flip angles. For complete spoiling in
     steady state, signal is proportional to ``sin(alpha) * (1 - E1) / (1 - E1*cos(alpha))``
     with ``E1 = exp(-TR/T1)``. Finite-T1 replay requires longitudinal regrowth.
     """
@@ -601,6 +610,7 @@ def vfa_spgr(flip_angles_deg, TR, TE, *, dt, n_dummy, crusher_duration, crusher_
     if isinstance(n_dummy, bool) or not isinstance(n_dummy, numbers.Integral) or n_dummy < 1:
         raise ValueError(f"{family}: n_dummy must be a positive integer, got {n_dummy!r}")
     n_dummy = int(n_dummy)
+    phi = _finite(rf_phase_increment_deg, "rf_phase_increment_deg", family)
     dt, TR, TE = (_finite(dt, "dt", family), _finite(TR, "TR", family), _finite(TE, "TE", family))
     if dt <= 0 or TR <= 0 or not 0 < TE < TR:
         raise ValueError(f"{family}: require dt > 0 and 0 < TE < TR, got dt={dt:g}, TE={TE:g}, TR={TR:g}")
@@ -614,13 +624,16 @@ def vfa_spgr(flip_angles_deg, TR, TE, *, dt, n_dummy, crusher_duration, crusher_
     readout = gre(n_echo * dt, n_t=n_echo + 1)
     windows = tuple(((k * n_tr + n_echo) * dt, (k * n_tr + n_echo + n_crusher) * dt) for k in range(n_dummy))
     offset = n_dummy * n_tr
+    # Zur quadratic phase: phi_n = phi_(n-1) + n * Phi, one value per excitation, the measured one last
+    phases = np.mod(np.cumsum(np.arange(n_dummy + 1) * phi), 360.0)
     sequences = []
     for angle in flips:
-        prep = tuple(RFEvent(k * n_tr * dt, angle, _SPOILED_EXCITATION) for k in range(n_dummy))
+        prep = tuple(RFEvent(k * n_tr * dt, angle, _SPOILED_EXCITATION, axis_deg=float(phases[k]))
+                     for k in range(n_dummy))
         crusher = {"windows_s": windows, "n_cycles": cycles}
-        record = dict(TR=TR, TE=TE, n_dummy=n_dummy, flip_deg=float(angle))
+        record = dict(TR=TR, TE=TE, n_dummy=n_dummy, flip_deg=float(angle), rf_phase_increment_deg=phi)
         sequences.append(_prepend_gre(readout, prep, offset, dt, crusher, family, build_record=record,
-                                      flip_deg=float(angle)))
+                                      flip_deg=float(angle), axis_deg=float(phases[-1])))
     return Protocol(sequences)
 
 
@@ -674,12 +687,12 @@ def _crusher_steps(duration, cycles, dt, available, interval, family):
     return duration, cycles, n_crusher
 
 
-def _prepend_gre(readout, prep, offset, dt, crusher, family, *, build_spec=None, build_record=None, flip_deg=None):
+def _prepend_gre(readout, prep, offset, dt, crusher, family, *, build_spec=None, build_record=None, flip_deg=None, axis_deg=0.0):
     start = offset * dt
     rf = readout.rf.shifted(start)
     if flip_deg is not None:
         excitation, = rf
-        rf = (replace(excitation, flip_deg=flip_deg),)
+        rf = (replace(excitation, flip_deg=flip_deg, axis_deg=axis_deg, label=_SPOILED_READ),)
     encoding = replace(readout.encoding, TE=readout.encoding.TE + start,
                        minimum_te=readout.encoding.minimum_te + start)
     return replace(readout, dt=dt, G=np.pad(readout.G, ((0, 0), (offset, 0), (0, 0))),

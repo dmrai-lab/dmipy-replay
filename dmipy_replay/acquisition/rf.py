@@ -561,8 +561,9 @@ class RFEvent:
 
 #: a labelled pulse is what its label says, whatever its flip -- a stimulated echo's store may be 60 degrees
 _ROLE_OF_LABEL = {"Mz→Mxy": "excite", "excitation": "excite", "store": "store", "recall": "recall",
-                  "refocus": "refocus", "refocusing": "refocus"}
+                  "refocus": "refocus", "refocusing": "refocus", "spoiled_read": "excite"}
 _SPOILED_EXCITATION = "spoiled_excitation"
+_SPOILED_READ = "spoiled_read"          # the measured excitation closing a VFA spoiled train
 _LONGITUDINAL_PREPARATIONS = {"inversion", "saturation", _SPOILED_EXCITATION}
 
 
@@ -647,8 +648,8 @@ class RFSchedule(tuple):
             tol = min(_SIGN_TOL_S, _SIGN_TOL_STEPS * step)
         s = np.ones_like(t, dtype=np.float32)
         for e in self:
-            if e.label in _LONGITUDINAL_PREPARATIONS or role_of(e) == "excite":
-                continue
+            if e.label in _LONGITUDINAL_PREPARATIONS or e.label == _SPOILED_READ:
+                continue     # a VFA train's pulses carry no gradient-sign meaning at any flip
             if abs(e.flip_deg - 180.0) < 20.0 or e.label in ('refocus', 'recall'):
                 s[t >= e.t_s - tol] *= -1.0                      # a sample AT the pulse (to rounding) is after it
         return s

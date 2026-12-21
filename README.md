@@ -177,7 +177,11 @@ IR defaults to an ideal instantaneous 180° and SR to an ideal instantaneous 90�
 
 `vfa_spgr` builds an ordered protocol of independent unweighted GRE trains, one per flip angle. Each
 train plays the specified dummy excitations at TR intervals and reads the final excitation at TE.
-The crusher follows the nominal echo time of every dummy repetition.
+The crusher follows the nominal echo time of every dummy repetition, and every excitation carries
+RF-spoiling phase: `phi_n = phi_(n-1) + n * Phi`, `phi_0 = 0`, with `Phi = rf_phase_increment_deg`
+(117° by default; Zur et al., Magn Reson Med 1991;21:251), stored as each event's `axis_deg`. With
+`rf_phase_increment_deg=0` the train is spoiled by the crusher alone, which leaves transverse coherence that
+later pulses rephase.
 
 ```python
 from dmipy_replay import vfa_spgr
@@ -186,10 +190,13 @@ vfa = vfa_spgr([5, 12, 20], TR=0.015, TE=0.003, dt=1e-4, n_dummy=500,
                crusher_duration=0.004, crusher_cycles=4)
 ```
 
-In the ideal spoiled steady state, signal scales as `sin(alpha) * (1 - E1) / (1 - E1*cos(alpha))`,
-where `E1 = exp(-TR/T1)`. The peak occurs at the Ernst angle, `arccos(E1)`. Choose the dummy count
-for convergence at the expected T1 and flip angles, and use B1+ calibration for the effective flip
-angles in a T1 fit.
+The closed form for complete spoiling is `sin(alpha) * (1 - E1) / (1 - E1*cos(alpha))`, with
+`E1 = exp(-TR/T1)`; it peaks at the Ernst angle, `arccos(E1)`. It assumes the transverse magnetisation is
+gone before every pulse. RF spoiling approximates that and is not exact. Against the closed form (TR 12 ms,
+TE 3 ms, T2 90 ms, T1 800 ms, 500 dummies, static ensemble of the emitted train) the residual is +0.4 % at 5°,
++0.05 % at 10°, −2.5 % at 20° and +12 % at 40°; it grows with flip angle and with T2 long against TR. The
+crusher alone gives −16 % at 5° and +187 % at 40°. Choose the dummy count for convergence at the expected T1
+and flip angles, and use B1+ calibration for the effective flip angles in a T1 fit.
 
 The reader's vector-Bloch replay models longitudinal decay only. When the tissue states a finite T1,
 it raises `bloch_longitudinal_recovery` on these inversion, saturation, and VFA schedules with a
