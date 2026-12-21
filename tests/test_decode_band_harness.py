@@ -203,7 +203,8 @@ def _session(pytester, monkeypatch, features, avx512, default=SKYLAKEX, *args):
                           "def pytest_configure(config):\n    config.pluginmanager.register(Coverage(), 'cov')\n")
     band = HERE / "test_decode_cross_setting_band.py"
     pytester.makepyfile(test_inner=INNER.format(band=str(band), default=default))
-    return pytester.runpytest_inprocess("-rs", "-p", "no:cacheprovider", *args)
+    report = [] if "no:terminal" in args else ["-rs"]          # -rs belongs to the terminal reporter
+    return pytester.runpytest_inprocess(*report, "-p", "no:cacheprovider", *args)
 
 
 FULL = {"SSE42": True, "AVX": True}
@@ -245,6 +246,55 @@ def test_a_partly_selected_band_is_not_held_to_the_contract(pytester, monkeypatc
     result = _session(pytester, monkeypatch, FULL, True, SKYLAKEX, "-k", "nehalem and not both")
     result.assert_outcomes(passed=1)
     assert result.ret == 0
+
+
+NODE = "test_inner.py::test_the_decode_moves_within_the_stated_band"
+NO_SSE42 = {"SSE42": False, "AVX": False}
+
+
+def test_a_single_selected_node_is_a_partial_selection_even_on_a_zero_comparison_host(pytester, monkeypatch):
+    result = _session(pytester, monkeypatch, NO_SSE42, False, SKYLAKEX, f"{NODE}[openblas_nehalem]")
+    assert result.ret == 0
+    assert "the contract is at least" not in result.stdout.str()
+
+
+def test_every_band_node_named_explicitly_is_the_whole_band(pytester, monkeypatch):
+    nodes = [f"{NODE}[{n}]" for n in ("openblas_nehalem", "openblas_sandybridge", "numpy_dispatch_off", "both")]
+    result = _session(pytester, monkeypatch, NO_SSE42, False, SKYLAKEX, *nodes)
+    assert result.ret == 1
+    result.stdout.fnmatch_lines(["decode_band_coverage: the decode band ran 0 comparison(s)*"])
+
+
+def test_one_setting_run_twice_counts_as_one_comparison(pytester, monkeypatch):
+    """Nehalem is the only runnable case here; the module plus its node under --keep-duplicates reports it twice."""
+    result = _session(pytester, monkeypatch, {"SSE42": True, "AVX": False}, False, SKYLAKEX,
+                      "--keep-duplicates", "test_inner.py", f"{NODE}[openblas_nehalem]")
+    result.assert_outcomes(passed=2, skipped=3)
+    assert result.ret == 1
+    result.stdout.fnmatch_lines(["decode_band_coverage: the decode band ran 1 comparison(s)*"])
+
+
+def test_the_combined_case_is_skipped_by_name_where_no_alternate_core_is_runnable(pytester, monkeypatch):
+    """Default Sandybridge, AVX-512 enabled, no SSE4.2: Nehalem cannot run, so the combined case has no core to force."""
+    result = _session(pytester, monkeypatch, {"SSE42": False, "AVX": True}, True, "Sandybridge")
+    result.assert_outcomes(passed=1, skipped=3)             # only dispatch-off reached the comparison
+    assert result.ret == 1
+    out = result.stdout.str()
+    assert "decode_band_no_alternate_core: both:" in out and "decode_band_blas_core_not_switched" not in out
+    result.stdout.fnmatch_lines(["decode_band_coverage: the decode band ran 1 comparison(s)*"])
+
+
+def test_a_shortfall_without_a_terminal_reporter_still_fails_the_session(pytester, monkeypatch):
+    result = _session(pytester, monkeypatch, NO_SSE42, False, SKYLAKEX, "-p", "no:terminal")
+    assert result.ret == 1
+    assert "the decode band ran 0 comparison(s)" in result.stderr.str()
+
+
+def test_the_resolver_never_falls_back_to_an_unsupported_core():
+    from decode_band_matrix import resolve_setting, settings
+    both = settings(["X86_V4"])["both"]
+    setting, why = resolve_setting("both", both, "Sandybridge", features={"SSE42": False, "AVX": True})
+    assert why.startswith("decode_band_no_alternate_core: both:")
 
 
 def test_the_coverage_text_names_every_skip():

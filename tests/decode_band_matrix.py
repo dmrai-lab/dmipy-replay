@@ -106,7 +106,10 @@ def resolve_setting(name, setting, default_core, features=_HOST):
     (``reason``); the combined case picks another core the host can run instead, and is skipped only if none exists."""
     core = setting.get("OPENBLAS_CORETYPE")
     if core is not None and "NPY_DISABLE_CPU_FEATURES" in setting:          # the combined case: any core the host can run
-        core = next((c for c in BLAS_CORES if c != default_core and not cannot_run_blas_core(c, features)), core)
+        core = next((c for c in BLAS_CORES if c != default_core and not cannot_run_blas_core(c, features)), None)
+        if core is None:                                                    # never force a core the host cannot run
+            return setting, (f"decode_band_no_alternate_core: {name}: no OpenBLAS core other than this host's default "
+                             f"({default_core}) is runnable here")
         setting = {**setting, "OPENBLAS_CORETYPE": core}
     if core is None or core != default_core:
         return setting, None
