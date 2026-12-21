@@ -78,18 +78,12 @@ def test_tiers_are_the_intersection_over_packs(tmp_path):
         ph.require("field")
 
 
-def _gaussian_axis_band(a, floor=1e-14):
-    """``(L, eps)`` for the kernel ``exp(-a (1 - t^2))``, ``a >= 0``, by its Chebyshev series: with
-    ``t^2 = (1 + T_2(t)) / 2`` it is ``exp(-a/2) exp((a/2) T_2(t))``, whose ``T_{2k}`` coefficient is
-    ``2 exp(-a/2) I_k(a/2)``. Truncated at ``k = K`` it is a polynomial of degree ``2K`` whose sup-norm remainder
-    (``|T_n| <= 1``) is at most the sum of the dropped coefficients -- the smallest ``K`` with that below ``floor``."""
-    from scipy.special import ive
-    x = 0.5 * float(a)
-    k = np.arange(1, int(2 * x + 40 * np.sqrt(x + 1.0) + 100))
-    c = 2.0 * ive(k, x)
-    tails = np.concatenate((np.cumsum(c[::-1])[::-1], [0.0]))         # tails[K] = sum of c[k - 1] for k > K
-    K = int(np.argmax(tails[:len(k)] <= floor)) if x > 0 else 0
-    return 2 * K, float(tails[K])
+def _gaussian_axis_band(a):
+    """``(L, eps)`` for the kernel ``exp(-a (1 - t^2))``, ``a >= 0``: its Chebyshev series (:func:`_chebyshev_band`),
+    which with ``t^2 = (1 + T_2(t)) / 2`` has the ``T_{2k}`` coefficient ``2 exp(-a/2) I_k(a/2)`` and so needs about
+    ``11 sqrt(a)`` orders; the interpolant is taken well above that."""
+    return _chebyshev_band(lambda t: np.exp(-float(a) * (1.0 - np.asarray(t) ** 2)),
+                           degree=int(14 * np.sqrt(a)) + 64)
 
 
 def _zeppelin_phantom_memory_case():
