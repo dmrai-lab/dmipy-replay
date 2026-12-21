@@ -196,8 +196,7 @@ def record(out_dir, spelling, groups=None):
 #: headers), passing only at exactly that value, OR, for a FLOAT array whose last bits depend on the machine, a relative
 #: or absolute tolerance (``rtol`` or ``atol``) against the BASE RECORDED ON THE SAME MACHINE: the head's array
 #: keeps the base's dtype and shape and meets the stated tolerance elementwise. Exact float bits are compared only
-#: on one machine (the lead,
-#: 5 Dec 2026); every entry no change names must still be identical. The record is never refreshed.
+#: on the same machine. Every entry without a declared change must still be identical.
 CHANGES = json.loads((HERE / "changes.json").read_text())["changes"] if (HERE / "changes.json").exists() else []
 def _load(d, group):
     import numpy as np

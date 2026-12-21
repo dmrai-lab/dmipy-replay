@@ -1171,9 +1171,11 @@ class ReplayPack:
 
         **Estimator.** The default chooses a conditional axial or orientation average where the walk and field
         declarations allow it. Use estimator="naive" for the original read, or request "axial", "axial-orbit",
-        "full-orbit" or "odf" explicitly to require that estimator. The array states its estimator and complex
-        walker-level SE in .estimator and .se, including for magnitude output. The pose expansion reports NaN
-        for SE. A multi-TE result reports the estimator for each sequence.
+        "full-orbit" or "odf" explicitly to require that estimator. The result names the estimator in ``.estimator``
+        (one per sequence for a multi-TE read). ``.se`` is one standard error of the normalised complex signal,
+        estimated from this read's own walkers even for magnitude output. It is undefined (NaN) for a single
+        positive-weight walker, signed statistical weights, a nonpositive normaliser, or the pose expansion.
+        Values read from one pack share walkers, so their errors can be correlated.
 
         **Plan before read.** Only the position bands and field modes the acquisition needs are decoded: the fewest
         whose truncation costs at most ``tol`` times the pack's Monte-Carlo floor (:meth:`plan`). The signal returned is a

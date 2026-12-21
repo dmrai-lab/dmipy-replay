@@ -477,12 +477,8 @@ def test_axial_z_standalone_later_window_keeps_the_per_pool_t2_decay(axial_pack)
     np.testing.assert_allclose(ew1, ew2, atol=2e-14, rtol=0)
 
 
-@pytest.mark.parametrize("window_index", [0, 1, 2], ids=["first", "middle", "last"])
-def test_bloch_standalone_windows_read_parent_clock_events(axial_pack, window_index):
+def _three_window_event_pack(axial_pack):
     from copy import deepcopy
-
-    from dmipy_replay.acquisition.rf import RFEvent
-    from dmipy_replay.acquisition.scanner_sequence import ScannerSequence
 
     direct, switch = _axial_event_pack(axial_pack)
     T = direct.T_window
@@ -494,7 +490,16 @@ def test_bloch_standalone_windows_read_parent_clock_events(axial_pack, window_in
     for i in (1, 2):
         arrays.update({f"s{i}/{name}": array for name, array in direct.arrays.items()})
         arrays[f"s{i}/comp_events_t"] = arrays["comp_events_t"] + i * T
-    parent = dr.ReplayPack(arrays, meta)
+    return dr.ReplayPack(arrays, meta), direct, switch
+
+
+@pytest.mark.parametrize("window_index", [0, 1, 2], ids=["first", "middle", "last"])
+def test_bloch_standalone_windows_read_parent_clock_events(axial_pack, window_index):
+    from dmipy_replay.acquisition.rf import RFEvent
+    from dmipy_replay.acquisition.scanner_sequence import ScannerSequence
+
+    parent, direct, switch = _three_window_event_pack(axial_pack)
+    T = direct.T_window
 
     def waveform(start):
         n_steps = round((start + T) / AXIAL_STEP)
@@ -512,6 +517,24 @@ def test_bloch_standalone_windows_read_parent_clock_events(axial_pack, window_in
     np.testing.assert_allclose(np.abs(local[:, 0]), expected, atol=2e-14, rtol=0)
     np.testing.assert_allclose(whole, local, atol=2e-14, rtol=0)
     np.testing.assert_allclose(standalone, local, atol=2e-14, rtol=0)
+
+
+@pytest.mark.parametrize("window_index", [0, 1, 2], ids=["first", "middle", "last"])
+def test_study_standalone_windows_read_parent_clock_events(axial_pack, window_index):
+    from dmipy_replay.replay.study import walker_primitives
+
+    parent, direct, switch = _three_window_event_pack(axial_pack)
+    T = direct.T_window
+    local_gradients = np.zeros((1, round(T / AXIAL_STEP) + 1, 3))
+    local = dr.ScannerSequence(G=local_gradients, dt=AXIAL_STEP, family="gre")
+    delay = round(window_index * T / AXIAL_STEP)
+    whole = dr.ScannerSequence(G=np.pad(local_gradients, ((0, 0), (delay, 0), (0, 0))), dt=AXIAL_STEP,
+                               family="gre", gate=np.r_[np.zeros(delay), np.ones(local.n_t)])
+    switch_time = switch * AXIAL_STEP
+    expected = np.column_stack([np.zeros_like(switch_time), switch_time, T - switch_time])
+    for pack, seq in [(direct, local), (parent, whole), (parent.window(window_index), local)]:
+        got = walker_primitives(pack, seq).exposure_t2
+        np.testing.assert_allclose(got, expected, atol=2e-14, rtol=0)
 
 
 def test_axial_z_adaptive_mixed_read_keeps_the_whole_gradient_band_count(axial_pack):
@@ -630,6 +653,27 @@ def test_automatic_axial_mean_and_se_on_shared_walkers(axial_pack):
     assert np.all(np.abs(naive - auto) <= paired.se)
     assert np.all(auto.se <= naive.se)
     np.testing.assert_allclose(auto.se, orbit.walker_estimate(w, ew, conditional).se, atol=2e-15, rtol=0)
+
+
+def test_replay_standard_error_uses_only_the_selected_compartment(axial_pack):
+    # Take all 600 lumen walkers and half of the 600 extra-axonal walkers.
+    pack = axial_pack.walkers(0, 900)
+    seq = _lobed_gradient(lobes=4)
+    whole = pack.replay(seq, K=pack.K)
+    labels = pack.arrays["comp_static"].ravel()
+    assert np.unique(labels, return_counts=True)[1].tolist() == [300, 600]
+    for pool, estimator in [(0, "naive"), (1, "axial")]:
+        w, ew, factors = pack.walker_signals(seq, K=pack.K, axial_diffusion=(estimator == "axial"))
+        keep = labels == pool
+        # The fixture has unit statistical weights and this read applies no relaxation.
+        np.testing.assert_array_equal(w[keep], np.ones(keep.sum()))
+        np.testing.assert_array_equal(ew[keep], w[keep])
+        samples = np.asarray(factors)[keep]
+        expected = samples.std(axis=0, ddof=1) / np.sqrt(keep.sum())
+        selected = pack.replay(seq, compartment=pool, K=pack.K)
+        assert selected.estimator == estimator
+        np.testing.assert_allclose(selected.se, expected, atol=2e-15, rtol=0)
+        assert np.all(np.abs(selected.se - whole.se) > 1e-6)
 
 
 def test_force_naive_keeps_the_original_scalar_result_bit_for_bit(axial_pack):

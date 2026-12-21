@@ -283,7 +283,7 @@ class RemotePack:
         self._views.clear()                                      # a wider view supersedes the narrower ones (and their decoded bands)
         self._fetch(names)
         arrays = {n: self._held[n] for n in names}
-        meta = json.loads(json.dumps(self.meta))
+        meta = loads_header(json.dumps(self.meta))
         cx = meta["compression"]
         cx["K"] = K_read
         if cx.get("container"):

@@ -358,7 +358,7 @@ def _chebyshev_band(kernel, floor=1e-11, degree=1000):
 
 
 def test_a_ring_kernel_between_the_nodes_is_refused_for_want_of_a_band_limit():
-    """The kernel the verify found: even, smooth, with Gaussian rings at ``t = ±0.059`` of width ``0.003``, which
+    """An even, smooth kernel with Gaussian rings at ``t = ±0.059`` of width ``0.003``, which
     falls between both projection rules and every off-grid sample. Its isotropic signal is ``5.3e-3``; the
     projection used to return ``1.9e-169`` with a misfit of ``2e-43`` and a one-voxel Watson replay did the same.
     A form that states no band is refused by name -- at the projection and through ``Phantom.replay`` -- and

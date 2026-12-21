@@ -501,8 +501,7 @@ def test_the_axial_read_served_states_its_estimator_and_bound():
 
 def test_the_orbit_average_keeps_the_expectation_and_lowers_the_se():
     """On a symmetric field-free pack the averaged read and the naive mean agree within the naive SE, and the
-    averaged SE is the smaller (the steward note's variance-drop check, at the read level). J0 needs scipy (the
-    ``pose`` extra): skips where it is not installed, as the repo's other J0 tests do."""
+    averaged SE is smaller. J0 is provided by scipy (the ``pose`` extra)."""
     pytest.importorskip("scipy")
     cyl = pack_of("cylinder.rpk")
     b = np.array([1e9, 3e9])
@@ -1019,3 +1018,11 @@ def test_default_collinear_fod_read_agrees_with_funk_hecke():
     actual = pack.replay(pgse_cyl(directions, b), orientation=fod, complex_signal=True, K=pack.K)
     assert actual.estimator == "odf"
     np.testing.assert_allclose(actual, expected.value.diagonal(), atol=2e-14, rtol=0)
+
+
+def test_ensemble_refuses_complex64_modulus_rounded_to_one():
+    f = np.array([1 + 2e-5j, 0], dtype=np.complex64)
+    assert np.abs(f[0]) == 1
+    assert np.abs(np.complex128(f[0])) > 1 + orbit.BERNSTEIN_DOMAIN_TOL
+    with pytest.raises(ValueError, match=r"per-walker values with \|f\| <= 1"):
+        orbit.ensemble(np.ones(2), f, bernstein=0.05)

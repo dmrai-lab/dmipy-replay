@@ -286,7 +286,7 @@ class ColumnarWeights:
             raise ColumnarWeightsRefusal("columnar_weights_absent", f"{where}: no C5 declaration")
         _refuse_similarity_view(meta)
         try:
-            doc = json.loads(src.text(WEIGHTS_FILE))
+            doc = loads_header(src.text(WEIGHTS_FILE))
         except json.JSONDecodeError as error:
             raise ColumnarWeightsRefusal("columnar_weights_not_this_layout", f"weights.json: {error}") from error
         if not isinstance(doc, dict):
@@ -301,7 +301,7 @@ class ColumnarWeights:
             raise ColumnarWeightsRefusal("columnar_weights_not_this_layout", "header: an object")
         h = check_header(wpack._shaped_header(doc["header"]))
         src.require_file("certificate.json")
-        index = json.loads(src.text("index.json"))
+        index = loads_header(src.text("index.json"))
         rows = index["rows"]
         edges = [0] + [int(r["end"]) for r in rows]
         if ([int(r["start"]) for r in rows] != edges[:-1] or any(b < a for a, b in zip(edges, edges[1:]))

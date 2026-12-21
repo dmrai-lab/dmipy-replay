@@ -134,7 +134,7 @@ def manifest(repo, *, revision="main"):
                 return None
             raise
     with open(local) as f:
-        return json.load(f)
+        return loads_header(f.read())
 
 
 def packs(repo, *, revision="main"):

@@ -186,7 +186,7 @@ def _axial_step_cost(G, dt, edges):
     return np.column_stack([np.zeros(G.shape[0]), np.cumsum(GAMMA**2 * area**2 / widths, axis=1)])
 
 
-def _axial_run_cost(arrays, column, D, cost, step, *, event_clock_offset: float):
+def _axial_run_cost(arrays, column, D, cost, step, *, window_open_on_event_clock: float):
     from .compression import _occupancy_runs
 
     runs = _occupancy_runs(arrays, column)
@@ -198,7 +198,7 @@ def _axial_run_cost(arrays, column, D, cost, step, *, event_clock_offset: float)
     offsets, times, labels, _ = runs
     if np.any((labels < 0) | (labels >= len(D))):
         raise ValueError("axial_diffusion: a compartment label has no declared diffusivity D")
-    index = (times - event_clock_offset) / step
+    index = (times - window_open_on_event_clock) / step
     start = np.rint(index).astype(np.int64)
     if (np.any(np.diff(offsets) < 1) or np.any(start < 0) or np.any(start >= cost.shape[1])
             or np.any(np.abs(index - start) > 1e-7) or np.any(start[offsets[:-1]] != 0)):
@@ -251,7 +251,7 @@ def _axial_factor(meta, P, waveform, *, field_active):
         cost = _axial_step_cost(G, dt, edges)
         # A standalone window resets the waveform clock and retains the parent C1 clock: one map for both readers.
         exponent += _axial_run_cost(seg.arrays, column, D, cost, step,
-                                   event_clock_offset=window_event_t0(seg.meta, t0, T))
+                                   window_open_on_event_clock=window_event_t0(seg.meta, t0, T))
     return np.exp(-exponent)
 
 
@@ -799,7 +799,9 @@ def ensemble(w, f, *, norm=None, bernstein=None):
         if not np.all(np.isfinite(f)):
             raise ValueError("ensemble: the empirical-Bernstein bound requires finite per-walker values")
         scale = 1.0 + BERNSTEIN_DOMAIN_TOL
-        if np.any(np.abs(f) > scale):
+        # Evaluate the modulus in at least double precision from the stored components.
+        domain_values = f.astype(np.result_type(f.dtype, np.float64), copy=False)
+        if np.any(np.abs(domain_values) > scale):
             raise ValueError(f"ensemble: the empirical-Bernstein bound requires per-walker values with |f| <= 1 "
                              f"(roundoff of {BERNSTEIN_DOMAIN_TOL:g} admitted); a value outside is refused, not clipped")
         # Each part lies in [-scale, scale] and is mapped onto [0, 1] by its range, NOT clipped: the bound is then

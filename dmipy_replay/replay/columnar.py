@@ -75,12 +75,12 @@ def _certificate_limit_of(src, uri, manifest_sha256):
     ``figures.sd_limit`` where the certificate is this object's (its ``object_manifest_sha256`` the manifest's) and
     states a positive, finite one; else one whose ``value`` is None and whose ``where`` says why. A layout that
     declares a weight column must carry its ``certificate.json``: an absent one is ``columnar_file_missing``
-    (:class:`ColumnFileMissing`), as its existence check was; nothing else is refused here: a weighted read of the
-    object is (``weights_certificate_limit_absent``), any other read is not concerned."""
+    (:class:`ColumnFileMissing`). A duplicate key is refused at open. An unavailable limit is refused when
+    a weighted read needs it (``weights_certificate_limit_absent``)."""
     from .weights.reader import CERTIFICATE_LIMIT_KEY, CertificateLimit
     where = f"{uri}: certificate.json {CERTIFICATE_LIMIT_KEY}"
     try:
-        certificate = json.loads(src.text("certificate.json"))         # one GET of the file in place of its HEAD
+        certificate = loads_header(src.text("certificate.json"))         # one GET of the file in place of its HEAD
     except json.JSONDecodeError:
         return CertificateLimit(None, f"{uri}: certificate.json is not JSON")
     if not isinstance(certificate, dict) or certificate.get("object_manifest_sha256") != manifest_sha256:
@@ -510,7 +510,8 @@ class ColumnarPack:
         if any("codec" in r for _, ranges in codec.container_ranges(self.meta) for r in ranges):
             raise NotImplementedError(f"{uri}: the columnar layout reads fixed-width band ranges only; this pack stores a range "
                                       f"under the {codec.CODEC!r} codec (read it from a .rpk file)")
-        self.index = json.loads(self.src.text("index.json")); self._edges = {}
+        self.index = loads_header(self.src.text("index.json"))
+        self._edges = {}
         self.n_rows = int(self.index["n_rows"]); self.band_groups = list(self.index["band_groups"]); self.path_groups = list(self.index.get("path_groups", []))
         self.K = int(self.meta["compression"]["K"])
         self.susceptibility_field
@@ -592,7 +593,7 @@ class ColumnarPack:
             return truncation_budget(self.meta, floor=fl, floor_source=src)
         from .replay import NUMERICAL_TERMS
 
-        certificate = json.loads(self.src.text("certificate.json"))
+        certificate = loads_header(self.src.text("certificate.json"))
         figures = certificate.get("figures") if isinstance(certificate, dict) else None
         truncation = figures.get("err_truncation") if isinstance(figures, dict) else None
         fidelity = self.meta["fidelity"]
@@ -1049,7 +1050,7 @@ class ColumnarPack:
                                  f"{POOL_KEY!r} column to select the pools' rows by")
             keep_pools = sorted(int(p) for p in pools)
         arrays = self.columns_over(per_row + tables, ranges)
-        meta = json.loads(json.dumps(self.meta))
+        meta = loads_header(json.dumps(self.meta))
         comp = meta["compression"]
         comp["K"] = K_read
         n_b = sum(g <= K_read for g in self.band_groups)

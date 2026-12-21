@@ -51,7 +51,6 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-import json
 import math
 from dataclasses import dataclass
 from fractions import Fraction
@@ -272,9 +271,11 @@ def _duration(seq):
 # ---- the ladders ---------------------------------------------------------------------------------------------------
 
 def _load_json(path, sha256, refusal):
+    from .container import loads_header
+
     _verify(path, sha256)
     try:
-        return json.loads(Path(path).read_text())
+        return loads_header(Path(path).read_text())
     except ValueError as exc:
         raise ReuseRefusal(refusal, f"{path}: {exc}") from None
 

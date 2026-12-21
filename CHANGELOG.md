@@ -5,27 +5,12 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Fixed
-
-- The analytic pose projection (`analytic_pose_response`) no longer reports a bound a kernel can exceed. A response
-  sampled at finitely many poses cannot bound its own content between the samples, so a closed form now states its
-  angular band, `angular_band(seq) -> (L, eps)` (within `eps` of a spherical polynomial of degree `L` in the substrate
-  axis); the grid is sized to it, the content up to `L` is computed, `eps` is carried into the bound, and a form
-  that states none (or one past 256 orders) is refused by name. `FreeWater` states `(0, 0.0)`.
-- Watson zonal ratios keep full accuracy at every concentration: the series (positive weights, a window of
-  `14 sqrt(kappa)` terms around its peak, no gamma-function cancellation) is used up to `kappa = 1e10`, where the
-  leading asymptote is below `1e-13` for every order to 64; the first-order asymptote that took over at `kappa = 700`
-  was off by `4e-3` at order 16. Equal-concentration Bingham distributions take the same evaluation.
-- `ScannerSequence.select` slices every row-indexed concomitant record the accessors read (an ndarray phase, a
-  flat phase, an array of positions), not only tuples and lists.
-
 ### Changed
 
-- The default replay selects an estimator using the pack's declared symmetry and the acquisition's resolved
-  field scope. It can integrate the declared Gaussian axial increments, average a rotational orbit, or
-  use Funk–Hecke for a field-free collinear read of a fibre orientation distribution. A varying active
-  field keeps the original read. Replay arrays report the estimator and its walker-level standard error.
-  Use `estimator="naive"` for the original signal or name a symmetry estimator to require it.
+- A plain `pack.replay(waveform)` may now return a different, less noisy value than in the last release. It uses
+  the pack's declared symmetry when the read supports it. Check `result.estimator` to see which estimator ran
+  and `result.se` for one standard error from that read's walkers. Pass `estimator="naive"` to get the previous
+  result for the same waveform and read settings.
 
 - The Miller recurrence for the spherical Bessel functions is written once (`so3.miller_step`, `so3.miller_normalise`,
   generic over the array namespace); the host, JAX and torch kernels call it.
@@ -39,6 +24,20 @@ the project follows [Semantic Versioning](https://semver.org/).
   waveform, so labelling it `'pgste'` made a consumer that routes by family (a PGSE closed form for `pgse`/`pgste`)
   treat it as a canonical PGSTE. Only `pgste(...)` carries `'pgste'`. The stimulated-echo structure is unchanged
   (`stimulated_echo`, `TM`, `encoding.ste_flip_angles`). Nothing in this package reads family `'pgste'`.
+
+### Fixed
+
+- The analytic pose projection (`analytic_pose_response`) no longer reports a bound a kernel can exceed. A response
+  sampled at finitely many poses cannot bound its own content between the samples, so a closed form now states its
+  angular band, `angular_band(seq) -> (L, eps)` (within `eps` of a spherical polynomial of degree `L` in the substrate
+  axis); the grid is sized to it, the content up to `L` is computed, `eps` is carried into the bound, and a form
+  that states none (or one past 256 orders) is refused by name. `FreeWater` states `(0, 0.0)`.
+- Watson zonal ratios keep full accuracy at every concentration: the series (positive weights, a window of
+  `14 sqrt(kappa)` terms around its peak, no gamma-function cancellation) is used up to `kappa = 1e10`, where the
+  leading asymptote is below `1e-13` for every order to 64; the first-order asymptote that took over at `kappa = 700`
+  was off by `4e-3` at order 16. Equal-concentration Bingham distributions take the same evaluation.
+- `ScannerSequence.select` slices every row-indexed concomitant record the accessors read (an ndarray phase, a
+  flat phase, an array of positions), not only tuples and lists.
 
 ### Added
 

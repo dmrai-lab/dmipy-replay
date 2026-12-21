@@ -120,9 +120,9 @@ def miller_step(xp, xs, hi, lo, l, c):
 
 def miller_normalise(xp, out, xs, small, r1, c):
     """The recurrence's ``out`` ``(L+1, ...)`` (at one common scale) normalised on ``j_0 = sin x / x``, or on
-    ``j_1 = sin x / x^2 - cos x / x`` where ``|j_1| > |j_0|`` (near a zero of ``j_0`` the ratio ``j_0 / out_0`` is a
-    rounding over a rounding, #604); ``r1`` is the recurrence's own ``j_1`` at that scale and ``small`` the entries
-    with ``|x| < c.small_x``, whose values are the limit ``j_0 = 1``, ``j_l = 0``. Array-API generic, like
+    ``j_1 = sin x / x^2 - cos x / x`` where ``|j_1| > |j_0|`` (both terms of ``j_0 / out_0`` are sensitive to rounding near a
+    zero of ``j_0``). ``r1`` is the recurrence's own ``j_1`` at that scale. ``small`` marks the entries with
+    ``|x| < c.small_x``, whose values are the limit ``j_0 = 1``, ``j_l = 0``. Array-API generic, like
     :func:`miller_step`."""
     j0 = xp.where(small, xp.ones_like(xs), xp.sin(xs) / xs)
     j1 = xp.sin(xs) / (xs * xs) - xp.cos(xs) / xs
