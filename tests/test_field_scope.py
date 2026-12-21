@@ -981,20 +981,19 @@ def test_ensemble_bound_is_computed_on_the_unclipped_values(monkeypatch):
 
 def test_default_read_refuses_to_average_an_active_varying_field():
     pack = pack_of("isolated_lumen.rpk")
-    meta = copy.deepcopy(pack.meta)
-    # Keep the axial walk and the recorded phases, but invalidate the declaration of a uniform lumen.
-    source = meta["compression"]["channels"]["susceptibility_grid"]["source"]
-    source["n_images"] = 1
-    varying = dr.ReplayPack(pack.arrays, meta)
+    myelin = next(i for i, pool in enumerate(pack.meta["substrate"]["pools"]) if pool["name"] == "myelin")
     wf = gre_cell([[0.6, 0, 0.8]], [3e8])
-    read = dict(compartment=1, scanner=scanner_x(), tissue=CELL_TISSUE, tol=None, complex_signal=True)
-    assert orbit.symmetry(varying, 1) == ("axial", (0.0, 0.0, 1.0))
-    assert varying.field_term_active(wf, **{k: v for k, v in read.items() if k != "complex_signal"})
-    with pytest.raises(ValueError, match="axial-orbit: .*susceptibility-field term.*intra.*varying"):
-        varying.replay(wf, estimator="axial-orbit", **read)
-    fallback = varying.replay(wf, **read)
+    read = dict(compartment=myelin, scanner=scanner_x(), tissue=CELL_TISSUE, tol=None)
+    assert orbit.symmetry(pack, myelin) == ("axial", (0.0, 0.0, 1.0))
+    assert pack.field_term_active(wf, **read)
+    _, ew, on = pack.walker_phases(wf, **read)
+    _, _, off = pack.walker_phases(wf, compartment=myelin, tol=None)
+    assert np.ptp((on - off)[ew > 0]) > 1e-2
+    with pytest.raises(ValueError, match="axial-orbit: .*susceptibility-field term.*myelin.*varying"):
+        pack.replay(wf, estimator="axial-orbit", **read)
+    fallback = pack.replay(wf, complex_signal=True, **read)
     assert fallback.estimator == "naive"
-    np.testing.assert_array_equal(fallback, varying.replay(wf, estimator="naive", **read))
+    np.testing.assert_array_equal(fallback, pack.replay(wf, estimator="naive", complex_signal=True, **read))
 
 
 def test_default_orbit_read_serves_the_uniform_lumen():

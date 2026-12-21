@@ -1267,7 +1267,7 @@ class ReplayPack:
                     ew = P["pathway"] * P["ew"]
                     S = (ew[:, None] * E).sum(0) / P["norm"]
                     w, _ = self._select(compartment, P["w"], P["norm"], P["w"], P["ch"], P["n_w"])
-                    se = walker_estimate(w, ew, E).se if P["norm"] > 0 else np.full(S.shape, np.nan)
+                    se = walker_estimate(w, ew, E).se if P["norm"] > 0 and np.all(w >= 0) else np.full(S.shape, np.nan)
                     return planned(S if complex_signal else np.abs(S), P["plan"], estimator=name, se=se)
         if estimator not in ("auto", "naive"):
             raise ValueError(f"{estimator}: this pose distribution needs the pose expansion")
@@ -1338,9 +1338,9 @@ class ReplayPack:
             field = self._walker_field_phase(P, waveform)
             try:
                 averaged = orbit._axial_average(fixed if field is None else fixed + field, np.hypot(cosine, sine))
-            except ImportError:
+            except ImportError as exc:
                 if not automatic:
-                    raise
+                    raise ImportError(f"{requested}: {exc}") from exc
             else:
                 return "axial-orbit", P, averaged * P["voxel"]
         if fod is None and sym[0] == "full" and requested in ("auto", "full-orbit"):
@@ -1424,7 +1424,7 @@ class ReplayPack:
         ``(n_w,)``, ``ew`` those weights with the relaxation and surface terms applied, and ``E`` the complex
         signal factor of every walker at every measurement, ``(n_w, n_meas)``.
 
-        :meth:`replay` is ``(ew[:, None] * E).sum(0) / w.sum()``; any other grouping of the walkers -- by the
+        The naive :meth:`replay` is ``(ew[:, None] * E).sum(0) / w.sum()``; any other grouping of the walkers -- by the
         voxel they started in, which is what partitions one walk into a phantom (RPH.md) -- is the same sum
         over its members with its own normaliser. Knobs resolve as in :meth:`replay`. An unbalanced encoding's
         voxel factor (:meth:`ScannerSequence.voxel_factor`) is carried in ``E`` as a per-measurement scale,
