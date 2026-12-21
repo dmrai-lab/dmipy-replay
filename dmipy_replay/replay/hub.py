@@ -17,7 +17,7 @@ import urllib.request
 
 import numpy as np
 
-from .container import parse_header, tensor_of, read_safetensors, write_safetensors
+from .container import loads_header, parse_header, tensor_of, read_safetensors, write_safetensors
 
 ENDPOINT = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
 MANIFEST = "manifest.json"
@@ -224,14 +224,14 @@ def fetch_windows_from(url, k, local_path, *, revision, _check_header=None):
     if os.path.isfile(local_path):
         cached, hdr = read_safetensors(local_path)
         cached = {k_: np.array(v) for k_, v in cached.items()}
-        cached_k = json.loads(hdr.get("rpk") or "{}").get("windows_present")
+        cached_k = loads_header(hdr.get("rpk") or "{}").get("windows_present")
         if cached_k is not None and int(cached_k) >= k:
             return local_path
     n = int.from_bytes(_get(url, byte_range=(0, 7)), "little")
     _, header = parse_header(_get(url, byte_range=(0, 8 + n - 1)))
     base = 8 + n
     names = [x for x in header if x != "__metadata__"]
-    meta = json.loads((header.get("__metadata__") or {}).get("rpk") or "{}")
+    meta = loads_header((header.get("__metadata__") or {}).get("rpk") or "{}")
     n_stated = ((meta.get("walk_params") or {}).get("windows") or {}).get("n")
     if n_stated is None:
         raise ValueError(f"{url}: the pack states no walk_params.windows.n; its storage windows are not countable")

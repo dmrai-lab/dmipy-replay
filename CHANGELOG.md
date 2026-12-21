@@ -19,6 +19,9 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Pack headers and metadata are parsed by ONE function, `dmipy_replay.replay.container.loads_header`, which refuses a repeated key by
+  name (`header_duplicate_key: <path>`), an escaped spelling of a key included; a plain `json.loads` kept the last of two equal keys.
+
 - Field scope for the orientation-average reads (`dmipy_replay.replay.orbit`). `field_scopes(pack)` declares each compartment
   `off`, `uniform` or `varying` from the pack's whole declared field structure: only the lumen of ONE isolated hollow cylinder (a
   source with one centre, one inner and one outer radius, summation `none` as the writer records a field without images, no cell side and no periodic axis, accepted as a STRICT schema of exactly the writer's record: the key set equals the writer's — an extra key such as `n_images`, `lattice_rows` or `series_order`, and a missing key, are both refused — and every value has its exact type, checked without NumPy coercion: a boolean is not a number, the centre is exactly two real numbers, `channels` is the writer's own channel list, `mean_subtracted` exactly false, `L` null, `periodic` three false booleans; matched by the walls' centres and radii, the
@@ -26,7 +29,12 @@ the project follows [Semantic Versioning](https://semver.org/).
   incomplete record is `varying`. `check_field_scope` refuses a field-active read of a `varying` compartment by name. A short spin
   echo is not field-free by itself: under the default `tol=` the resolved plan drops its field modes (0 of 16 on the committed
   short spin echo, zero residual) and the read is served, while `tol=None` keeps all 16 modes and the residual (0.00633306 rad) —
-  the read is then field-active and refused on a varying field.
+  the read is then field-active and refused on a varying field. What the default plan drops is a property of each read, not of
+  spin echoes: a PGSE of 0.5 ms pulses 4 ms apart at b = 1e5 s/m^2, 3 T and chi_iso = -1e-6 keeps 9 of 128 modes (peak residual
+  0.29 rad) and is refused on a varying field; `field_term_active` answers for the read as it resolves. The isolated-source schema
+  takes exactly a finite Python `float` for the centre and radii (the writer's type: no int, NumPy scalar, `Fraction` or
+  `Decimal`; refused by type before any arithmetic), and `ensemble` refuses non-floating input dtypes and values beyond the
+  documented domain instead of clipping them (the bound is computed on the values the mean is).
   `phase_split(pack, build, bvalues, **read)` returns `(w, ew, M, Phi)`: the gradient-only phase vectors and the per-walker field
   phases, where the scope allows. **`phase_vectors` keeps its `(w, ew, M)` return and still refuses every field-active read**;
   the four-tuple is the new function's. `axial_read`, `full_read` and `ensemble` give the averaged reads with their standard

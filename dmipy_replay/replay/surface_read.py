@@ -39,7 +39,6 @@ Every rule a read relies on is refused by name when it does not hold (:data:`REF
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,6 +46,8 @@ from pathlib import Path
 import numpy as np
 
 from dmipy_analytic.constants import GAMMA
+
+from .container import loads_header
 
 #: the dither stream this reader decodes
 DITHER_KIND = "subtractive_uniform_splitmix64"
@@ -187,7 +188,7 @@ class SurfaceRung:
         verify_member(meta_path, meta_sha256, "surface_member_digest", SurfaceRefusal)
         with np.load(pack_path, allow_pickle=False) as z:
             arrays = {k: z[k] for k in z.files}
-        meta = json.loads(Path(meta_path).read_text())
+        meta = loads_header(Path(meta_path).read_text())
         return cls(arrays, meta, str(pack_path))
 
     def positions(self):

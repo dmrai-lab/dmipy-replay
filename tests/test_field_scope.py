@@ -600,7 +600,7 @@ def test_the_orbit_reads_refuse_selections_that_are_not_orbit_symmetric():
 
 
 def test_the_split_separates_the_field_phase_on_real_data(monkeypatch):
-    """With the declaration forced to uniform (the pack's own structure declares varying), phase_vectors serves a
+    """With the declaration forced to uniform (the pack's own structure declares varying), phase_split serves a
     field-active read and returns the gradient-only vectors beside the per-walker field phases: n . M + Phi
     reproduces the pack's own phase at an oblique direction."""
     pack = pack_of("field.rpk")
@@ -847,3 +847,133 @@ def test_phase_vectors_keeps_its_three_tuple_and_its_refusal():
             orbit.phase_vectors(cell, gre_cell, [1e5], tissue=CELL_TISSUE, scanner=scanner_x(),
                                 compartment=compartment, tol=None)
     assert orbit.__all__.count("phase_vectors") == 1 and "phase_split" in orbit.__all__
+
+
+# --------------------------------------------------------------------------- the schema's types are the writer's
+
+
+def _record_with(slot, value):
+    record = copy.deepcopy(_writer_modes()["none"])
+    key, index = slot
+    if index is None:
+        record[key] = value
+    elif key == "centers":
+        record[key][0][index] = value
+    else:
+        record[key][0] = value
+    return record
+
+
+_NUMERIC_SLOTS = [("centers", 0), ("centers", 1), ("inner_radii", None), ("outer_radii", None)]
+_WRONG_TYPES = {
+    "int": lambda x: 3 if x != 0.0 else 0,
+    "zero_int": lambda x: 0,
+    "bool": lambda x: True,
+    "numpy_float64": lambda x: np.float64(x),
+    "numpy_float32": lambda x: np.float32(x),
+    "numpy_int64": lambda x: np.int64(2),
+    "fraction": lambda x: __import__("fractions").Fraction(x),
+    "decimal": lambda x: __import__("decimal").Decimal(x),
+    "string": lambda x: str(x),
+    "nan": lambda x: float("nan"),
+    "inf": lambda x: float("inf"),
+    "big_int": lambda x: 10 ** 400,
+}
+
+
+@pytest.mark.parametrize("slot", _NUMERIC_SLOTS, ids=[f"{k}{'' if i is None else i}" for k, i in _NUMERIC_SLOTS])
+@pytest.mark.parametrize("kind", sorted(_WRONG_TYPES))
+def test_each_wrong_type_in_each_numeric_slot_is_varying(slot, kind):
+    """The writer casts the centre and radii to float64 and emits Python floats, so the schema accepts exactly a
+    finite ``float`` there. An integer (a big one included: refused by type before any arithmetic, no
+    ``OverflowError``), a NumPy scalar, a ``Fraction``, a ``Decimal``, a string or a boolean is another record: every
+    pool is varying."""
+    ref = _writer_modes()["none"]
+    key, index = slot
+    original = ref[key][0][index] if key == "centers" else ref[key][0]
+    record = _record_with(slot, _WRONG_TYPES[kind](original))
+    assert orbit._isolated_source(record) is None
+    pack = pack_of("isolated_lumen.rpk")
+    meta = copy.deepcopy(pack.meta)
+    meta["compression"]["channels"]["susceptibility_grid"]["source"] = record
+    scopes = orbit.field_scopes(types.SimpleNamespace(meta=meta, susceptibility_field="present"))
+    assert set(scopes.values()) == {"varying"}
+
+
+def test_a_401_digit_integer_is_refused_without_an_overflow():
+    for slot in _NUMERIC_SLOTS:
+        assert orbit._isolated_source(_record_with(slot, 10 ** 400)) is None
+        assert orbit._isolated_source(_record_with(slot, -(10 ** 400))) is None
+
+
+def test_channel_entries_of_another_type_are_refused_not_raised():
+    ref = _writer_modes()["none"]
+    for bad in (np.str_(ref["channels"][0]), np.arange(3)):
+        record = {**ref, "channels": [bad, *ref["channels"][1:]]}
+        assert orbit._isolated_source(record) is None
+    assert orbit._isolated_source({**ref, "channels": [np.array([1, 2]), *ref["channels"][1:]]}) is None
+    assert orbit._isolated_source(ref) is not None
+
+
+# --------------------------------------------------------------------------- the ensemble's domain
+
+
+def test_ensemble_refuses_non_floating_input():
+    """An integer array overflows in ``abs`` (the minimum int64 stays negative): it is refused by dtype, not read."""
+    f = np.where(np.arange(4000) % 2 == 0, np.iinfo(np.int64).min, 0).astype(np.int64)
+    for bernstein in (None, 0.05):
+        with pytest.raises(ValueError, match="floating"):
+            orbit.ensemble(np.ones(4000), f, bernstein=bernstein)
+    for bad in (np.ones(8, np.int32), np.ones(8, bool), np.ones(8, object)):
+        with pytest.raises(ValueError, match="floating"):
+            orbit.ensemble(np.ones(8), bad)
+    orbit.ensemble(np.ones(8), np.ones(8, np.float32))
+    orbit.ensemble(np.ones(8), np.ones(8, np.complex64))
+
+
+def test_ensemble_does_not_clip_a_value_beyond_one():
+    """A value of 1 + 5e-13 is inside the documented domain [-1 - 1e-12, 1 + 1e-12]; it is NOT clipped: the mean
+    returned and the bound are computed on the same, unclipped values. 1 + 2e-12 is outside and refused."""
+    n = 4000
+    f = np.where(np.arange(n) % 2 == 0, 1.0 + 5e-13, 0.0).astype(complex)
+    value, se, bound = orbit.ensemble(np.ones(n), f, bernstein=0.05)
+    assert value == f.mean() and abs(value.real - 0.5 * (1.0 + 5e-13)) < 1e-15
+    # the bound on the clipped values is the bound on a rescaled copy; the unclipped one is larger by the range factor
+    clipped = orbit.ensemble(np.ones(n), np.where(np.arange(n) % 2 == 0, 1.0, 0.0).astype(complex), bernstein=0.05)[2]
+    assert bound >= clipped and bound == pytest.approx(clipped, rel=1e-9)
+    # and it is the bound OF these values: a 1 + 5e-13 value moves it relative to the clipped set
+    g = f.copy()
+    g[0] = 0.0
+    assert orbit.ensemble(np.ones(n), g, bernstein=0.05)[2] != bound
+    with pytest.raises(ValueError, match="refused, not clipped"):
+        orbit.ensemble(np.ones(n), np.full(n, 1.0 + 2e-12), bernstein=0.05)
+    with pytest.raises(ValueError, match="refused, not clipped"):
+        orbit.ensemble(np.ones(n), np.full(n, -1.0 - 2e-12), bernstein=0.05)
+
+
+def test_ensemble_bound_is_defined_at_the_extreme_deltas():
+    """``delta`` is used through its logarithm: 1e-308 on constant values is not NaN and 5e-324 does not divide by
+    zero."""
+    ones = np.ones(4000)
+    for delta in (1e-308, 5e-324):
+        value, _, bound = orbit.ensemble(ones, ones + 0j, bernstein=delta)
+        assert value == 1.0 and np.isfinite(bound) and bound > 0.0
+        assert bound == pytest.approx(
+            4.0 * 7.0 * (np.log(8.0) - np.log(delta)) / (3.0 * 3999), rel=1e-9)   # x the range 1 + 1e-12
+
+
+def test_ensemble_bound_is_computed_on_the_unclipped_values(monkeypatch):
+    """With the domain tolerance widened to 0.1 so that clipping would be visible, half the walkers at 1.05 and half
+    at 0: the mean is 0.525 (not 0.5, the mean of clipped values) and the bound equals the Maurer-Pontil radius of
+    those very values mapped onto [0, 1] by their range 2 * 1.1, times that range — not the radius of clipped values."""
+    monkeypatch.setattr(orbit, "BERNSTEIN_DOMAIN_TOL", 0.1)
+    n, delta, s = 4000, 0.05, 1.1
+    f = np.where(np.arange(n) % 2 == 0, 1.05, 0.0)
+    value, _, bound = orbit.ensemble(np.ones(n), f + 0j, bernstein=delta)
+    assert value == pytest.approx(0.525, abs=1e-15)
+    log = np.log(8.0 / delta)
+
+    def tail(x):
+        return np.sqrt(2.0 * x.var(ddof=1) * log / n) + 7.0 * log / (3.0 * (n - 1))
+    expected = 2.0 * s * (tail((f + s) / (2.0 * s)) + tail(np.full(n, 0.5)))
+    assert bound == pytest.approx(expected, rel=1e-12)

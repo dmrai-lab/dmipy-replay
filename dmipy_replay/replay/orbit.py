@@ -33,10 +33,12 @@ that varies with the walker's orientation about the axis is correlated with its 
 the diffusion phase breaks that correlation. So the scope is declared per compartment, decided by the reader from the pack's declared field structure (:func:`field_scopes`):
 
 * ``"off"`` — the pack declares no susceptibility field (no magnetic pool), or the read carries no field term: the
-  plan the read RESOLVES to reads no field mode. A spin echo is not field-free by itself: the default plan (``tol=``)
-  drops the field term of a short spin echo, while ``tol=None`` keeps its residual (0.00633306 rad on the committed
-  short spin echo) and the read is then field-active, refused wherever a compartment is not declared uniform. The field
-  is absent when the plan drops it, the chi is zero, or there is no B0. The field is then absent from
+  plan the read RESOLVES to reads no field mode. A spin echo is not field-free by itself: whether the default plan
+  (``tol=``) drops its residual depends on the read. It dropped all 16 field modes of the committed short spin echo
+  (``tol=None`` keeps a residual of 0.00633306 rad there), but kept 9 of 128 modes, peak residual 0.29 rad, for a PGSE of
+  0.5 ms pulses 4 ms apart at b = 1e5 s/m^2, 3 T and chi_iso = -1e-6; a read that keeps any mode is field-active, refused
+  wherever a compartment is not declared uniform. The field is absent when the plan drops every mode, the chi is zero,
+  or there is no B0. The field is then absent from
   the read as it resolves, and every average is valid;
 * ``"uniform"`` — the field is present but constant within the compartment: the lumen of ONE declared isolated
   hollow cylinder (its along-B0 field is the uniform Wharton–Bowtell one), established from the whole declared
@@ -69,7 +71,6 @@ absent), accurate to roundoff at every argument.
 """
 import dataclasses
 import math
-from numbers import Real
 
 import numpy as np
 
@@ -160,9 +161,11 @@ ISOLATED_SUMMATION = "none"
 
 
 def _json_real(value):
-    """Whether ``value`` is a real number and not a boolean, checked on the value itself: no NumPy coercion, under
-    which a boolean coordinate would silently become 0.0 / 1.0 and a numeric string would parse as a number."""
-    return isinstance(value, Real) and not isinstance(value, bool)
+    """Whether ``value`` is EXACTLY a finite Python ``float``, the one type the writer emits for a centre or radius (it
+    casts them to float64 and writes Python floats). Checked by type before any arithmetic: an ``int`` (a big one
+    would overflow in ``isfinite``), a boolean, a NumPy scalar, a ``Fraction``, a ``Decimal`` or a string is not the
+    writer's record and is refused."""
+    return type(value) is float and math.isfinite(value)
 
 
 def _one_real(value):
@@ -189,7 +192,8 @@ ISOLATED_SOURCE_SCHEMA = {
     "outer_radii": _one_real,
     "L": lambda v: v is None,
     "summation": lambda v: type(v) is str and v == ISOLATED_SUMMATION,
-    "channels": lambda v: type(v) is list and v == list(CHANNEL_NAMES),
+    "channels": lambda v: type(v) is list and len(v) == len(CHANNEL_NAMES) and all(type(c) is str for c in v)
+    and v == list(CHANNEL_NAMES),
     "mean_subtracted": lambda v: v is False,
     "periodic": lambda v: type(v) is list and len(v) == 3 and all(type(p) is bool and not p for p in v),
 }
@@ -253,7 +257,8 @@ def field_scopes(pack):
       guessed valid).
 
     A read whose resolved plan carries no field term (a zero chi, no B0, or a refocused sequence whose residual the
-    default ``tol=`` drops; ``tol=None`` keeps that residual and the read is field-active) is field-free whatever the pack
+    plan drops: it depends on the read, and the default plan can keep modes; ``tol=None`` keeps every residual, and a read
+    that keeps one is field-active) is field-free whatever the pack
     declares; :func:`check_field_scope` answers that case before consulting this declaration. A pack without an
     embedded substrate spec is refused by :attr:`ReplayPack.susceptibility_field`, as every replay route refuses
     it."""
@@ -477,22 +482,29 @@ def check_field_scope(pack, waveform, *, compartment=None, what="this read", **r
         f"with orientation within them (the pack's declared field structure does not declare them uniform), so an "
         f"orientation average would rotate only the diffusion phase, decouple it from each walker's own field phase "
         f"and drop the gradient x field cross-term: the read is biased, not noisy. Read walker_phases per direction, "
-        f"use a read whose resolved plan carries no field term (a spin echo under the default tol=, which drops "
-        f"its residual; tol=None keeps it) or leaves the field inactive, or replay a compartment declared "
+        f"use a read whose resolved plan carries no field term (field_term_active is False for it; a spin echo "
+        f"has none only when its plan drops every field mode, which the default tol= does for some reads and not "
+        f"others, and tol=None never does) or leaves the field inactive, or replay a compartment declared "
         f"uniform")
 
 
 # --------------------------------------------------------------------------- the error bar
 
 
-def _bernstein_tail(x, delta):
+#: Roundoff admitted beyond |f| = 1 in the empirical-Bernstein domain: a value in [-1 - tol, 1 + tol] is inside the
+#: documented domain and is NOT clipped; the bound is computed on the very values the mean is (rescaled by the
+#: range, see :func:`ensemble`), a value beyond it is refused.
+BERNSTEIN_DOMAIN_TOL = 1e-12
+
+
+def _bernstein_tail(x, log):
     """The one-sided Maurer–Pontil empirical-Bernstein radius for the mean of i.i.d. ``x`` in [0, 1] (walker axis
     first): with probability >= 1 - delta, ``E mean - mean <= sqrt(2 var ln(2/delta) / n) + 7 ln(2/delta) / (3 (n-1))``
-    (and the same for ``mean - E mean``), ``var`` the unbiased sample variance (Theorem 4, Maurer & Pontil, COLT
+    (and the same for ``mean - E mean``), ``log`` the ``ln(2 / delta)`` of the tail (passed as a logarithm: ``2 / delta``
+    overflows for a ``delta`` near the float limits), ``var`` the unbiased sample variance (Theorem 4, Maurer & Pontil, COLT
     2009; the theorem is ONE-sided, so ``delta`` is the failure budget of one tail)."""
     n = x.shape[0]
     var = x.var(axis=0, ddof=1)
-    log = math.log(2.0 / delta)
     return np.sqrt(2.0 * var * log / n) + 7.0 * log / (3.0 * (n - 1))
 
 
@@ -526,6 +538,9 @@ def ensemble(w, f, *, norm=None, bernstein=None):
     with ``|f| <= 1``. ``bound`` is ``None`` when ``bernstein`` is None."""
     w = np.asarray(w, np.float64)
     f = np.asarray(f)
+    if not (np.issubdtype(f.dtype, np.floating) or np.issubdtype(f.dtype, np.complexfloating)):
+        raise ValueError(f"ensemble: the per-walker values are floating or complex floating point, got {f.dtype} (an "
+                         f"integer array overflows in abs and is not a signal)")
     if w.ndim != 1 or f.ndim < 1 or f.shape[0] != w.shape[0]:
         raise ValueError(f"ensemble: the weights are (n_w,) and the values (n_w, ...), got {w.shape} and {f.shape}")
     if not np.all(np.isfinite(w)) or np.any(w < 0):
@@ -562,13 +577,18 @@ def ensemble(w, f, *, norm=None, bernstein=None):
                              f"{float(w.sum())!r}, so it is a different quantity — pass bernstein=None, or norm=None")
         if not np.all(np.isfinite(f)):
             raise ValueError("ensemble: the empirical-Bernstein bound requires finite per-walker values")
-        if np.any(np.abs(f) > 1.0 + 1e-12):
-            raise ValueError("ensemble: the empirical-Bernstein bound requires per-walker values with |f| <= 1")
-        tail = delta / 4.0
-        # the bound holds for values in [-1, 1]; the 1e-12 of roundoff admitted above is clipped, not scaled
-        re = np.clip((f.real + 1.0) / 2.0, 0.0, 1.0)
-        im = np.clip((f.imag + 1.0) / 2.0, 0.0, 1.0)
-        bound = 2.0 * (_bernstein_tail(re, tail) + _bernstein_tail(im, tail))
+        scale = 1.0 + BERNSTEIN_DOMAIN_TOL
+        if np.any(np.abs(f) > scale):
+            raise ValueError(f"ensemble: the empirical-Bernstein bound requires per-walker values with |f| <= 1 "
+                             f"(roundoff of {BERNSTEIN_DOMAIN_TOL:g} admitted); a value outside is refused, not clipped")
+        # Each part lies in [-scale, scale] and is mapped onto [0, 1] by its range, NOT clipped: the bound is then
+        # computed on exactly the values the mean is, and the radius in f is the radius in x times the range 2 scale.
+        # Each of the four tails is taken at delta / 4: ln(2 / (delta / 4)) = ln 8 - ln delta, formed from the log so a
+        # delta near the float limits cannot overflow or underflow.
+        log = math.log(8.0) - math.log(delta)
+        re = (f.real + scale) / (2.0 * scale)
+        im = (f.imag + scale) / (2.0 * scale)
+        bound = 2.0 * scale * (_bernstein_tail(re, log) + _bernstein_tail(im, log))
     return value, se, bound
 
 
@@ -783,8 +803,8 @@ def phase_split(pack, build, bvalues, **read):
     the field phase is separated from the gradient phase by a second contraction of the same read with the tissue's
     chi zeroed (the bands the plan reads depend on the gradient alone, so the gradient part is bit for bit the same
     contraction); ``Phi`` is that difference, the same for every coordinate direction up to roundoff. A read whose
-    resolved plan carries no field term (a field-free pack, a zero chi, no B0, or a refocusing sequence whose residual
-    the plan's ``tol=`` drops; ``tol=None`` keeps it, and the read is then field-active) is served as before and
+    resolved plan carries no field term (a field-free pack, a zero chi, no B0, or a refocusing sequence whose plan drops
+    every field mode: the default ``tol=`` does so for some reads, not all, and ``tol=None`` keeps the residual) is served as before and
     returns ``Phi = None``.
 
     ``read`` is passed to :meth:`ReplayPack.walker_phases` (``tol=``, ``K=``, ``tissue=``, ``compartment=`` ...);
@@ -832,9 +852,10 @@ def phase_vectors(pack, build, bvalues, **read):
     with a tissue chi and a scanner B0, on a read that does not refocus it, e.g. a gradient echo) is the same for every
     direction, so ``n . M`` would carry it ``sum(n)`` times instead of once; such a read is refused by name
     (:meth:`~dmipy_replay.replay.replay.ReplayPack.field_term_active`), whatever the pack declares. A read whose
-    resolved plan has no field term (a refocusing sequence whose residual the default ``tol=`` drops, a zero chi, no
-    B0, no field) is served; a ``tol=None`` read of the same short spin echo keeps up to about 6e-3 rad of the term
-    and is refused. The return is the three-tuple it has always been; the
+    resolved plan has no field term (a refocusing sequence whose plan drops every field mode, a zero chi, no
+    B0, no field) is served; whether the default ``tol=`` drops a spin echo's residual depends on the read (a short
+    spin echo: all of it; a longer PGSE at b = 1e5 s/m^2 in 3 T: 9 of 128 modes kept), and a read that keeps a mode is
+    refused. The return is the three-tuple it has always been; the
     field-active reads of a compartment declared uniform are :func:`phase_split`'s, which returns the field phase as
     a fourth item."""
     b = np.asarray(bvalues, np.float64).reshape(-1)
@@ -850,8 +871,9 @@ def phase_vectors(pack, build, bvalues, **read):
             "scanner's B0, not refocused by the sequence). It is the same for every gradient direction, so the phase "
             "vector M assembled from the x, y, z phases would carry it sum(n) times instead of once and n . M would not be "
             "the phase of a gradient along n; read walker_phases / walker_signals per direction, use a read that "
-            "carries no field term (a spin echo under the default tol=, which drops its residual; tol=None "
-            "keeps it) or leaves the field inactive, or use phase_split, which separates the field "
+            "carries no field term (field_term_active is False for it; a spin echo has none only when its plan "
+            "drops every field mode, which the default tol= does for some reads and not others, and tol=None "
+            "never does) or leaves the field inactive, or use phase_split, which separates the field "
             "phase where the compartments are declared uniform")
     w, ew, phi = pack.walker_phases(wf, **read)
     return w, ew, np.asarray(phi, np.float64).reshape(phi.shape[0], b.size, 3)

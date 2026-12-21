@@ -18,6 +18,59 @@ DTYPES = {"BOOL": "bool", "U8": "<u1", "I8": "<i1", "I16": "<i2", "U16": "<u2", 
 _NAMES = {np.dtype(v).str: k for k, v in DTYPES.items()}
 _NAMES[np.dtype("bool").str] = "BOOL"
 
+class _DuplicateKey:
+    """Stands in for an object that repeated a key, so each enclosing object can extend the key's path."""
+
+    def __init__(self, key):
+        self.path = [key]
+
+
+def _find_duplicate(value):
+    """The path (list of keys and ``[i]`` indices) to a :class:`_DuplicateKey` inside ``value``, else ``None``."""
+    if isinstance(value, _DuplicateKey):
+        return list(value.path)
+    if isinstance(value, list):
+        for i, item in enumerate(value):
+            hit = _find_duplicate(item)
+            if hit is not None:
+                return [f"[{i}]"] + hit
+    return None
+
+
+def loads_header(text):
+    """Parse the JSON of a pack header or its metadata (``rpk`` / ``rph`` / ``json`` / manifest / column payload).
+
+    The ONE parse function for pack metadata: a plain ``json.loads`` keeps the LAST of two equal keys, so a header
+    that repeats a key declares different things to different readers. This one refuses a repeated key by name,
+    ``ValueError("header_duplicate_key: <path>")``, comparing the DECODED keys, so an escaped spelling of a key
+    is the same key. ``text`` is ``str``, ``bytes`` or ``bytearray``."""
+    seen: list[_DuplicateKey] = []
+
+    def hook(pairs):
+        if seen:                                  # an inner object already repeated a key: only extend its path
+            for key, value in pairs:
+                hit = _find_duplicate(value)
+                if hit is not None:
+                    marker = _DuplicateKey(key)
+                    marker.path += hit
+                    return marker
+        keys = set()
+        for key, _ in pairs:
+            if key in keys:
+                marker = _DuplicateKey(key)
+                seen.append(marker)
+                return marker
+            keys.add(key)
+        return dict(pairs)
+
+    value = json.loads(text, object_pairs_hook=hook)
+    hit = _find_duplicate(value)
+    if hit is not None:
+        path = "".join(p if p.startswith("[") else "." + p for p in hit).lstrip(".")
+        raise ValueError(f"header_duplicate_key: {path}")
+    return value
+
+
 #: the largest header a reader accepts (the format's own limit is 100 MB)
 MAX_HEADER = 100_000_000
 
@@ -32,7 +85,7 @@ def parse_header(blob):
         raise ValueError(f"not a safetensors file: a header of {n} bytes")
     if len(blob) < 8 + n:
         raise ValueError(f"truncated safetensors header: {len(blob) - 8} of {n} bytes")
-    return n, json.loads(bytes(blob[8:8 + n]))
+    return n, loads_header(bytes(blob[8:8 + n]))
 
 
 def tensor_of(buf, entry, name="tensor"):
