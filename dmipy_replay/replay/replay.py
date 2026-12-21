@@ -1798,7 +1798,8 @@ class ReplayPack:
 
     def study(self, study):
         """The signal for every pair of a :class:`~dmipy_replay.replay.study.Study`, ``(pairs, n_meas)``: the
-        protocol's acquisitions contracted once each, every tissue and scanner applied elementwise."""
+        protocol's acquisitions contracted once each, every tissue and scanner applied elementwise. These are
+        direct walker means, as in :meth:`replay` with estimator="naive"."""
         from .study import study_signals
         return study_signals(self, study)
 
