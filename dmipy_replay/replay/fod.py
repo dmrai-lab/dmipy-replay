@@ -91,6 +91,23 @@ class FOD:
         return cls.native(watson_sh(mu, float(kappa), l_max=lmax), source=f"Watson kappa={kappa:g}")
 
     @classmethod
+    def bingham(cls, frame, kappa, lmax=8):
+        """A Bingham distribution in a declared ``frame`` (exact coefficients,
+        :func:`dmipy_analytic.orientation.bingham_sh`): the axis fans anisotropically, with the
+        concentrations ``kappa = (k1, k2)`` about the frame's first two columns (larger is tighter; equal
+        concentrations are the Watson of that concentration) and the frame's third column the mean
+        direction. The frame must be a rotation and the concentrations non-negative (a girdle is not
+        here), each refused by name."""
+        from dmipy_analytic.orientation import bingham_sh
+        F = np.asarray(frame, np.float64).reshape(3, 3)
+        if not np.all(np.isfinite(F)) or np.max(np.abs(F.T @ F - np.eye(3))) > 1e-9:
+            raise ValueError(f"the Bingham frame is a finite rotation (orthonormal columns), got {frame!r}")
+        k = (float(kappa[0]), float(kappa[1])) if np.ndim(kappa) else (float(kappa), float(kappa))
+        if k[0] < 0.0 or k[1] < 0.0:
+            raise ValueError(f"the Bingham concentrations are non-negative, got {k}")
+        return cls.native(bingham_sh(F, k, l_max=lmax), source=f"Bingham kappa={k}")
+
+    @classmethod
     def isotropic(cls, lmax=8):
         c = np.zeros((lmax + 1) * (lmax + 2) // 2); c[0] = _C00
         return cls(c, lmax, "isotropic")

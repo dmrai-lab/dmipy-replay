@@ -19,6 +19,26 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `dmipy_replay.replay.odf_read`: the orientation-distribution read of a pack -- each walker's axially averaged
+  kernel (:func:`dmipy_replay.replay.orbit.axial_orbit`, as a function of the cosine between the encoding
+  direction and the fibre axis) convolved with any orientation distribution in spherical harmonics by
+  Funk--Hecke, `odf_read(pack, build, bvalues, directions, fod, *, axis, trunc_tol=1e-9, eb_conf=None, **read)`.
+  The ODF is a `dmipy_replay.replay.fod.FOD` (Watson, Bingham -- new `FOD.bingham(frame, kappa, lmax)` -- a
+  measured FOD, or the isotropic powder), whose coefficients come from dmipy-analytic's own forms; a bare
+  coefficient array is refused. The convolution sum's `l_max` is adaptive: the read chooses the smallest even
+  order whose proved truncation bound -- dropping the orders above `L` moves a walker's read by at most
+  `sum_{l>L} sqrt(4 pi/(2l+1)) |kappa_l| ||p_l||_2` (Cauchy--Schwarz and the addition theorem), the ensemble
+  value by the `|ew|`-weighted mean of those -- meets `trunc_tol`, and returns the bound with the read
+  (`ODFRead.bound`, `ODFRead.walker_bound`, `ODFRead.l_max`) alongside the value, its standard error and the
+  optional empirical-Bernstein bound, all formed by the one shared helper `orbit.ensemble_read(w, ew, values,
+  eb_conf=...)` from the per-walker values (`ODFRead.per_walker`). The kernel's Legendre coefficients are the
+  closed form `kernel_coeffs(M, axis, lmax)` = `(2l+1) i^l j_l(|M|) P_l(axis . M/|M|)`, numpy alone. An axis
+  density is antipodally symmetric, so only the kernel's even orders enter. The phases come from
+  `orbit.phase_vectors` (the one band contraction), which refuses by name a read carrying a
+  susceptibility-field term; `orbit.ensemble_read` is now also the error bar of the orbit reads' tests.
+  Oracles: `kappa = 0` reproduces `full_orbit` exactly, `kappa -> infinity` approaches the undispersed
+  `axial_orbit` read within the proved bound, and a measured FOD, an intermediate-`kappa` Watson and a
+  Bingham match dense orientation quadrature per walker (`tests/test_odf_read.py`).
 - `dmipy_replay.replay.orbit`: the closed-form symmetry-orbit average of each walker's phase read, `axial_orbit(M, polar_angle, *, axis)`
   (`exp(i cos(theta) M_a) J0(sin(theta) |M_perp|)`, a cylinder) and `full_orbit(M)` (`sin|M| / |M|`, a sphere), for the
   walkers' phase vectors `M`, which `phase_vectors(pack, build, bvalues)` forms from `ReplayPack.walker_phases` (the one

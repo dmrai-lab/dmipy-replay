@@ -215,12 +215,6 @@ def test_a_refocused_read_has_no_field_term_and_is_served():
 
 # ---------------------------------------------------------------- the physical oracles
 
-def _se(w, z):
-    """Standard error of ``sum(w z) / sum(w)`` (complex ``z``: the root of the summed variances)."""
-    w = np.asarray(w, float)
-    zbar = (w * z).sum() / w.sum()
-    return float(np.sqrt((np.abs(w * (z - zbar)) ** 2).sum()) / w.sum())
-
 
 def test_isolated_cylinder_j0_read_against_the_matrix_method():
     pytest.importorskip("scipy")
@@ -241,7 +235,7 @@ def test_isolated_cylinder_j0_read_against_the_matrix_method():
                                                                                       D, 2 * radius)
             E = orbit.axial_orbit(M[:, k, :], theta, axis=(0.0, 0.0, 1.0))
             got = abs((ew * E).sum() / w.sum())
-            tol = 5 * _se(ew, E) + 3e-3                                              # 5 sigma + the pack's err_truncation + err_quantisation
+            tol = 5 * orbit.ensemble_read(ew, ew, E)[1] + 3e-3                                              # 5 sigma + the pack's err_truncation + err_quantisation
             assert abs(got - exact) < tol, (bk, theta, got, exact, tol)
 
 
@@ -262,7 +256,7 @@ def test_isolated_sphere_sinc_read_against_the_matrix_method():
         exact = matrix_restricted_signal("sphere", g, dt, D, 2 * radius)
         E = orbit.full_orbit(M[:, k, :])
         got = abs((ew * E).sum() / w.sum())
-        assert abs(got - exact) < 5 * _se(ew, E) + 3e-3, (b[k], got, exact)
+        assert abs(got - exact) < 5 * orbit.ensemble_read(ew, ew, E)[1] + 3e-3, (b[k], got, exact)
 
 
 def test_the_orbit_average_keeps_the_expectation_and_lowers_the_variance():
@@ -275,6 +269,6 @@ def test_the_orbit_average_keeps_the_expectation_and_lowers_the_variance():
     for k in range(len(b)):
         naive = np.exp(1j * M[:, k, 0])
         sym = orbit.axial_orbit(M[:, k, :], np.pi / 2, axis=(0.0, 0.0, 1.0))
-        s_naive, s_sym = _se(ew, naive), _se(ew, sym)
+        s_naive, s_sym = orbit.ensemble_read(ew, ew, naive)[1], orbit.ensemble_read(ew, ew, sym)[1]
         assert abs((ew * naive).sum() - (ew * sym).sum()) / w.sum() < 5 * s_naive
         assert s_sym < s_naive
