@@ -29,7 +29,7 @@ def write(d, arrays):
     return entries
 
 
-BASE = {"f": np.array([0.25, -1.5, 3.0e-3]), "u": np.array([1.0, 2.0]), "q": np.array([1, 2, 3], np.int16)}
+BASE = {"f": np.array([0.0, -1.5, 3.0e-3]), "u": np.array([1.0, 2.0]), "q": np.array([1, 2, 3], np.int16)}
 
 
 @pytest.fixture
@@ -86,3 +86,13 @@ def test_the_committed_float_image_pins_are_tolerances_and_the_quantized_ones_ex
     assert {c["key"] for c in mine if "rtol" in c} == {c["key"] for c in mine if c["key"].startswith("columnar_float/")}
     assert all("entry" in c for c in mine if c["key"].startswith("columnar_quant/"))
     assert all(c["rtol"] <= 1e-12 for c in mine if "rtol" in c)
+
+
+def test_axis_projection_allows_absolute_roundoff_at_zero(records):
+    pin = {"group": GROUP, "key": "f", "atol": 1e-12, "version": "unreleased", "reason": "exact axis lift"}
+    new = {**BASE, "f": BASE["f"] + 3e-15}
+    status, notes = records(new, [pin])
+    assert status == "intended"
+    assert "within atol 1e-12" in notes[0]
+    status, _ = records({**BASE, "f": BASE["f"] + 1e-9}, [pin])
+    assert status == "DIFFERENT"

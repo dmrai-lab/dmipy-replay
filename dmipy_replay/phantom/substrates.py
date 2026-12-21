@@ -27,9 +27,9 @@ class AnalyticSubstrate(Protocol):
     one value per measurement of ``seq``; the phantom composes poses, the form never disperses itself.
 
     ``oriented`` says whether the form has a pose at all: ``False`` for an isotropic form (free water), whose
-    ``response`` ignores ``pose``; ``True`` for a form with an axis (a stick, a cylinder), whose ``response`` at
-    ``pose`` -- a 3x3 rotation of the canonical frame, the axis along its third column -- is what the phantom
-    expands over SO(3) and contracts with a voxel's orientation distribution, exactly as a pack's (RPH.md 6).
+    ``response`` ignores ``pose``; ``True`` for a form with an axis (a stick, a cylinder). The phantom evaluates
+    the response at a peak or frame directly, using a 3x3 rotation with the axis along the third column.
+    For dispersed orientations, it integrates the angular response against the voxel's distribution (RPH.md 6).
     An oriented form takes an orientation field in :meth:`Phantom.compose` like a pack and is refused without
     one. ``model`` names the form for the file: sim's own (``free_water``) or a namespaced one,
     ``"<package>:<Name>"``, read back by ``<package>.phantom.analytic_substrate(meta)`` (RPH.md 3.1).

@@ -309,7 +309,7 @@ def host_bodies(kappa, m_hat, w, L, l_used, keep_n=None, J=None):
     out = {}
     for l in l_used:
         k = so3._n_cols(l, keep_n) // 2
-        out[l] = (w[:, None] * J[l])[:, :, None] * Y[:, :, l * l + l - k:l * l + l + k + 1]
+        out[l] = so3.rayleigh_body(J[l, :, :, None], Y[:, :, l * l + l - k:l * l + l + k + 1], w[:, None, None])
     return out
 
 

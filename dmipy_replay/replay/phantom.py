@@ -495,16 +495,18 @@ class ReplayPhantom:
                                                  proton_density=proton_density, cache=cache, forms=forms, report=report)
             run.phase("gather")
             sid, frac = self.substrate_id, self.geometric_fraction
-            n_meas = next(iter(pose.values())).n_meas if pose else len(np.atleast_1d(next(iter(analytic.values()))))
+            n_meas = waveform.n_meas
             S = np.zeros((self.n_voxels, n_meas), np.complex128)
             keep_l, keep_n = self._resolve_band(pose)
-            vp, F = self.slot_coefficients(keep_l, keep_n)
+            vp, F = self.slot_coefficients(keep_l, keep_n, packs_only=True)
             ids = sid[vp[:, 0], vp[:, 1]].astype(int)
             cv = cls_of_voxel[vp[:, 0]]
             weight = frac[vp[:, 0], vp[:, 1]].astype(np.float64) * m0[vp[:, 0], ids]
-            for (i, c), resp in analytic.items():                          # a closed form has no pose
+            for (i, c), (form, wf, oriented) in analytic.items():
                 m = (ids == i) & (cv == c)
-                np.add.at(S, vp[m, 0], weight[m][:, None] * np.atleast_1d(resp)[None, :])
+                if m.any():
+                    resp = self._analytic_slots(form, wf, vp[m], oriented)
+                    np.add.at(S, vp[m, 0], weight[m][:, None] * resp)
             if pose:                                                       # one product for every slot citing a pack
                 order = sorted(pose)
                 coeff = np.stack([np.asarray(pose[k].retained(keep_l, keep_n), np.complex128) for k in order])
@@ -545,35 +547,32 @@ class ReplayPhantom:
         mixing time stored, accruing nothing), TE for a gradient echo."""
         return waveform.rf.gate_integral(waveform.T)
 
-    def slot_coefficients(self, lmax, nmax):
+    def slot_coefficients(self, lmax, nmax, *, packs_only=False):
         """Every slot's orientation distribution as SO(3) coefficients: ``(n_live, n_features)``, with the
         ``(voxel, slot)`` index of each row.
 
         One batched build per mode rather than a quadrature per voxel, which is what makes a phantom of many
         voxels cost a matrix product (RPH.md 4):
 
-        * **peaks** -- a direction with its azimuth unstated, mapped through the cached axis map;
-        * **odf_sh** -- an axis density in the required basis, the same map applied to its coefficients;
+        * **peaks** -- a direction with its azimuth unstated, lifted one harmonic order at a time;
+        * **odf_sh** -- an axis density in the required basis, lifted in the same way;
         * **frames** -- a rotation, so the coefficients are the basis evaluated there;
         * **bingham** -- a canonical fan per distinct concentration pair, rotated into each slot's frame.
         """
-        from .fod import FOD
         from . import so3
         sid, frac = np.asarray(self.substrate_id), np.asarray(self.geometric_fraction)
         vp = np.argwhere((sid >= 0) & (frac > 0.0)).astype(np.int64)           # (n_live, 2): every live slot
         n = vp.shape[0]
         F = np.zeros((n, so3.n_so3_coeffs(lmax, nmax)))
-        # only a pack has a pose to compose: an analytic substrate is a closed form and an inert one emits
-        # nothing, so their slots keep the zero row rather than being read as an orientation
-        has_pose = np.array([s_["kind"] == "pack" or (s_["kind"] == "analytic" and bool(s_.get("oriented", False)))
-                             for s_ in self.substrates], bool)                # a pack, or a closed form with an axis
+        has_pose = np.array([sub["kind"] == "pack" or
+                             (not packs_only and sub["kind"] == "analytic" and sub.get("oriented", False))
+                             for sub in self.substrates], bool)
         posed = has_pose[sid[vp[:, 0], vp[:, 1]]]
         if not posed.any():
             return vp, F
         idx = vp[posed]
         mode = self.mode
         if mode in ("peaks", "odf_sh"):
-            T = so3._axis_map(int(lmax), int(nmax))
             if mode == "peaks":
                 d = self.peak_dir[idx[:, 0], idx[:, 1]].astype(np.float64)
                 d = d / np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-30)
@@ -587,7 +586,7 @@ class ReplayPhantom:
                 sh = np.zeros((c.shape[0], harmonics.n_sh_coeffs(int(lmax), full=True)))
                 for l in range(0, min(l_odf, int(lmax)) + 1, 2):                    # compact even -> full layout
                     sh[:, harmonics.sh_block(l, True)] = c[:, harmonics.sh_block(l, False)]
-            F[posed] = sh @ T.T
+            F[posed] = so3._lift_axis_sh(sh, lmax, nmax)
         elif mode in ("frames", "bingham"):
             R = so3.rotations_from_quaternions(self.pose_quat[idx[:, 0], idx[:, 1]])
             if mode == "frames":
@@ -606,6 +605,34 @@ class ReplayPhantom:
         else:
             raise ValueError(f"unknown orientation mode {mode!r}")
         return vp, F
+
+    def _analytic_slots(self, form, waveform, slots, oriented):
+        """Evaluate point poses directly and integrate dispersed slots at the form's own band."""
+        from . import so3
+        from .fod import FOD
+        from .pose import analytic_pose_response
+
+        if not oriented:
+            return np.atleast_1d(form.response(waveform))
+        vox, slot = slots.T
+        mode = self.mode
+        if mode in ("peaks", "frames"):
+            rotations = ([so3.rotation_of(d) for d in self.peak_dir[vox, slot]] if mode == "peaks"
+                         else so3.rotations_from_quaternions(self.pose_quat[vox, slot]))
+            return np.stack([np.asarray(form.response(waveform, pose=R)).reshape(-1) for R in rotations])
+
+        response = analytic_pose_response(form, waveform, keep=self.retained_band() if mode == "odf_sh" else None)
+        if mode == "odf_sh":
+            densities = self.odf_sh[vox, slot]
+        else:
+            # The tied-roll factor has the same integral at every axis, and cancels in
+            # the normalized marginal seen by this axially symmetric compartment.
+            frames = so3.rotations_from_quaternions(self.pose_quat[vox, slot])
+            lmax = 2 * (response.lmax // 2)
+            densities = [FOD.bingham(frame, kap, lmax=lmax).coeffs
+                         for frame, kap in zip(frames, self.bingham_kappa[vox, slot])]
+        return np.stack([response.compose(so3.Distribution.axis_density(FOD.native(c), response.lmax, 0))
+                         for c in densities])
 
     def _resolve_band(self, pose):
         """The band to retain, once the packs have said what they projected at.
@@ -735,11 +762,8 @@ class ReplayPhantom:
                 if turned is None:
                     turned = [wf if R_s is None else rotate_waveform(wf, R_s.T) for wf in waveforms]
                 for c, wf in enumerate(turned):
-                    if sub.get("oriented", False) or getattr(form, "oriented", False):   # a form with an axis: expanded over
-                        from .pose import analytic_pose_response               # SO(3) like a pack, then contracted
-                        pose[(i, c)] = analytic_pose_response(form, wf, keep)
-                    else:
-                        analytic[(i, c)] = form.response(wf)
+                    oriented = bool(sub.get("oriented", False) or getattr(form, "oriented", False))
+                    analytic[(i, c)] = (form, wf, oriented)
                 continue
             # every class of this pack in one pass over its walkers (#449)
             resps = loaded[i].pose_responses(waveforms, tissue=self._tissue(sub, loaded[i]),

@@ -76,3 +76,100 @@ def test_tiers_are_the_intersection_over_packs(tmp_path):
     ph.require("gradient", "bulk_relaxation")
     with pytest.raises(ValueError, match="cannot serve"):
         ph.require("field")
+
+
+def _zeppelin_phantom_memory_case():
+    """One voxel with perpendicular encoding and an axially symmetric Gaussian compartment."""
+    import hashlib
+    import json
+    from pathlib import Path
+
+    from dmipy_analytic.gaussian import zeppelin_btensor
+    import dmipy_replay as dr
+    from dmipy_replay.phantom import Fan, Frames, Grid, PackSubstrate, Peaks, Phantom, Watson
+    from dmipy_replay.replay.pose import analytic_pose_response
+    from dmipy_replay.replay.so3 import sphere_quadrature
+
+    class Zeppelin:
+        kind, name, m0, oriented, tissue = "analytic", "zeppelin", 1.0, True, None
+        axial, radial = 1.7e-9, 0.3e-9
+
+        def to_meta(self):
+            return {"id": self.name, "kind": self.kind, "m0": self.m0,
+                    "model": "gaussian:Zeppelin", "params": {}, "oriented": self.oriented}
+
+        def response(self, seq, pose):
+            return zeppelin_btensor(seq.btensor(), pose[:, 2], self.axial, self.radial)
+
+    path = Path(__file__).parent / "data" / "cylinder.rpk"
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == "c7370ac806261324db3601d6e4622eb87b78a7761f5581ae50446a344f4508a4"
+    pack = dr.read_rpk(path, allow_uncertified=True)
+    time = pack.T_window
+    seq = dr.pgse([[1, 0, 0]], 0.2 * time, 0.5 * time, bvalues=[5e9], TE=0.95 * time, slew_rate=np.inf)
+    grid = Grid(shape=(1, 1, 1), voxel_size_m=(1e-3, 1e-3, 1e-3))
+    cylinder, zeppelin = PackSubstrate(pack, m0=1.0, allow_uncertified=True), Zeppelin()
+    z = np.array([0.0, 0.0, 1.0]).reshape(grid.shape + (3,))
+    peaks = Peaks(z)
+    frames = Frames(np.eye(3).reshape(grid.shape + (3, 3)))
+    watson = Watson(mu=z, kappa=3.0, lmax=32)
+
+    def signal(field, fractions):
+        phantom = Phantom.compose(grid, fractions={s: np.full(grid.shape, w) for s, w in fractions.items()},
+                                  orientation={s: field for s in fractions})
+        return phantom.replay(seq, complex_signal=True).ravel()
+
+    for field in (peaks, frames):
+        mix = signal(field, {cylinder: 0.5, zeppelin: 0.5})
+        direct = zeppelin.response(seq, pose=np.eye(3))
+        npt.assert_allclose(2 * mix - signal(field, {cylinder: 1.0}), direct, rtol=0, atol=2e-15)
+
+    mix = signal(watson, {cylinder: 0.5, zeppelin: 0.5})
+    dispersed = 2 * mix - signal(watson, {cylinder: 1.0})
+    dirs, weights = sphere_quadrature(72, 144)
+    w = weights * np.exp(3 * dirs[:, 2] ** 2)
+    b = seq.btensor()[0, 0, 0]
+    kernel = np.exp(-b * (zeppelin.radial + (zeppelin.axial - zeppelin.radial) * dirs[:, 0] ** 2))
+    direct = (w @ kernel) / w.sum()
+    response = analytic_pose_response(zeppelin, seq, keep=(32, 0))
+    assert 0 < response.lmax < 32, response.lmax
+    # The phantom stores the ODF in float32. Include its storage rounding in the comparison.
+    error = float(np.abs(dispersed[0] - direct))
+    stored = watson.coeffs.astype(np.float32).astype(np.float64)
+    storage_bound = np.sqrt(4 * np.pi) * np.linalg.norm(stored - watson.coeffs)
+    assert error <= response.misfit[0] + storage_bound + 2e-15, (error, response.misfit, storage_bound)
+    fan = Fan(np.eye(3).reshape(grid.shape + (3, 3)), kappa=(2.0, 5.0), roll_kappa=4.0)
+    w = weights * np.exp(-2 * dirs[:, 0] ** 2 - 5 * dirs[:, 1] ** 2)
+    direct = (w @ kernel) / w.sum()
+    fan_bound = analytic_pose_response(zeppelin, seq).misfit[0]
+    npt.assert_allclose(signal(fan, {zeppelin: 1.0}), direct, rtol=0, atol=fan_bound + 2e-15)
+    # Linux resets this high-water mark on exec, so earlier tests in the parent
+    # (including torch imports) cannot inflate the child's measured peak.
+    status = Path("/proc/self/status").read_text()
+    peak_rss_kib = next(int(line.split()[1]) for line in status.splitlines() if line.startswith("VmHWM:"))
+    print(json.dumps({"peak_rss_kib": peak_rss_kib, "watson_error": error,
+                      "analytic_tail_and_check": float(response.misfit[0]), "odf_storage_bound": float(storage_bound)}))
+
+
+def test_one_voxel_zeppelin_replay_stays_under_500_mb():
+    pytest.importorskip("scipy")
+    import json
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    child = """
+import resource
+import runpy
+import sys
+# Make a dense allocation fail in the child before it can exhaust the host.
+resource.setrlimit(resource.RLIMIT_AS, (900_000_000, 900_000_000))
+runpy.run_path(sys.argv[1])["_zeppelin_phantom_memory_case"]()
+"""
+    env = dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
+    run = subprocess.run([sys.executable, "-c", child, str(Path(__file__).resolve())],
+                         capture_output=True, text=True, env=env, timeout=90)
+    assert run.returncode == 0, run.stderr
+    result = json.loads(run.stdout)
+    print(result)
+    assert result["peak_rss_kib"] * 1024 < 500_000_000, result

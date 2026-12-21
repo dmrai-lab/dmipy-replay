@@ -780,7 +780,7 @@ def pose_series(pack, waveforms, *, tissue=None, scanner=None, pose=None, compar
             if not cis:
                 continue
             cols = np.concatenate([np.arange(cpl[(l, ci)].start, cpl[(l, ci)].stop) for ci in cis])
-            gains = {Lc: 4 * np.pi * (1j ** l) / np.sqrt(2 * Lc + 1) for Lc in Ls}
+            gains = {Lc: so3.rayleigh_gain(l) / np.sqrt(2 * Lc + 1) for Lc in Ls}
             groups[(l, Lam)] = (cis, cols, K_lab3.reshape(2 * l + 1, -1), Ls, lab_sl, body_sl, gains)
         offs_n = {Lc: (offs[Lc], (2 * Lc + 1) * (2 * (so3._n_cols(Lc, keep_n) // 2) + 1)) for Lc in offs}
         if kind == "torch":

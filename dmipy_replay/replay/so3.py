@@ -120,6 +120,64 @@ def legendre(l, x):
     return p1
 
 
+def funk_hecke_scale(l):
+    """Convert Legendre coefficients to eigenvalues of convolution in orthonormal real SH."""
+    return 4.0 * np.pi / (2.0 * l + 1.0)
+
+
+def rayleigh_gain(l):
+    """The common Rayleigh factor before basis normalization."""
+    return 4 * np.pi * (1j ** l)
+
+
+def rayleigh_body(bessel, angular, weight):
+    """The real body of a plane wave, with angular factor in the basis used by the caller."""
+    return (weight * bessel) * angular
+
+
+def zonal_eigenvalues(nodes, weights, values, orders):
+    """Funk--Hecke eigenvalues of a zonal kernel sampled at Gauss--Legendre nodes."""
+    return np.stack([2 * np.pi * ((weights * legendre(l, nodes)) @ values) for l in orders])
+
+
+def kernel_coeffs(M, axis, lmax):
+    """The Legendre coefficients ``kappa_l``, ``l = 0..lmax``, of one walker's axially averaged kernel
+    ``K(t) = axial_orbit(M, arccos t, axis)`` -- that is, ``K(t) = sum_l kappa_l P_l(t)`` -- as
+    ``(lmax + 1,) + M.shape[:-1]`` complex.
+
+    Closed form: averaging the plane-wave expansion ``exp(i n . M) = sum_l (2l + 1) i^l j_l(|M|) P_l(n . M/|M|)``
+    over the azimuth of ``n`` about ``axis`` kills every ``m != 0`` term of the addition theorem, leaving
+
+        kappa_l = (2 l + 1) i^l j_l(|M|) P_l(axis . M / |M|).
+
+    At ``M = 0`` the kernel is 1: ``kappa_0 = 1`` and the rest 0. The axis has no default: it is the
+    substrate's own, in the frame ``M`` is expressed in, and must have unit length.
+    """
+    M = np.asarray(M)
+    if not np.issubdtype(M.dtype, np.floating):
+        raise ValueError(f"kernel_coeffs: the phase vectors are real floating point, got {M.dtype}")
+    if M.ndim < 1 or M.shape[-1] != 3:
+        raise ValueError(f"kernel_coeffs: the phase vectors end in the three components (x, y, z), got shape {M.shape}")
+    if not np.all(np.isfinite(M)):
+        raise ValueError("kernel_coeffs: the phase vectors are not all finite, so their kernel is not a signal")
+    M = M.astype(np.float64, copy=False)
+    a = np.asarray(axis, np.float64)
+    if a.shape != (3,) or not np.all(np.isfinite(a)) or abs(np.linalg.norm(a) - 1.0) > 1e-9:
+        raise ValueError(f"kernel_coeffs: the axis is a finite unit 3-vector, got {axis!r}")
+    lmax = int(lmax)
+    if lmax < 0:
+        raise ValueError(f"kernel_coeffs: lmax is a non-negative integer, got {lmax}")
+    n = np.linalg.norm(M, axis=-1)
+    cos = np.zeros_like(n)
+    np.divide(M @ a, n, out=cos, where=n > 0)
+    jn = spherical_jn_all(lmax, n.reshape(-1)).reshape((lmax + 1,) + n.shape)
+    out = np.empty((lmax + 1,) + n.shape, np.complex128)
+    for l in range(lmax + 1):
+        body = rayleigh_body(jn[l], legendre(l, cos), 1.0)
+        out[l] = (rayleigh_gain(l) / funk_hecke_scale(l)) * body
+    return out
+
+
 def _n_cols(l, nmax):
     """Columns kept in block ``l``: the ``|n| <= nmax`` band, all of it when ``nmax`` is None."""
     return 2 * l + 1 if nmax is None else 2 * min(int(nmax), l) + 1
@@ -372,19 +430,27 @@ def delta_coeffs(R0, lmax, nmax=None):
     return so3_design(lmax, np.asarray(R0, np.float64).reshape(1, 3, 3), nmax)[0]
 
 
-@functools.lru_cache(maxsize=32)
-def _axis_map(lmax, nmax, frame_axis=(0.0, 0.0, 1.0)):
-    """The linear map from a density over **directions** to SO(3) coefficients, ``(n_feat, n_sh)``.
+def _lift_axis_sh(sh, lmax, nmax, frame_axis=(0.0, 0.0, 1.0)):
+    """Lift rows of full SH into SO(3) by averaging over the roll about the substrate axis.
 
-    A distribution over directions says where the substrate axis points and nothing about the substrate's own
-    azimuth, so it is uniform in that azimuth, and the map is a projection with a closed form: one quadrature
-    pass, cached, and a matrix-vector product per voxel after that. The image lies entirely in the ``n = 0``
-    coefficients, which is the exact statement that the azimuth has been integrated away.
+    Averaging the order-l rotation matrix over that roll projects onto the one-dimensional
+    subspace spanned by Y_l(frame_axis). The addition theorem gives its squared norm,
+    (2l+1)/(4 pi), so each output block is a scaled outer product.
     """
-    R, w, A = quadrature_design(lmax, nmax, frame_axis)
-    f = np.asarray(frame_axis, np.float64); f = f / np.linalg.norm(f)
-    Y = harmonics.real_sh(lmax, np.einsum("nij,j->ni", R, f), full=True)
-    return 4.0 * np.pi * (A * w[:, None]).T @ Y
+    axis = np.asarray(frame_axis, np.float64)
+    pole = harmonics.real_sh(lmax, (axis / np.linalg.norm(axis))[None, :], full=True)[0]
+    out = np.empty(sh.shape[:-1] + (n_so3_coeffs(lmax, nmax),), dtype=sh.dtype)
+    offset = 0
+    for l in range(lmax + 1):
+        block = harmonics.sh_block(l, True)
+        n = _n_cols(l, nmax)
+        k = n // 2
+        y = pole[block][l - k:l + k + 1]
+        scale = np.sqrt(2 * l + 1) * funk_hecke_scale(l)
+        width = (2 * l + 1) * n
+        out[..., offset:offset + width] = (sh[..., block, None] * (scale * y)).reshape(sh.shape[:-1] + (width,))
+        offset += width
+    return out
 
 
 def _embed_sh(coeffs, lmax):
@@ -406,7 +472,7 @@ def axis_density_coeffs(sh_coeffs, lmax, nmax=None, frame_axis=(0.0, 0.0, 1.0)):
     This is what an ODF states. The coefficients come out non-zero only at ``n = 0``, so composing against it
     integrates the substrate's azimuth away exactly, with no sampling of it anywhere.
     """
-    return _axis_map(int(lmax), None if nmax is None else int(nmax), tuple(frame_axis)) @ _embed_sh(sh_coeffs, int(lmax))
+    return _lift_axis_sh(_embed_sh(sh_coeffs, int(lmax)), int(lmax), nmax, frame_axis)
 
 
 def axis_coeffs(direction, lmax, nmax=None, frame_axis=(0.0, 0.0, 1.0)):

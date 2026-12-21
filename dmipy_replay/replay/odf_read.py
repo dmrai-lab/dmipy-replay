@@ -60,50 +60,9 @@ from dmipy_analytic import harmonics
 
 from .fod import FOD
 from .orbit import ensemble_read, phase_vectors
-from .so3 import legendre, spherical_jn_all
+from .so3 import funk_hecke_scale, kernel_coeffs as kernel_coeffs
 
 __all__ = ["kernel_coeffs", "odf_read", "ODFRead"]
-
-
-def kernel_coeffs(M, axis, lmax):
-    """The Legendre coefficients ``kappa_l``, ``l = 0..lmax``, of one walker's axially averaged kernel
-    ``K(t) = axial_orbit(M, arccos t, axis)`` -- that is, ``K(t) = sum_l kappa_l P_l(t)`` -- as
-    ``(lmax + 1,) + M.shape[:-1]`` complex.
-
-    Closed form: averaging the plane-wave expansion ``exp(i n . M) = sum_l (2l + 1) i^l j_l(|M|) P_l(n . M/|M|)``
-    over the azimuth of ``n`` about ``axis`` kills every ``m != 0`` term of the addition theorem, leaving
-
-        kappa_l = (2 l + 1) i^l j_l(|M|) P_l(axis . M / |M|).
-
-    At ``M = 0`` the kernel is 1: ``kappa_0 = 1`` and the rest 0. The axis has no default: it is the
-    substrate's own, in the frame ``M`` is expressed in, and must have unit length.
-    """
-    M = np.asarray(M)
-    if not np.issubdtype(M.dtype, np.floating):
-        raise ValueError(f"kernel_coeffs: the phase vectors are real floating point, got {M.dtype}")
-    if M.ndim < 1 or M.shape[-1] != 3:
-        raise ValueError(f"kernel_coeffs: the phase vectors end in the three components (x, y, z), got shape {M.shape}")
-    if not np.all(np.isfinite(M)):
-        raise ValueError("kernel_coeffs: the phase vectors are not all finite, so their kernel is not a signal")
-    M = M.astype(np.float64, copy=False)
-    a = np.asarray(axis, np.float64)
-    if a.shape != (3,) or not np.all(np.isfinite(a)) or abs(np.linalg.norm(a) - 1.0) > 1e-9:
-        raise ValueError(f"kernel_coeffs: the axis is a finite unit 3-vector, got {axis!r}")
-    lmax = int(lmax)
-    if lmax < 0:
-        raise ValueError(f"kernel_coeffs: lmax is a non-negative integer, got {lmax}")
-    n = np.linalg.norm(M, axis=-1)
-    cos = np.zeros_like(n)
-    np.divide(M @ a, n, out=cos, where=n > 0)
-    jn = spherical_jn_all(lmax, n.reshape(-1)).reshape((lmax + 1,) + n.shape)
-    out = np.empty((lmax + 1,) + n.shape, np.complex128)
-    for l in range(lmax + 1):
-        out[l] = (2 * l + 1) * (1j ** l) * jn[l] * legendre(l, cos)
-    zero = n == 0
-    if zero.any():
-        out[:, zero] = 0.0
-        out[0, zero] = 1.0
-    return out
 
 
 @dataclass(frozen=True)
@@ -159,6 +118,7 @@ def odf_read(pack, build, bvalues, directions, fod, *, axis, trunc_tol=1e-9, eb_
         raise ValueError("odf_read: the ODF's coefficients are not all finite")
     l_odf = int(fod.lmax)
 
+    # TODO(field-scope): wire orbit.check_field_scope here when it is available.
     w, ew, M = phase_vectors(pack, build, bvalues, **read)
     M = np.asarray(M, np.float64)
     n_w, n_b = M.shape[0], M.shape[1]
@@ -180,14 +140,14 @@ def odf_read(pack, build, bvalues, directions, fod, *, axis, trunc_tol=1e-9, eb_
 
     # the kernel's coefficients at the ODF's orders, and the proved tail bound at every truncation
     kap = kernel_coeffs(M, a, l_odf)[orders]                     # (n_orders, n_w, n_b)
-    tail = np.abs(kap) * (np.sqrt(4.0 * np.pi / (2.0 * orders + 1.0)) * p_norm)[:, None, None]
+    tail = np.abs(kap) * (np.sqrt(funk_hecke_scale(orders)) * p_norm)[:, None, None]
     cum = np.cumsum(tail[::-1], axis=0)[::-1]                     # cum[i] = sum_{j >= i} tail[j]
     after = np.concatenate([cum[1:], np.zeros((1, n_w, n_b))], axis=0)   # after[i]: keeping orders 0..i
     wsum = float(np.asarray(w, np.float64).sum())
     ens = np.einsum("wb,iwb->ib", np.abs(ew), after) / wsum       # (n_orders, n_b)
     ok = np.all(ens <= trunc_tol, axis=1)
     i_star = int(np.argmax(ok))                                   # ok[-1] always holds: the bound is 0 there
-    factor = (4.0 * np.pi / (2.0 * orders + 1.0))[: i_star + 1][:, None, None]
+    factor = funk_hecke_scale(orders[: i_star + 1])[:, None, None]
     f = np.einsum("lwb,ld->wbd", kap[: i_star + 1] * factor, p_at[: i_star + 1])
 
     value, se, eb = ensemble_read(w, ew[:, :, None], f, eb_conf=eb_conf)

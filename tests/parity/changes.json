@@ -273,6 +273,160 @@
    "key": "columnar_quant/study/floor",
    "reason": "per-voxel reduction order fixed (pool-index order), independent of chunking",
    "version": "0.3.1"
+  },
+  {
+   "group": "g01_so3",
+   "key": "axis_coeffs",
+   "reason": "The closed-form axis lift removes the roundoff of projecting a roll average on a rotation grid.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g01_so3",
+   "key": "watson_coeffs",
+   "reason": "The closed-form axis lift removes the roundoff of projecting a roll average on a rotation grid.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g01_so3",
+   "key": "rotate_coeffs",
+   "reason": "The closed-form axis lift removes the roundoff of projecting a roll average on a rotation grid.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g01_so3",
+   "key": "truncate_coeffs",
+   "reason": "The closed-form axis lift removes the roundoff of projecting a roll average on a rotation grid.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g01_so3",
+   "key": "extend_coeffs",
+   "reason": "The closed-form axis lift removes the roundoff of projecting a roll average on a rotation grid.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g01_so3",
+   "key": "rebanded",
+   "reason": "The closed-form axis lift removes the roundoff of projecting a roll average on a rotation grid.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g01_so3",
+   "key": "energy/0",
+   "reason": "The closed-form axis lift removes the roundoff of projecting a roll average on a rotation grid.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g01_so3",
+   "key": "energy/1",
+   "reason": "The closed-form axis lift removes the roundoff of projecting a roll average on a rotation grid.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g01_so3",
+   "key": "evaluate",
+   "reason": "The closed-form axis lift removes the roundoff of projecting a roll average on a rotation grid.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g01_so3",
+   "key": "Distribution/axis/coeffs",
+   "reason": "The closed-form axis lift removes the roundoff of projecting a roll average on a rotation grid.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g01_so3",
+   "key": "Distribution/watson/coeffs",
+   "reason": "The closed-form axis lift removes the roundoff of projecting a roll average on a rotation grid.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g01_so3",
+   "key": "Distribution/rotated/coeffs",
+   "reason": "The closed-form axis lift removes the roundoff of projecting a roll average on a rotation grid.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g01_so3",
+   "key": "Distribution/axis_density",
+   "reason": "The closed-form axis lift removes the roundoff of projecting a roll average on a rotation grid.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g05_composition",
+   "key": "watson",
+   "reason": "The closed-form axis lift removes the roundoff of projecting a roll average on a rotation grid.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g05_composition",
+   "key": "fod",
+   "reason": "The closed-form axis lift removes the roundoff of projecting a roll average on a rotation grid.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g05_composition",
+   "key": "compose/watson",
+   "reason": "The closed-form axis lift removes the roundoff of projecting a roll average on a rotation grid.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g05_composition",
+   "key": "compose/bingham",
+   "reason": "The closed-form axis lift removes the roundoff of projecting a roll average on a rotation grid.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g08_phantom",
+   "key": "analytic/coeffs",
+   "reason": "One-dimensional quadrature and the closed-form axis lift change the projection roundoff.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g08_phantom",
+   "key": "analytic/misfit",
+   "reason": "One-dimensional quadrature and the closed-form axis lift change the projection roundoff.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g08_phantom",
+   "key": "watson/replay",
+   "reason": "The closed-form axis lift removes the roundoff of projecting a roll average on a rotation grid.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g08_phantom",
+   "key": "watson/read/replay",
+   "reason": "The closed-form axis lift removes the roundoff of projecting a roll average on a rotation grid.",
+   "version": "unreleased",
+   "atol": 1e-12
+  },
+  {
+   "group": "g08_phantom",
+   "key": "odf/replay_train",
+   "reason": "The closed-form axis lift removes the roundoff of projecting a roll average on a rotation grid.",
+   "version": "unreleased",
+   "atol": 1e-12
   }
  ]
 }

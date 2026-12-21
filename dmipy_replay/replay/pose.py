@@ -571,7 +571,7 @@ def _pose_coeffs_closed_many(pack, Ps, waveforms, keep=None, tol=1e-8, l_cap=64,
                 k = so3._n_cols(l, keep_n) // 2
                 blk = harmonics.sh_block(l, True)
                 body_i = bodies[l][group]                                                      # (n_meas, 2k+1)
-                block = (4 * np.pi * (1j ** l) / np.sqrt(2 * l + 1)) * Yg[:, blk][:, :, None] * body_i[:, None, :]
+                block = (_r_so3.rayleigh_gain(l) / np.sqrt(2 * l + 1)) * Yg[:, blk][:, :, None] * body_i[:, None, :]
                 coeffs[:, off:off + (2 * l + 1) * (2 * k + 1)] = block.reshape(n_meas, -1)
                 off += (2 * l + 1) * (2 * k + 1)
         else:
@@ -590,7 +590,7 @@ def _pose_coeffs_closed_many(pack, Ps, waveforms, keep=None, tol=1e-8, l_cap=64,
                         kk = so3._n_cols(Lc, keep_n) // 2
                         lab = lab_all[:, lab_sl[Lc]]                           # (n_meas, 2Lc+1)
                         body = body_all[:, body_sl[Lc]]                        # (n_meas, 2kk+1)
-                        block = (4 * np.pi * (1j ** l) / np.sqrt(2 * Lc + 1)) * lab[:, :, None] * body[:, None, :]
+                        block = (_r_so3.rayleigh_gain(l) / np.sqrt(2 * Lc + 1)) * lab[:, :, None] * body[:, None, :]
                         o = offs[Lc]
                         coeffs[:, o:o + (2 * Lc + 1) * (2 * kk + 1)] += block.reshape(n_meas, -1)
         resp = PoseResponse(coeffs, keep_l, keep_n, misfit=tail_all[group] + q["bound"], floor=1.0 / np.sqrt(n_w),
@@ -771,7 +771,7 @@ def _closed_with_background(pack, per, live, g_off, n_grp, kappa, m_hat, w, n_bg
                         body_all = body_all[pos]
                         for Lc in Ls:
                             kk = so3._n_cols(Lc, keep_n) // 2
-                            block = (4 * np.pi * (1j ** l) / np.sqrt(2 * Lc + 1)) * lab_all[:, lab_sl[Lc]][:, :, None]\
+                            block = (_r_so3.rayleigh_gain(l) / np.sqrt(2 * Lc + 1)) * lab_all[:, lab_sl[Lc]][:, :, None]\
                                 * body_all[:, body_sl[Lc]][:, None, :]
                             o = offs[Lc]
                             coeffs[sel, o:o + (2 * Lc + 1) * (2 * kk + 1)] += block.reshape(len(sel), -1)
@@ -1227,73 +1227,77 @@ def _pose_coeffs(pack, P, waveform, band=None, keep=None, margin=2, n_check=256,
 
 
 def analytic_pose_response(form, waveform, keep=None, *, over=8, tol=1e-8, l_cap=48):
-    """The :class:`PoseResponse` of a closed form with an axis: ``form.response(waveform, pose=R)`` expanded in the
-    SO(3) basis (RPH.md 6), so a voxel's orientation distribution contracts it exactly as it does a pack's.
+    """Expand an axially symmetric compartment for composition with dispersed orientations.
 
-    A form with an axis and no azimuth of its own is a function of where its axis points, ``g(R z)``, so its
-    expansion lives in the ``n = 0`` coefficients and is the harmonic expansion of ``g`` over the sphere carried
-    through the same map an axis density is (:func:`so3.axis_density_coeffs`): one sphere quadrature of the
-    form, never a quadrature over rotations. ``keep = (lmax, nmax)`` is what the composition retains; ``None``
-    in the first slot means the form's own band, found by raising ``lmax`` (4, 8, 12, 16, 24, 32, 48) until the
-    top two orders carry less than ``tol`` of the energy. The sphere rule is exact ``over`` orders past the
-    band because the form is not band-limited; ``misfit`` is the largest difference, per measurement, between
-    that expansion and one exact eight orders further, relative to the largest response, and the route is
-    refused when it exceeds ten times ``tol``. A closed form has no Monte-Carlo floor: ``floor = 0``."""
-    from . import so3
+    Collinear encodings give a zonal kernel per measurement. Its Funk--Hecke eigenvalues are
+    integrated in one dimension. The projection resolves its own orders up to ``l_cap``,
+    or up to the ODF's band when that is lower. The addition theorem bounds the contribution
+    of the discarded computed orders, uniformly in direction. Two Gauss rules check the
+    quadrature separately. Noncollinear encodings use a product rule on the sphere.
+    """
     keep_l, keep_n = (None, None) if keep is None else keep
     nmax = 0 if keep_n is None else int(keep_n)
-    evaluated = {}
+    limit = int(l_cap) if keep_l is None else min(int(keep_l), int(l_cap))
+    G = np.asarray(waveform.G_eff, np.float64)
+    rows = np.arange(G.shape[0])
+    axis = G[rows, np.argmax(np.linalg.norm(G, axis=-1), axis=1)]
+    norm = np.linalg.norm(axis, axis=1)
+    axis[norm == 0] = (0.0, 0.0, 1.0)
+    axis /= np.linalg.norm(axis, axis=1, keepdims=True)
+    along = np.einsum("mtj,mj->mt", G, axis)
+    residual = G - along[..., None] * axis[:, None, :]
+    zonal = np.linalg.norm(residual, axis=-1).max(axis=1) <= 1e-12 * norm
 
-    def sh(lmax, ov):
-        """The form's harmonic coefficients over the sphere, ``(n_sh, n_meas)``, by a rule exact to ``lmax + ov``."""
-        L = int(lmax) + int(ov)
-        dirs, w = so3.sphere_quadrature(L + 1, 2 * L + 2)
-        E = np.stack([_evaluate(form, waveform, _r_so3.rotation_of(u), evaluated) for u in dirs])   # (n_q, n_meas)
-        Y = harmonics.real_sh(int(lmax), dirs, full=True)
-        return (Y * w[:, None]).T @ E
+    coarse = _analytic_sh(form, waveform, axis, zonal, limit, int(over))
+    fine = _analytic_sh(form, waveform, axis, zonal, limit, int(over) + 8)
+    block_max = np.sqrt((2 * np.arange(limit + 1) + 1) / (4 * np.pi))[:, None]
 
-    if keep_l is None:
-        ladder = [l for l in (4, 8, 12, 16, 24, 32, 48) if l <= l_cap] or [int(l_cap)]
-        for lmax in ladder:
-            g = sh(lmax, over)
-            per_l = np.array([float((np.abs(g[harmonics.sh_block(l, True)]) ** 2).sum()) for l in range(lmax + 1)])
-            tot = float(per_l.sum())
-            if tot > 0 and per_l[-2:].sum() <= tol * tot:
-                break
-    else:
-        lmax = int(keep_l)
-    M = _axis_map_cached(lmax, nmax)                                 # (n_feat, n_sh): a scaled isometry per order
-    scale = np.einsum("ij,ij->j", M, M)                              # so the response's coefficients are M g / |M_l|^2
-    scale = np.where(scale > 0, scale, 1.0)
-    f1 = M @ (sh(lmax, over) / scale[:, None])
-    f2 = M @ (sh(lmax, over + 8) / scale[:, None])
-    ref = float(np.abs(_evaluate(form, waveform, np.eye(3), evaluated)).max()) or 1.0
-    misfit = np.abs(f1 - f2).max(axis=0) / ref
-    if misfit.max() > 10 * tol:
-        raise ValueError(f"the closed form {form!r} expands to lmax = {lmax} with a sphere rule that has not converged "
-                         f"(misfit {misfit.max():.3g} of the largest response between over = {over} and {over + 8}): "
-                         f"raise the orientation field's order or pass over=")
-    out = PoseResponse(f2.T, lmax, nmax, misfit, 0.0, 0.0, 0)
+    def amplitudes(sh):
+        return block_max * np.stack([np.linalg.norm(sh[:, harmonics.sh_block(l, True)], axis=1)
+                                     for l in range(limit + 1)])
+
+    quadrature_error = amplitudes(fine - coarse).sum(axis=0)
+    if np.any(~np.isfinite(quadrature_error)) or np.any(quadrature_error > tol):
+        raise ValueError(f"the analytic pose response of {form!r} did not converge at order {limit}; raise over")
+    order_bounds = amplitudes(fine)
+    tail = np.vstack((np.cumsum(order_bounds[:0:-1], axis=0)[::-1], np.zeros(G.shape[0])))
+    first_order = min(4, limit) if keep_l is None else 0
+    lmax = max(first_order, int(np.argmax(np.all(tail <= tol, axis=1))))
+    if keep_l is None or limit < int(keep_l):
+        edge = order_bounds[max(1, limit - 1):]
+        if np.any(edge.sum(axis=0) > tol):
+            raise ValueError(f"the analytic pose response of {form!r} still has a tail at order {limit}; raise l_cap")
+    coeffs = _r_so3._lift_axis_sh(fine[:, :(lmax + 1) ** 2], lmax, nmax) / (4 * np.pi)
+    out = PoseResponse(coeffs, lmax, nmax, tail[lmax] + quadrature_error, 0.0, 0.0, 0)
     out.route = "analytic"
     return out
 
 
-_AXIS_MAPS = {}
-
-
-def _axis_map_cached(lmax, nmax):
-    from . import so3
-    key = (int(lmax), int(nmax))
-    if key not in _AXIS_MAPS:
-        _AXIS_MAPS[key] = np.asarray(so3._axis_map(int(lmax), int(nmax)), np.float64)
-    return _AXIS_MAPS[key]
-
-
-def _evaluate(form, waveform, R, cache):
-    key = tuple(np.round(np.asarray(R, np.float64).reshape(-1), 12))
-    if key not in cache:
-        cache[key] = np.asarray(form.response(waveform, pose=np.asarray(R, np.float64).reshape(3, 3)), np.complex128).reshape(-1)
-    return cache[key]
+def _analytic_sh(form, waveform, axes, zonal, lmax, over):
+    """Project the compartment onto full real SH using one-dimensional rules for zonal rows."""
+    n = lmax + over + 1
+    sh = np.zeros((len(axes), (lmax + 1) ** 2), np.complex128)
+    if zonal.any():
+        nodes, weights = _r_so3.leggauss(n)
+        polar = np.column_stack((np.sqrt(1 - nodes ** 2), np.zeros(n), nodes))
+        directions, groups = np.unique(axes[zonal], axis=0, return_inverse=True)
+        for group, direction in enumerate(directions):
+            rows = np.flatnonzero(zonal)[groups == group]
+            values = np.stack([np.asarray(form.response(waveform, pose=_r_so3.rotation_of(u))).reshape(-1)[rows]
+                               for u in polar @ _r_so3.rotation_of(direction).T])
+            eigen = _r_so3.zonal_eigenvalues(nodes, weights, values, range(lmax + 1))
+            Y = harmonics.real_sh(lmax, direction[None, :], full=True)[0]
+            sh[rows] = np.repeat(eigen.T, 2 * np.arange(lmax + 1) + 1, axis=1) * Y
+    if not zonal.all():
+        dirs, weights = _r_so3.sphere_quadrature(n, 2 * n)
+        rows = np.flatnonzero(~zonal)
+        for start in range(0, len(dirs), 64):
+            block = slice(start, start + 64)
+            E = np.stack([np.asarray(form.response(waveform, pose=_r_so3.rotation_of(u))).reshape(-1)[rows]
+                          for u in dirs[block]])
+            Y = harmonics.real_sh(lmax, dirs[block], full=True)
+            sh[rows] += E.T @ (weights[block, None] * Y)
+    return sh
 
 
 TORCH_GROUPS = 128
@@ -1347,7 +1351,7 @@ def _factor_of(J, Y_n, F_sh, K_fb_conj, channels, L_b, n_cols, new):
     Fb = new((n_w, (L_b + 1) ** 2))
     for l2 in range(L_b + 1):
         b2 = harmonics.sh_block(l2, True)
-        Fb[:, b2] = (4 * np.pi * (1j ** l2)) * J[l2][:, None] * Y_n[:, b2]
+        Fb[:, b2] = _r_so3.rayleigh_gain(l2) * J[l2][:, None] * Y_n[:, b2]
     if F_sh is None:
         return Fb
     F = new((n_w, n_cols))
