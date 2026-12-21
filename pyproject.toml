@@ -48,4 +48,5 @@ include = ["dmipy_replay*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--durations=25 --durations-min=1.0 --strict-markers"
-markers = ["x64_exact: compares computed floating-point values to a frozen bit-exact reference"]
+markers = ["x64_exact: compares computed floating-point values to a frozen bit-exact reference",
+           "decode_band: a decode-band comparison, counted by the session coverage contract (tests/decode_band_coverage.py)"]

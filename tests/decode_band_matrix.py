@@ -19,7 +19,11 @@ CASES = HERE / "decode_band_cases.py"
 CLEARED = ("OPENBLAS_CORETYPE", "NPY_DISABLE_CPU_FEATURES", "NPY_ENABLE_CPU_FEATURES", "OPENBLAS_NUM_THREADS",
            "DMIPY_REPLAY_CPU_THREADS", "OPENBLAS_VERBOSE", "OMP_NUM_THREADS", "MKL_NUM_THREADS")
 PINNED = {"OPENBLAS_NUM_THREADS": "1", "DMIPY_REPLAY_CPU_THREADS": "1"}
-BLAS_CORE = "Haswell"                         # OpenBLAS's AVX2 kernels in place of the host's AVX-512 ones
+#: The OpenBLAS cores forced in place of the host's own, each with the numpy feature names it needs (what numpy
+#: detects, name -> key). Each is a kernel path other than the host's AVX-512 one. ``Haswell`` is not among them:
+#: forcing it crashed (SIGSEGV) in CI on AVX-512 AMD hosts (EPYC 9V74, 9V45) with numpy's bundled OpenBLAS, and
+#: nothing upstream says it is fixed. ``Nehalem`` (SSE4.2) and ``Sandybridge`` (AVX) are older than every runner CPU.
+BLAS_CORES = {"Nehalem": (("sse4.2", "SSE42"),), "Sandybridge": (("avx", "AVX"),)}
 #: numpy >= 2.4 groups AVX512F/CD/SKX into X86_V4 and refuses the old names (an ImportWarning, nothing disabled)
 GROUPED = ("X86_V4", "AVX512_ICL", "AVX512_SPR")
 LEGACY = ("AVX512F", "AVX512CD", "AVX512_SKX")
@@ -34,11 +38,12 @@ def avx512_names(dispatch):
 
 
 def settings(dispatch):
-    """The three settings compared against the unset run, for numpy's dispatch list ``dispatch``."""
+    """The settings compared against the unset run, for numpy's dispatch list ``dispatch``."""
     off = ",".join(avx512_names(dispatch))
-    return {"openblas_haswell": {"OPENBLAS_CORETYPE": BLAS_CORE},
-            "numpy_dispatch_off": {"NPY_DISABLE_CPU_FEATURES": off},
-            "both": {"OPENBLAS_CORETYPE": BLAS_CORE, "NPY_DISABLE_CPU_FEATURES": off}}
+    out = {f"openblas_{core.lower()}": {"OPENBLAS_CORETYPE": core} for core in BLAS_CORES}
+    out["numpy_dispatch_off"] = {"NPY_DISABLE_CPU_FEATURES": off}
+    out["both"] = {"OPENBLAS_CORETYPE": next(iter(BLAS_CORES)), "NPY_DISABLE_CPU_FEATURES": off}
+    return out
 
 
 def cpu_flags(cpuinfo="/proc/cpuinfo"):
@@ -67,17 +72,49 @@ def cpu_features():
     return dict(features)
 
 
+def dispatch_targets():
+    """``(all, enabled)``: numpy's dispatch targets and those this CPU enables."""
+    try:
+        from numpy._core._multiarray_umath import __cpu_dispatch__ as dispatch, __cpu_features__ as feats
+    except ImportError:                                                     # numpy < 2
+        from numpy.core._multiarray_umath import __cpu_dispatch__ as dispatch, __cpu_features__ as feats
+    return list(dispatch), [t for t in dispatch if feats.get(t)]
+
+
 _HOST = object()
 
 
-def cannot_run_blas_core(features=_HOST):
-    """Why this host cannot run OpenBLAS's forced ``Haswell`` kernels (they need AVX2 and FMA, as numpy names them
-    ``AVX2`` and ``FMA3``), or ``None`` when it can, or when numpy does not say (then the run itself decides)."""
+def cannot_run_blas_core(core, features=_HOST):
+    """Why this host cannot run OpenBLAS's forced ``core`` (one of ``BLAS_CORES``: it needs the CPU features listed
+    there, as numpy names them), or ``None`` when it can, or when numpy does not say (then the run itself decides)."""
     features = cpu_features() if features is _HOST else features
     if features is None:
         return None
-    missing = [name for name, key in (("avx2", "AVX2"), ("fma", "FMA3")) if not features.get(key)]
+    missing = [name for name, key in BLAS_CORES[core] if not features.get(key)]
     return f"numpy detects no {', '.join(missing)} on the host CPU" if missing else None
+
+
+def case_cores(setting):
+    """The cores a case may force: the one it names, or (``both``, which names the first only as a default) any."""
+    core = setting.get("OPENBLAS_CORETYPE")
+    return [] if core is None else list(BLAS_CORES) if "NPY_DISABLE_CPU_FEATURES" in setting else [core]
+
+
+def resolve_setting(name, setting, default_core, features=_HOST):
+    """``(setting, reason)`` for case ``name`` on a host whose unset OpenBLAS default is ``default_core`` (what the
+    unset child reports). A case forcing a core equal to the default switches nothing, so it is skipped by name
+    (``reason``); the combined case picks another core the host can run instead, and is skipped only if none exists."""
+    core = setting.get("OPENBLAS_CORETYPE")
+    if core is not None and "NPY_DISABLE_CPU_FEATURES" in setting:          # the combined case: any core the host can run
+        core = next((c for c in BLAS_CORES if c != default_core and not cannot_run_blas_core(c, features)), None)
+        if core is None:                                                    # never force a core the host cannot run
+            return setting, (f"decode_band_no_alternate_core: {name}: no OpenBLAS core other than this host's default "
+                             f"({default_core}) is runnable here")
+        setting = {**setting, "OPENBLAS_CORETYPE": core}
+    if core is None or core != default_core:
+        return setting, None
+    return setting, (f"decode_band_default_core: {name}: OPENBLAS_CORETYPE={core} is this host's own OpenBLAS default "
+                     f"core, so forcing it switches nothing")
 
 
 def describe_exit(returncode):

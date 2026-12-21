@@ -82,7 +82,7 @@ decode cut at the same depth, and each tensor selection is decoded once per pack
 (`pack.decode_budget`, `pack.release_decoded()`).
 
 Across CPUs the decode is the same to far below the codec step, but not always to the last bit. Measured over 675
-decoded arrays of the test fixtures, across the OpenBLAS core (the host's AVX-512 kernels against the Haswell ones),
+decoded arrays of the test fixtures, across the OpenBLAS core (the host's AVX-512 kernels against the Nehalem and Sandybridge ones),
 numpy's CPU dispatch on and off, and 1 or 2 BLAS threads, `log_w` moves by at most 4.4e-16 absolute (2⁻⁵¹; at most
 4.5e-12 of the codec step `delta`) and a served value (an image, a weighted signal, a plan's value, floor or terms) by
 at most the same 4.4e-16 absolute (numpy 2.4.6 and 2.5.5): about 11 orders of magnitude below the codec step. The causes are numpy's CPU-dispatched
@@ -90,7 +90,17 @@ at most the same 4.4e-16 absolute (numpy 2.4.6 and 2.5.5): about 11 orders of ma
 one, and the thread count moved nothing. Bit-for-bit equality of a decode (custody) is therefore a property of one
 pinned environment, the numpy dispatch targets, the BLAS core and the thread count, which a custody record states.
 `tests/test_decode_cross_setting_band.py` holds the decode to this band, with a stated 4x margin, under
-`OPENBLAS_CORETYPE=Haswell`, numpy's AVX-512 dispatch off, and both.
+`OPENBLAS_CORETYPE=Nehalem` and `=Sandybridge`, numpy's AVX-512 dispatch off, and a forced core with it off. A forced
+core is skipped by name where numpy detects no SSE4.2 (Nehalem) or AVX (Sandybridge); `Haswell` is no longer forced, as it crashed (SIGSEGV) on AVX-512 AMD hosts.
+
+Coverage guarantee: a successful whole-band session ran **at least two** distinct band comparisons. A case is skipped only by a named,
+host-derived reason: no AVX-512 target for numpy to disable (`decode_band_no_avx512`), no SSE4.2 or AVX for a forced
+core (`decode_band_blas_core_unsupported`), or a forced core that is the host's own OpenBLAS default, which would switch
+nothing (`decode_band_default_core`; the combined case then takes the other core, or is skipped as `decode_band_no_alternate_core` where none is runnable). A host with AVX and SSE4.2 but no
+AVX-512 still runs both forced-core cases. `tests/conftest.py` enforces the contract: when a pytest session selected the
+whole band and ran fewer than two comparisons, it exits non-zero with `decode_band_coverage: ...` naming each skip, so
+a host that cannot compare fails the run instead of passing with every case skipped. A session that selects only part of
+the band (`-k`, a node id) is not held to it.
 
 The local reader decodes CLASS `one_step` position bands in x, y, z order with the existing bitshuffle reader and applies the pack's `pos_step` to each axis.
 
