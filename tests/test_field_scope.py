@@ -8,9 +8,13 @@ read and the diffusion-only rotated read are compared by compartment — zero bi
 ``uniform``, the exact cross-term bias where it says ``varying``.
 
 Real packs carry the declaration and the refusal; the fixture carries the bias physics, because no committed pack
-combines a walked uniform-field compartment with a readable field channel at a field strength where the bias
-exceeds the Monte-Carlo noise (measured: the certified envelopes give bias/noise ratios of order 1).
+combines a walked uniform-field compartment with a readable field channel (the committed cell packs declare a lattice,
+which is varying). In the field-on reads sampled on two committed field packs the coupling was of order one paired
+standard error — an observation of those reads, not a repository-wide noise claim. The fixture's 6,144 entries per
+compartment are 96 base walkers with 64 deterministic azimuth copies each: the copies are not independent, so the
+standard errors below are computed from the 96 base walkers.
 """
+import copy
 import dataclasses
 import hashlib
 import json
@@ -81,7 +85,12 @@ FIELD_TISSUE = dr.Tissue(chi_iso=-1e-7, chi_aniso=-1e-7)
 
 def test_field_scopes_are_decided_from_the_declared_structure():
     cell = pack_of("host_dither/cell_plain.rpk")
-    assert orbit.field_scopes(cell) == {"extra": "varying", "intra_sealed": "uniform",
+    # the cell's source declares a periodic LATTICE of three hollow cylinders: the field inside a lumen carries the
+    # neighbours' and the images' fields (iso_P_xx differs between points of one lumen), so no lumen is uniform even
+    # though its wall's radius matches a source radius
+    cell_src = cell.meta["compression"]["channels"]["susceptibility_grid"]["source"]
+    assert cell_src["summation"] == "lattice" and len(cell_src["inner_radii"]) == 3
+    assert orbit.field_scopes(cell) == {"extra": "varying", "intra_sealed": "varying",
                                         "myelin": "varying", "intra_exchanging": "varying"}
     # the DiSCo pack's strand superposition is not a structure this reader decides: conservative varying
     assert orbit.field_scopes(pack_of("field.rpk")) == {"extra": "varying", "intra": "varying", "myelin": "varying"}
@@ -90,6 +99,72 @@ def test_field_scopes_are_decided_from_the_declared_structure():
     # no magnetic pool: the field is identically zero
     assert orbit.field_scopes(pack_of("cylinder.rpk")) == {"extra": "off", "intra": "off"}
     assert orbit.field_scopes(pack_of("sphere.rpk")) == {"extra": "off", "intra": "off"}
+
+
+def _isolated_hollow_cylinder():
+    """The substrate and source record of ONE isolated hollow cylinder (a lumen, a magnetic sheath, the outside), as
+    plain data: the only structure :func:`field_scopes` declares a lumen uniform for."""
+    zero = {"permeability": {"in_to_out": 0, "out_to_in": 0}, "mt_reactivity": {"inside": 0, "outside": 0}}
+
+    def cyl(r):
+        return {"kind": "cylinder", "axis": [0.0, 0.0, 1.0], "center": [1e-6, 2e-6, 0.0], "radius": r}
+
+    meta = {
+        "substrate": {
+            "pools": [{"name": "outside", "susceptibility": None}, {"name": "lumen", "susceptibility": None},
+                      {"name": "sheath", "susceptibility": {"chi_iso": None}}],
+            "walls": [{"name": "axolemma", "surface": cyl(1.4e-6), "inside_pool": 1, "outside_pool": 2, **zero},
+                      {"name": "sheath", "surface": cyl(2.0e-6), "inside_pool": 2, "outside_pool": 0, **zero}]},
+        "compression": {"channels": {"susceptibility_grid": {"source": {
+            "kind": "hollow_cylinder", "summation": "isolated", "centers": [[1e-6, 2e-6]],
+            "inner_radii": [1.4e-6], "outer_radii": [2.0e-6], "periodic": [False, False, False]}}}},
+    }
+    return meta
+
+
+def _scopes_of(meta):
+    return orbit.field_scopes(types.SimpleNamespace(meta=meta, susceptibility_field="present"))
+
+
+def test_a_lumen_is_uniform_only_for_the_whole_declared_isolated_structure():
+    """Matching inner radii do not make a lumen uniform. The isolated hollow cylinder's lumen is (the one structure
+    whose field there is the uniform one); removing or changing any part of the declaration, or declaring the
+    lattice the committed cell packs carry, is ``varying`` — never a fallback to ``uniform``."""
+    names = ("outside", "lumen", "sheath")
+    full = _scopes_of(_isolated_hollow_cylinder())
+    assert full == {"outside": "varying", "lumen": "uniform", "sheath": "varying"}
+
+    def varied(edit):
+        meta = _isolated_hollow_cylinder()
+        edit(meta)
+        return _scopes_of(meta)
+
+    src = lambda m: m["compression"]["channels"]["susceptibility_grid"]["source"]
+    walls = lambda m: m["substrate"]["walls"]
+    edits = {
+        "source centres deleted": lambda m: src(m).pop("centers"),
+        "source outer radii deleted": lambda m: src(m).pop("outer_radii"),
+        "source summation not declared": lambda m: src(m).pop("summation"),
+        "source is a lattice": lambda m: src(m).update(summation="lattice"),
+        "source periodic in the transverse plane": lambda m: src(m).update(periodic=[True, True, False]),
+        "source kind unsupported": lambda m: src(m).update(kind="strands"),
+        "source centre moved": lambda m: src(m).update(centers=[[0.0, 0.0]]),
+        "source outer radius differs from the sheath wall": lambda m: src(m).update(outer_radii=[2.5e-6]),
+        "source has a second cylinder": lambda m: src(m).update(
+            centers=[[1e-6, 2e-6], [5e-6, 2e-6]], inner_radii=[1.4e-6, 1.4e-6], outer_radii=[2.0e-6, 2.0e-6]),
+        "wall centre deleted": lambda m: walls(m)[0]["surface"].pop("center"),
+        "sheath wall centre deleted": lambda m: walls(m)[1]["surface"].pop("center"),
+        "sheath wall deleted": lambda m: walls(m).pop(1),
+        "sheath wall radius differs": lambda m: walls(m)[1]["surface"].update(radius=2.2e-6),
+        "wall permeability deleted": lambda m: walls(m)[0].pop("permeability"),
+        "a second wall bounds the lumen": lambda m: walls(m).append(
+            {**walls(m)[0], "name": "extra", "inside_pool": 0, "outside_pool": 1}),
+        "the lumen is itself magnetic": lambda m: m["substrate"]["pools"][1].update(susceptibility={"chi_iso": None}),
+        "a second magnetic pool": lambda m: m["substrate"]["pools"][0].update(susceptibility={"chi_iso": None}),
+    }
+    for what, edit in edits.items():
+        got = varied(edit)
+        assert got == {n: "varying" for n in names}, f"{what}: {got}"
 
 
 def test_symmetry_is_decided_from_the_declared_structure():
@@ -138,6 +213,30 @@ def test_an_undeclared_physical_value_is_refused_not_guessed():
     assert orbit.symmetry(stub({**base, "walls": [sphere_ok]})) == ("full",)
 
 
+def test_a_reachable_box_declares_no_symmetry():
+    """A reflecting or periodic square box has quarter-turn symmetry only, and an average over a continuous azimuth
+    needs invariance at every angle: a box the walkers can reach declares no symmetry; a cylinder whose walkers never
+    reach the box (seeded inside the wall, wall clear of the box) does."""
+
+    def stub(sub):
+        return types.SimpleNamespace(meta={"substrate": sub})
+
+    wall = {"inside_pool": 0, "outside_pool": 1,
+            "permeability": {"in_to_out": 0, "out_to_in": 0}, "mt_reactivity": {"inside": 0, "outside": 0},
+            "surface": {"kind": "cylinder", "axis": [0.0, 0.0, 1.0], "center": [0.0, 0.0, 0.0], "radius": 0.5}}
+    base = {"seeding": {"rule": "uniform_by_volume", "pools": [0]},
+            "domain": {"box_min": [-1.0, -1.0, -1.0], "box_max": [1.0, 1.0, 1.0]},
+            "frame": {"axis": [0.0, 0.0, 1.0]}, "pools": [{"name": "in"}, {"name": "out"}], "walls": [wall]}
+    assert orbit.symmetry(stub(base)) == ("axial", (0.0, 0.0, 1.0))
+    # free diffusion in a square box: reachable, quarter-turn only
+    assert orbit.symmetry(stub({**base, "walls": []})) is None
+    # the outside pool is seeded: its walkers reach the (square) box
+    assert orbit.symmetry(stub({**base, "seeding": {"rule": "uniform_by_volume", "pools": [0, 1]}})) is None
+    # the wall touches the box
+    big = {**wall, "surface": {**wall["surface"], "radius": 1.0}}
+    assert orbit.symmetry(stub({**base, "walls": [big]})) is None
+
+
 # --------------------------------------------------------------------------- the refusal
 
 
@@ -146,18 +245,18 @@ def test_a_varying_compartment_read_is_refused_by_name():
     cell = pack_of("host_dither/cell_plain.rpk")
     for compartment, name in ((0, "extra"), (3, "intra_exchanging")):
         with pytest.raises(ValueError, match="susceptibility-field term") as exc:
-            orbit.phase_vectors(cell, gre_cell, [1e5], tissue=CELL_TISSUE, scanner=scanner_x(),
+            orbit.phase_split(cell, gre_cell, [1e5], tissue=CELL_TISSUE, scanner=scanner_x(),
                                 compartment=compartment, tol=None)
         assert "varying" in str(exc.value) and name in str(exc.value)
         with pytest.raises(ValueError, match="varying"):
             orbit.axial_read(cell, gre_cell, [1e5], np.pi / 2, tissue=CELL_TISSUE, scanner=scanner_x(),
                              compartment=compartment, tol=None)
     with pytest.raises(ValueError, match="varying") as exc:
-        orbit.phase_vectors(cell, gre_cell, [1e5], tissue=CELL_TISSUE, scanner=scanner_x(), tol=None)
+        orbit.phase_split(cell, gre_cell, [1e5], tissue=CELL_TISSUE, scanner=scanner_x(), tol=None)
     assert "extra" in str(exc.value) and "intra_exchanging" in str(exc.value)
     # the strand-superposition pack: every compartment varying, refused with the same named reason
     with pytest.raises(ValueError, match="susceptibility-field term"):
-        orbit.phase_vectors(pack_of("field.rpk"), gre_field, [1e5], tissue=FIELD_TISSUE, scanner=scanner_x(3.0),
+        orbit.phase_split(pack_of("field.rpk"), gre_field, [1e5], tissue=FIELD_TISSUE, scanner=scanner_x(3.0),
                             tol=None)
 
 
@@ -165,13 +264,13 @@ def test_a_field_free_read_passes_the_scope_gate():
     """A refocused read carries no field term: the scope gate passes (phase_vectors serves), and the symmetry gate
     — checked after it — is what refuses on a pack with no declared symmetry."""
     cell = pack_of("host_dither/cell_plain.rpk")
-    w, ew, M, Phi = orbit.phase_vectors(cell, se_cell, [1e5], compartment=0, tol=None)
+    w, ew, M, Phi = orbit.phase_split(cell, se_cell, [1e5], compartment=0, tol=None)
     assert Phi is None and M.shape == (cell.n_walkers, 1, 3)
     with pytest.raises(ValueError, match="no symmetry"):
         orbit.axial_read(cell, se_cell, [1e5], np.pi / 2, compartment=0, tol=None)
     # a uniform compartment passes the scope gate too (the selection then finds no walkers in this pack)
     with pytest.raises(ValueError, match="matched no walkers"):
-        orbit.phase_vectors(cell, gre_cell, [1e5], tissue=CELL_TISSUE, scanner=scanner_x(), compartment=1, tol=None)
+        orbit.phase_split(cell, gre_cell, [1e5], tissue=CELL_TISSUE, scanner=scanner_x(), compartment=1, tol=None)
 
 
 def test_the_served_reads_on_symmetric_field_free_packs():
@@ -211,7 +310,7 @@ def test_the_orbit_average_keeps_the_expectation_and_lowers_the_se():
     cyl = pack_of("cylinder.rpk")
     b = np.array([1e9, 3e9])
     res = orbit.axial_read(cyl, pgse_cyl, b, np.pi / 2)
-    w, ew, M, Phi = orbit.phase_vectors(cyl, pgse_cyl, b)
+    w, ew, M, Phi = orbit.phase_split(cyl, pgse_cyl, b)
     assert Phi is None
     n = np.array([1.0, 0.0, 0.0])
     for k in range(b.size):
@@ -219,6 +318,85 @@ def test_the_orbit_average_keeps_the_expectation_and_lowers_the_se():
         v_naive, se_naive, _ = orbit.ensemble(ew, f_naive, norm=w.sum())
         assert abs(res.value[k] - v_naive) < 5.0 * se_naive
         assert res.se[k] < se_naive
+
+
+# --------------------------------------------------------------------------- the frame of the average
+
+
+def _direct(pack, direction, b, **read):
+    """The pack's own read along one lab direction: the mean of ``exp(i phi_w)``, weighted as the averaged reads."""
+    w, ew, phi = pack.walker_phases(pgse_cyl(np.atleast_2d(direction), np.array([b])), **read)
+    return orbit.ensemble(ew, np.exp(1j * phi[:, 0]), norm=w.sum())[0]
+
+
+def test_the_axial_read_acts_on_the_orbit_of_the_posed_substrate():
+    """The phase vectors are in the lab frame when the specimen is posed, and the declared axis is the substrate's:
+    the read's axis is the pose's image of it. At the polar angle zero the average IS the direct read along the
+    axis, so a pack posed with its axis along lab x must read the direct x signal, not the z-axis one; and the average
+    is the same number as the unposed average at the same polar angle (pose covariance, per walker). J0 needs scipy
+    (the ``pose`` extra): skips where it is not installed."""
+    pytest.importorskip("scipy")
+    cyl = pack_of("cylinder.rpk")
+    b = 3e9
+    axis_x = np.array([1.0, 0.0, 0.0])
+    on_axis = orbit.axial_read(cyl, pgse_cyl, [b], 0.0, orientation=axis_x)
+    assert abs(on_axis.value[0] - _direct(cyl, axis_x, b, orientation=axis_x)) < 1e-9
+    # the old frame mix-up read the average about stored z at lab x's polar angle: it was nowhere near
+    assert abs(on_axis.value[0] - _direct(cyl, [0.0, 0.0, 1.0], b, orientation=axis_x)) > 1e-2
+    for theta in (0.0, np.pi / 3, np.pi / 2):
+        posed = orbit.axial_read(cyl, pgse_cyl, [b], theta, orientation=axis_x)
+        unposed = orbit.axial_read(cyl, pgse_cyl, [b], theta)
+        assert abs(posed.value[0] - unposed.value[0]) < 1e-9
+    # an explicit axis is in the phase vectors' frame: the posed axis (lab x) is allowed, stored z is not
+    orbit.axial_read(cyl, pgse_cyl, [b], 0.0, orientation=axis_x, axis=axis_x)
+    with pytest.raises(ValueError, match="declares axial symmetry"):
+        orbit.axial_read(cyl, pgse_cyl, [b], 0.0, orientation=axis_x, axis=(0.0, 0.0, 1.0))
+    # a pose given as a rotation matrix of the canonical frame carries the canonical axis to R @ z
+    rot = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]])        # z -> lab x
+    by_matrix = orbit.axial_read(cyl, pgse_cyl, [b], 0.0, orientation=rot)
+    assert abs(by_matrix.value[0] - _direct(cyl, rot @ np.array([0.0, 0.0, 1.0]), b, orientation=rot)) < 1e-9
+
+
+def test_the_axial_read_on_a_pack_whose_stored_frame_is_rotated():
+    """The positions are stored in the substrate's frame ``F`` (``d_stored = F d_canonical``) and the declared axis is
+    the canonical one: the average's axis in the stored phase-vector frame is ``F axis``. A pack whose stored frame
+    is rotated (its frame declared with the structure axis along x) must average about stored x, which at the
+    polar angle zero is the direct stored-x read; stored z (the unrotated axis) is not. The frame is declared on a copy
+    of the committed cylinder, so the check is of the transformation of the axis, not of the walk."""
+    pytest.importorskip("scipy")
+    cyl = pack_of("cylinder.rpk")
+    F = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]])          # canonical z -> stored x
+    turned = copy.deepcopy(cyl)
+    turned.meta["walk_params"] = dict(turned.meta.get("walk_params") or {}, substrate_frame=F.tolist())
+    assert np.allclose(turned.frame_axis, [1.0, 0.0, 0.0])
+    b = 3e9
+    res = orbit.axial_read(turned, pgse_cyl, [b], 0.0)
+    assert abs(res.value[0] - _direct(turned, [1.0, 0.0, 0.0], b)) < 1e-9
+    assert abs(res.value[0] - _direct(turned, [0.0, 0.0, 1.0], b)) > 1e-2
+    # the frame-aware axis, with a lab pose of the canonical frame on top (stored -> lab is R F^T)
+    assert np.allclose(orbit.read_axis(turned, (0.0, 0.0, 1.0)), [1.0, 0.0, 0.0])
+    assert np.allclose(orbit.read_axis(turned, (0.0, 0.0, 1.0), np.eye(3)), [0.0, 0.0, 1.0])
+    posed = orbit.axial_read(turned, pgse_cyl, [b], 0.0, orientation=np.eye(3))
+    assert abs(posed.value[0] - _direct(turned, [0.0, 0.0, 1.0], b, orientation=np.eye(3))) < 1e-9
+    with pytest.raises(ValueError, match="declares axial symmetry"):
+        orbit.axial_read(turned, pgse_cyl, [b], 0.0, axis=(0.0, 0.0, 1.0))
+
+
+def test_the_orbit_reads_refuse_selections_that_are_not_orbit_symmetric():
+    """A boolean walker mask or caller weights select an ensemble the orbit need not leave invariant (selecting the
+    walkers with x phase above a cut keeps the read of one direction and drops the average's expectation): refused
+    by name, where a pool selected by id is served."""
+    cyl = pack_of("cylinder.rpk")
+    mask = np.zeros(cyl.n_walkers, bool)
+    mask[: cyl.n_walkers // 2] = True
+    for read in (lambda **kw: orbit.axial_read(cyl, pgse_cyl, [1e9], np.pi / 2, **kw),
+                 lambda **kw: orbit.full_read(pack_of("sphere.rpk"), pgse_cyl, [1e9], **kw)):
+        with pytest.raises(ValueError, match="boolean walker mask"):
+            read(compartment=mask)
+        with pytest.raises(ValueError, match="caller weights"):
+            read(weights=np.zeros((1, 1)))
+    # by id, the pool is a union of orbits: served (the sinc form needs no scipy)
+    orbit.full_read(pack_of("sphere.rpk"), pgse_cyl, [1e9], compartment=1)
 
 
 # --------------------------------------------------------------------------- the split on real data
@@ -232,7 +410,7 @@ def test_the_split_separates_the_field_phase_on_real_data(monkeypatch):
     names = [p["name"] for p in pack.meta["substrate"]["pools"]]
     monkeypatch.setattr(orbit, "field_scopes", lambda p: {name: "uniform" for name in names})
     b = np.array([1e5])
-    w, ew, M, Phi = orbit.phase_vectors(pack, gre_field, b, tissue=FIELD_TISSUE, scanner=scanner_x(3.0), tol=None)
+    w, ew, M, Phi = orbit.phase_split(pack, gre_field, b, tissue=FIELD_TISSUE, scanner=scanner_x(3.0), tol=None)
     assert Phi is not None and Phi.shape == (pack.n_walkers, 1) and np.abs(Phi).max() > 1e-3
     # the field phase is the same for every coordinate direction (it does not scale with the gradient)
     w2, ew2, phi_on = pack.walker_phases(gre_field(np.eye(3), np.full(3, 1e5)), tissue=FIELD_TISSUE,
@@ -247,7 +425,7 @@ def test_the_split_separates_the_field_phase_on_real_data(monkeypatch):
     scale = max(1.0, float(np.abs(phi_oblique).max()))
     assert np.max(np.abs(np.asarray(phi_oblique) - pred)) < 1e-6 * scale
     # and M is the field-free phase vector
-    _, _, M_off, Phi_off = orbit.phase_vectors(pack, gre_field, b, tol=None)
+    _, _, M_off, Phi_off = orbit.phase_split(pack, gre_field, b, tol=None)
     assert Phi_off is None and np.array_equal(M, M_off)
 
 
@@ -263,7 +441,7 @@ def test_the_served_field_active_read_states_its_estimator(monkeypatch):
     b = np.array([1e5])
     res = orbit.axial_read(pack, gre_field, b, np.pi / 2, tissue=FIELD_TISSUE, scanner=scanner_x(3.0), tol=None)
     assert res.estimator == "axial-orbit" and "declared uniform" in res.reason
-    w, ew, M, Phi = orbit.phase_vectors(pack, gre_field, b, tissue=FIELD_TISSUE, scanner=scanner_x(3.0), tol=None)
+    w, ew, M, Phi = orbit.phase_split(pack, gre_field, b, tissue=FIELD_TISSUE, scanner=scanner_x(3.0), tol=None)
     f = orbit.axial_orbit(M[:, 0, :], np.pi / 2, axis=(0.0, 0.0, 1.0)) * np.exp(1j * Phi[:, 0])
     v, s, _ = orbit.ensemble(ew, f, norm=w.sum())
     assert abs(res.value[0] - v) < 1e-12 and abs(res.se[0] - s) < 1e-12
@@ -311,8 +489,10 @@ def test_the_oracle_shows_zero_bias_where_declared_uniform():
 
 
 def test_the_oracle_shows_the_cross_term_bias_where_declared_varying():
-    """The decisive oracle, the varying compartments: the cross-term bias is many standard errors and is the exact
-    cross-term (the rotated read matches dense azimuth quadrature). J0 needs scipy (the ``pose`` extra): skips
+    """The decisive oracle, the varying compartments: the cross-term bias is many standard errors (about 26 for the
+    myelin and 26 for the extra compartment, from the 96 independent base walkers each: the 64 azimuth copies of one
+    walker are deterministic, not independent draws) and is the exact cross-term (the rotated read matches dense
+    azimuth quadrature). J0 needs scipy (the ``pose`` extra): skips
     where it is not installed."""
     pytest.importorskip("scipy")
     M, Phi, comp, declaration = _oracle()
@@ -325,10 +505,16 @@ def test_the_oracle_shows_the_cross_term_bias_where_declared_varying():
         rotated = orbit.axial_orbit(Ms, theta, axis=(0.0, 0.0, 1.0)) * np.exp(1j * Ps)
         v_n, _, _ = orbit.ensemble(np.ones(sel.sum()), naive)
         v_r, _, _ = orbit.ensemble(np.ones(sel.sum()), rotated)
-        d = naive - rotated
-        se = np.sqrt((np.abs(d - d.mean()) ** 2).sum()) / sel.sum()
+        # the ring's copies of one base walker are NOT independent (they share the base phase vector, and each
+        # copy's field phase is fixed by its azimuth): the independent units are the base walkers, so the standard
+        # error is computed from the per-base-walker means of the difference, not from every copy
+        ring = declaration["ring"]
+        assert sel.sum() == declaration["base_per_compartment"] * ring
+        d = (naive - rotated).reshape(-1, ring).mean(axis=1)
+        se = np.sqrt((np.abs(d - d.mean()) ** 2).sum() / (len(d) - 1) / len(d))
         bias = abs(v_n - v_r)
         assert bias > 20.0 * se, f"{name}: bias {bias:.3e} is not many standard errors ({se:.3e})"
+        assert bias < 40.0 * se       # about 26 SE on the 96 independent base walkers (the copies alone overstate it)
         # the bias is the exact cross-term, not noise and not a closed-form error: the rotated read matches dense
         # azimuth quadrature over the same walkers
         r_quad = _quadrature_rotated(Ms, Ps, n)
@@ -364,3 +550,46 @@ def test_the_ensemble_helper_value_se_and_bound():
         orbit.ensemble(np.ones(4), np.ones(4), bernstein=1.5)
     v, s, bd = orbit.ensemble(np.ones(4), np.ones(4))
     assert bd is None and abs(v - 1.0) < 1e-15 and s < 1e-15
+
+
+def test_the_bound_describes_the_returned_value():
+    """The empirical-Bernstein bound is for the plain mean of the values: a value divided by another normaliser, a
+    weighted value, a NaN, an infinite normaliser and a modulus above one are refused by name, and the bound is the
+    one-sided theorem at delta / 4 per tail."""
+    ones = np.ones(4000)
+    # the review's case: 4000 unit values, norm 400 -> the value is 10, the bound was that of a mean of 1
+    value, _, _ = orbit.ensemble(ones, ones, norm=400.0)
+    assert abs(value - 10.0) < 1e-12
+    with pytest.raises(ValueError, match="different quantity"):
+        orbit.ensemble(ones, ones, norm=400.0, bernstein=0.05)
+    orbit.ensemble(ones, ones, norm=4000.0, bernstein=0.05)                     # the sum itself: the plain mean
+    with pytest.raises(ValueError, match="different quantity"):
+        orbit.ensemble(np.full(4000, 0.5), ones, norm=4000.0, bernstein=0.05)   # equal weights of 0.5: a half
+    with pytest.raises(ValueError, match="finite"):
+        orbit.ensemble(ones, np.where(np.arange(4000) == 3, np.nan, 1.0) + 0j, bernstein=0.05)
+    with pytest.raises(ValueError, match="finite and positive"):
+        orbit.ensemble(ones, ones, norm=np.inf)
+    with pytest.raises(ValueError, match="\\|f\\| <= 1"):
+        orbit.ensemble(ones, np.full(4000, 1.0 + 1e-9), bernstein=0.05)
+    # the radius: Theorem 4 (one-sided, ln(2 / delta_tail)) at delta / 4 for each of the four tails
+    rng = np.random.default_rng(3)
+    f = np.exp(1j * rng.normal(scale=0.5, size=500))
+    _, _, bound = orbit.ensemble(np.ones(500), f, bernstein=0.1)
+    log = np.log(2.0 / (0.1 / 4.0))
+    radius = lambda x: np.sqrt(2.0 * x.var(ddof=1) * log / 500) + 7.0 * log / (3.0 * 499)
+    assert abs(bound - 2.0 * (radius((f.real + 1) / 2) + radius((f.imag + 1) / 2))) < 1e-12
+
+
+def test_phase_vectors_keeps_its_three_tuple_and_its_refusal():
+    """``phase_vectors`` returns ``(w, ew, M)`` as it always did and refuses every field-active read; the field phase
+    and the per-compartment scope are :func:`phase_split`'s, whose M is the same array."""
+    cell = pack_of("host_dither/cell_plain.rpk")
+    out = orbit.phase_vectors(cell, se_cell, [1e5], compartment=0, tol=None)
+    assert len(out) == 3
+    split = orbit.phase_split(cell, se_cell, [1e5], compartment=0, tol=None)
+    assert len(split) == 4 and split[3] is None and np.array_equal(out[2], split[2])
+    for compartment in (0, 3, None):
+        with pytest.raises(ValueError, match="susceptibility-field term"):
+            orbit.phase_vectors(cell, gre_cell, [1e5], tissue=CELL_TISSUE, scanner=scanner_x(),
+                                compartment=compartment, tol=None)
+    assert orbit.__all__.count("phase_vectors") == 1 and "phase_split" in orbit.__all__

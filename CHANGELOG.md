@@ -19,6 +19,19 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Field scope for the orientation-average reads (`dmipy_replay.replay.orbit`). `field_scopes(pack)` declares each compartment
+  `off`, `uniform` or `varying` from the pack's whole declared field structure: only the lumen of ONE isolated hollow cylinder (a
+  source with one centre, one inner and one outer radius and summation `isolated`, matched by the walls' centres and radii, the
+  wall impermeable and non-binding, the sheath the only magnetic pool) is `uniform`; a lattice, a strand superposition or any
+  incomplete record is `varying`. `check_field_scope` refuses a field-active read of a `varying` compartment by name.
+  `phase_split(pack, build, bvalues, **read)` returns `(w, ew, M, Phi)`: the gradient-only phase vectors and the per-walker field
+  phases, where the scope allows. **`phase_vectors` keeps its `(w, ew, M)` return and still refuses every field-active read**;
+  the four-tuple is the new function's. `axial_read`, `full_read` and `ensemble` give the averaged reads with their standard
+  error and an optional empirical-Bernstein bound (one-sided Theorem 4 at delta / 4 per tail; refused unless the returned value is
+  the plain mean). The axis of an axial read is the declared axis in the frame of the phase vectors (`read_axis`: the stored
+  frame, or the lab frame under `orientation=`); an arbitrary boolean walker mask or caller weights are refused, and a
+  substrate declares a symmetry only where its walkers cannot reach the domain box (a reflecting or periodic square box has
+  quarter-turn symmetry only, so free diffusion in a box declares none).
 - `dmipy_replay.replay.orbit`: the closed-form symmetry-orbit average of each walker's phase read, `axial_orbit(M, polar_angle, *, axis)`
   (`exp(i cos(theta) M_a) J0(sin(theta) |M_perp|)`, a cylinder) and `full_orbit(M)` (`sin|M| / |M|`, a sphere), for the
   walkers' phase vectors `M`, which `phase_vectors(pack, build, bvalues)` forms from `ReplayPack.walker_phases` (the one

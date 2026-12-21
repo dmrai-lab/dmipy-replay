@@ -13,22 +13,32 @@ symmetry orbit of ``n`` has a closed form per walker:
   (:func:`full_orbit`).
 
 Averaging each walker over its orbit BEFORE averaging over walkers keeps the expectation of the replayed signal
-exactly (the walker ensemble is symmetric, so the orbit average of the ensemble mean is the ensemble mean of the
-orbit average) and lowers the variance of the estimate, because the orbit variance of each walker's read is
-integrated out instead of sampled.
+exactly where the weighted JOINT ensemble of the selected walkers — their diffusion phases, their field phases and
+their weights together — is invariant under the orbit, with each walker's own field phase carried along: the orbit
+average of the ensemble mean is then the ensemble mean of the orbit average. It lowers the variance of the estimate,
+because the orbit variance of each walker's read is integrated out instead of sampled. The diffusion phase of an
+individual walker generally CHANGES around the orbit; only the ensemble is invariant, which is why the reads act on a
+whole declared symmetry (:func:`symmetry`: coaxial impermeable cylinders or concentric spheres, the walkers never
+reaching the domain box) and refuse an arbitrary walker mask or caller weights. The axis of an axial average is the
+declared one written in the frame of the phase vectors (:func:`read_axis`): the stored frame, or the lab frame when
+the read poses the specimen with ``orientation=``.
 
 **The field-scope rule.** The orbit average replaces a walker's whole read — gradient phase plus susceptibility-field
 phase — by an average of its diffusion phase alone, with the walker's own field phase carried along unchanged
-(:func:`phase_vectors` returns the two parts separately for exactly this). That replacement keeps the expectation
+(:func:`phase_split` returns the two parts separately for exactly this). That replacement keeps the expectation
 only where the walker's FULL phase, gradient plus field, is invariant along the orbit, which holds exactly where the
 susceptibility field does not vary with orientation within the walker's compartment. The scope is therefore declared
 per compartment, decided by the reader from the pack's declared field structure (:func:`field_scopes`):
 
-* ``"off"`` — the pack declares no susceptibility field (no magnetic pool), or the read carries no field term (a
-  refocused sequence, a zero chi, no B0): the field is identically zero for the read, and every average is valid;
-* ``"uniform"`` — the field is present but constant within the compartment (the lumen of a declared hollow
-  cylinder, whose along-B0 field is the uniform Wharton–Bowtell one): the field phase is the same for every walker
-  of the compartment, factors out of the orbit average, and the average is valid with the field on;
+* ``"off"`` — the pack declares no susceptibility field (no magnetic pool), or the read carries no field term: the
+  plan the read RESOLVES to reads no field mode (the default plan, ``tol=``, can drop a field term that a ``tol=None``
+  read keeps), the sequence refocuses it (a spin echo), the chi is zero, or there is no B0. The field is then
+  identically zero for the read, and every average is valid;
+* ``"uniform"`` — the field is present but constant within the compartment: the lumen of ONE declared isolated
+  hollow cylinder (its along-B0 field is the uniform Wharton–Bowtell one), established from the whole declared
+  structure — never from matching radii alone, since a lattice's neighbours and images vary the field inside a
+  lumen. The field phase is the same for every walker of the compartment, factors out of the orbit average, and the
+  average is valid with the field on;
 * ``"varying"`` — the field varies with orientation within the compartment (the sheath and the outside of a hollow
   cylinder, whose field runs as cos 2(alpha) around the fibre), or the pack's declared field structure is not one
   this reader can decide a compartment's scope from (conservative: the average is refused rather than guessed
@@ -62,7 +72,7 @@ from .._extras import need
 from .dither import _sinc
 
 __all__ = ["FIELD_SCOPES", "OrbitResult", "axial_orbit", "axial_read", "check_field_scope", "ensemble",
-           "field_scopes", "full_orbit", "full_read", "phase_vectors", "symmetry"]
+           "field_scopes", "full_orbit", "full_read", "phase_split", "phase_vectors", "read_axis", "symmetry"]
 
 #: The per-compartment field scopes :func:`field_scopes` declares.
 FIELD_SCOPES = ("off", "uniform", "varying")
@@ -116,19 +126,17 @@ def _pool_names(sub):
     return [p.get("name") for p in (sub or {}).get("pools") or []]
 
 
-def _surface_radii(surface):
-    """The sorted radii of a cylinder surface (its ``instances.radii`` or its single ``radius``), else None."""
+def _surface_cylinders(surface):
+    """The ``(centre, radius)`` pairs of a cylinder surface (its instances or its single centre/radius); ``[]`` when
+    the centres or the radii are not both declared — a missing centre is not the origin."""
     inst = surface.get("instances") or {}
-    if inst.get("radii") is not None:
-        return sorted(float(r) for r in inst["radii"])
-    if surface.get("radius") is not None:
-        return [float(surface["radius"])]
-    return None
-
-
-def _same_radii(a, b):
-    return a is not None and b is not None and len(a) == len(b) and all(
-        math.isclose(x, y, rel_tol=1e-9, abs_tol=0.0) for x, y in zip(a, b))
+    if inst.get("centers") is not None and inst.get("radii") is not None:
+        if len(inst["centers"]) != len(inst["radii"]):
+            return []
+        return [(np.asarray(c, np.float64), float(r)) for c, r in zip(inst["centers"], inst["radii"])]
+    if surface.get("center") is not None and surface.get("radius") is not None:
+        return [(np.asarray(surface["center"], np.float64), float(surface["radius"]))]
+    return []
 
 
 def _impermeable_unbinding(wall):
@@ -139,6 +147,44 @@ def _impermeable_unbinding(wall):
             and mt.get("inside") == 0 and mt.get("outside") == 0)
 
 
+def _isolated_source(src):
+    """``(centre_xy, inner_radius, outer_radius)`` of a field source record that declares ONE isolated hollow
+    cylinder (its single centre, inner and outer radius, and a summation declared ``"isolated"`` with no periodic
+    transverse image), else ``None``: a lattice or any record missing one of these is not decidable as isolated."""
+    if src.get("kind") != "hollow_cylinder" or src.get("summation") != "isolated":
+        return None
+    periodic = src.get("periodic")
+    if periodic is not None and any(bool(p) for p in list(periodic)[:2]):
+        return None
+    try:
+        centres, inner, outer = (np.asarray(src[k], np.float64) for k in ("centers", "inner_radii", "outer_radii"))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if centres.shape[0:1] != (1,) or centres.ndim != 2 or centres.shape[1] not in (2, 3) or inner.shape != (1,) \
+            or outer.shape != (1,):
+        return None
+    if not (np.all(np.isfinite(centres)) and np.isfinite(inner[0]) and np.isfinite(outer[0])
+            and 0.0 < inner[0] < outer[0]):
+        return None
+    return centres[0, :2], float(inner[0]), float(outer[0])
+
+
+def _is_this_cylinder(wall, centre_xy, radius):
+    """Whether ``wall`` is exactly one cylinder instance along z, at ``centre_xy`` with ``radius``."""
+    surface = wall.get("surface") or {}
+    if surface.get("kind") != "cylinder" or surface.get("axis") is None:
+        return False
+    axis = np.asarray(surface["axis"], np.float64)
+    if axis.shape != (3,) or not np.all(np.isfinite(axis)) or abs(abs(axis[2]) - float(np.linalg.norm(axis))) > 1e-9:
+        return False
+    cyl = _surface_cylinders(surface)
+    if len(cyl) != 1 or cyl[0][0].shape != (3,):
+        return False
+    c, r = cyl[0]
+    return bool(math.isclose(r, radius, rel_tol=1e-9, abs_tol=0.0)
+                and np.all(np.abs(c[:2] - centre_xy) <= 1e-9 * radius))
+
+
 def field_scopes(pack):
     """The per-compartment field-scope declaration of ``pack``: ``{pool name: "off" | "uniform" | "varying"}``,
     decided from the pack's declared field structure — the embedded substrate spec's pools and walls and the field
@@ -146,14 +192,17 @@ def field_scopes(pack):
 
     * ``"off"`` for every pool when the pack declares its susceptibility field absent (no magnetic pool): the field
       is identically zero.
-    * ``"uniform"`` for a pool inside a wall whose cylinder surface carries the declared hollow cylinder's inner
-      radii, whose outside pool is the magnetic one, and which — like every wall bounding that pool — is impermeable
-      and non-binding, so the pool's walkers stay inside the lumen whose along-B0 field is uniform (the
-      Wharton–Bowtell field of the declared hollow cylinder).
-    * ``"varying"`` for every other pool of a pack that declares a field: the sheath and the outside of a declared
-      hollow cylinder vary as cos 2(alpha) around the fibre, and a pack whose field structure is not one this reader
-      decides a scope from is treated as varying everywhere — conservative, so an orientation average is refused
-      rather than guessed valid.
+    * ``"uniform"`` only for the lumen of ONE isolated hollow cylinder, established from the whole declared structure:
+      the source record declares a single hollow cylinder (one centre, one inner and one outer radius, summation
+      ``"isolated"``, no transverse periodic image); the substrate has exactly one wall bounding the lumen pool, a
+      cylinder along z at that centre with that inner radius, impermeable and non-binding, whose outside pool is the
+      pack's only magnetic pool; and that pool's outer wall is the cylinder at the same centre with the outer radius.
+      The along-B0 field of an isolated hollow cylinder is uniform in its lumen (Wharton–Bowtell). Every other
+      contribution — a neighbouring cylinder or periodic image of a lattice, a strand superposition — varies inside the
+      lumen, and matching radii alone do not exclude it.
+    * ``"varying"`` for every other pool of a pack that declares a field, and for every pool when any part of that
+      structure is missing, unsupported or undecidable (conservative: an orientation average is refused rather than
+      guessed valid).
 
     A read that carries no field term (a refocused sequence, a zero chi, no B0) is field-free whatever the pack
     declares; :func:`check_field_scope` answers that case before consulting this declaration. A pack without an
@@ -165,23 +214,25 @@ def field_scopes(pack):
         return {name: "off" for name in names}
     scopes = {name: "varying" for name in names}
     channels = (pack.meta.get("compression") or {}).get("channels") or {}
-    src = (channels.get("susceptibility_grid") or {}).get("source") or {}
-    if src.get("kind") != "hollow_cylinder" or not src.get("inner_radii"):
+    source = _isolated_source((channels.get("susceptibility_grid") or {}).get("source") or {})
+    if source is None:
         return scopes
-    inner = sorted(float(r) for r in src["inner_radii"])
-    magnetic = {p.get("name") for p in (sub.get("pools") or []) if p.get("susceptibility") is not None}
+    centre, r_in, r_out = source
+    magnetic = [i for i, p in enumerate(sub.get("pools") or []) if p.get("susceptibility") is not None]
     walls = sub.get("walls") or []
     for wall in walls:
-        surface = wall.get("surface") or {}
-        if surface.get("kind") != "cylinder" or not _same_radii(_surface_radii(surface), inner):
+        if not _is_this_cylinder(wall, centre, r_in):
             continue
         inside, outside = wall.get("inside_pool"), wall.get("outside_pool")
-        if inside is None or outside is None or not (0 <= inside < len(names)) or not (0 <= outside < len(names)):
+        if not all(isinstance(i, int) and 0 <= i < len(names) for i in (inside, outside)) or inside == outside:
             continue
-        if names[outside] not in magnetic:
+        if magnetic != [outside] or inside in magnetic or not _impermeable_unbinding(wall):
             continue
-        bounding = [w for w in walls if w.get("inside_pool") == inside or w.get("outside_pool") == inside]
-        if not bounding or any(not _impermeable_unbinding(w) for w in bounding):
+        if [w for w in walls if inside in (w.get("inside_pool"), w.get("outside_pool"))] != [wall]:
+            continue
+        sheath_walls = [w for w in walls if w is not wall and outside in (w.get("inside_pool"), w.get("outside_pool"))]
+        if len(sheath_walls) != 1 or sheath_walls[0].get("inside_pool") != outside \
+                or not _is_this_cylinder(sheath_walls[0], centre, r_out):
             continue
         scopes[names[inside]] = "uniform"
     return scopes
@@ -208,29 +259,11 @@ def _surface_spheres(surface):
     return []
 
 
-def _box_invariant_about(box_min, box_max, axis, line_point):
-    """Whether the domain box is invariant under rotations about the line through ``line_point`` along the unit
-    ``axis``: the axis parallel to a box axis, the cross-section perpendicular to it square, and the box centred on
-    the axis line."""
-    lo = np.asarray(box_min, np.float64)
-    hi = np.asarray(box_max, np.float64)
+def _axis_along_box(axis):
+    """The index of the box axis the unit ``axis`` is parallel to, else ``None``."""
     a = np.asarray(axis, np.float64)
-    p = np.asarray(line_point, np.float64)
-    if lo.shape != (3,) or hi.shape != (3,) or a.shape != (3,) or p.shape != (3,):
-        return False
-    if not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi)) and np.all(np.isfinite(a)) and np.all(np.isfinite(p))):
-        return False
-    if np.any(lo >= hi):
-        return False
     k = int(np.argmax(np.abs(a)))
-    if abs(abs(a[k]) - 1.0) > 1e-9:
-        return False
-    others = [i for i in range(3) if i != k]
-    centre = (lo + hi) / 2.0
-    d = centre - p
-    if np.linalg.norm(d - (d @ a) * a) > 1e-12 * max(1.0, float(np.abs(hi - lo).max())):
-        return False
-    return math.isclose(hi[others[0]] - lo[others[0]], hi[others[1]] - lo[others[1]], rel_tol=1e-9, abs_tol=0.0)
+    return k if abs(abs(a[k]) - 1.0) <= 1e-9 else None
 
 
 def _strictly_inside(box_min, box_max, lo, hi):
@@ -245,9 +278,12 @@ def symmetry(pack):
 
     ``("axial", a)`` when every wall is a cylinder coaxial with the unit axis ``a`` (parallel axes, all instance
     centres on one line along ``a``), every wall is impermeable and non-binding, the seeding is
-    ``uniform_by_volume``, and the domain box is invariant under rotations about that axis line (``a`` along a box
-    axis, the perpendicular cross-section square, the box centred on the line); with no walls, free diffusion in a
-    box invariant about the frame axis. ``("full",)`` when every wall is a sphere with one common centre, every
+    ``uniform_by_volume``, every seeded pool lies inside a wall (the walkers never reach the domain box), and every
+    cylinder lies strictly inside the box across its axis, with ``a`` along a box axis. A box the walkers can reach
+    is NOT accepted, however square: a reflecting or periodic square has quarter-turn symmetry only, and an average
+    over a continuous azimuth needs invariance at every angle. So free diffusion in a box (no walls) declares no
+    symmetry. ``a`` is in the substrate's canonical frame (the frame the spec's surfaces are written in); a read
+    expresses it in its own frame with :func:`read_axis`. ``("full",)`` when every wall is a sphere with one common centre, every
     seeded pool lies inside a wall (so the domain box is unreachable), all walls are impermeable and non-binding,
     the seeding is ``uniform_by_volume``, and every sphere lies strictly inside the box. Anything else — mixed or
     non-coaxial surfaces, permeable or binding walls, explicit seeding positions, an asymmetric box, no embedded
@@ -316,23 +352,21 @@ def symmetry(pack):
             return None
         if a0 @ np.asarray(frame_axis, np.float64) < 0:
             a0 = -a0
-        if not _box_invariant_about(box_min, box_max, a0, c0):
+        k = _axis_along_box(a0)
+        if k is None:
             return None
+        # every seeded pool inside a wall, so the box is unreachable, and every cylinder clear of the box
+        for p in seeded:
+            if not any(w.get("inside_pool") == p for w in walls):
+                return None
+        cylinders = [pair for s in surfs for pair in _surface_cylinders(s)]
+        if len(cylinders) != len(centres):
+            return None
+        lo, hi = np.asarray(box_min, np.float64), np.asarray(box_max, np.float64)
+        for i in (j for j in range(3) if j != k):
+            if not all(lo[i] < c[i] - r and c[i] + r < hi[i] for c, r in cylinders):
+                return None
         return ("axial", tuple(float(x) for x in a0))
-    if not surfs:
-        # no walls: free diffusion in the box — axial about a box axis with a square cross-section through the centre
-        frame_axis = (sub.get("frame") or {}).get("axis")
-        if frame_axis is None:
-            return None
-        frame = np.asarray(frame_axis, np.float64)
-        n = np.linalg.norm(frame)
-        if frame.shape != (3,) or not np.all(np.isfinite(frame)) or n == 0.0:
-            return None
-        frame = frame / n
-        centre = (np.asarray(box_min, np.float64) + np.asarray(box_max, np.float64)) / 2.0
-        if _box_invariant_about(box_min, box_max, frame, centre):
-            return ("axial", tuple(float(x) for x in frame))
-        return None
     return None
 
 
@@ -394,10 +428,11 @@ def check_field_scope(pack, waveform, *, compartment=None, what="this read", **r
 # --------------------------------------------------------------------------- the error bar
 
 
-def _bernstein_part(x, delta):
-    """The Maurer–Pontil empirical-Bernstein bound on the mean of i.i.d. ``x`` in [0, 1] (walker axis first):
-    with probability >= 1 - delta, ``|mean - E mean| <= sqrt(2 var ln(2/delta) / n) + 7 ln(2/delta) / (3 (n-1))``,
-    ``var`` the unbiased sample variance (Maurer & Pontil, COLT 2009)."""
+def _bernstein_tail(x, delta):
+    """The one-sided Maurer–Pontil empirical-Bernstein radius for the mean of i.i.d. ``x`` in [0, 1] (walker axis
+    first): with probability >= 1 - delta, ``E mean - mean <= sqrt(2 var ln(2/delta) / n) + 7 ln(2/delta) / (3 (n-1))``
+    (and the same for ``mean - E mean``), ``var`` the unbiased sample variance (Theorem 4, Maurer & Pontil, COLT
+    2009; the theorem is ONE-sided, so ``delta`` is the failure budget of one tail)."""
     n = x.shape[0]
     var = x.var(axis=0, ddof=1)
     log = math.log(2.0 / delta)
@@ -415,10 +450,13 @@ def ensemble(w, f, *, norm=None, bernstein=None):
     values.
 
     ``bernstein`` gives the confidence ``delta`` (0 < delta < 1) for an empirical-Bernstein bound on the error of
-    the mean, proved for i.i.d. per-walker values bounded by 1 in modulus (Maurer & Pontil, COLT 2009, applied to
-    the real and imaginary parts each scaled to [0, 1] at delta/2; the bound is their sum, bounding the modulus of
-    the complex error). It is refused by name when the weights are not all equal (the bound is proved for the
-    unweighted mean) or any ``|f| > 1``; ``bound`` is ``None`` when ``bernstein`` is None."""
+    the returned ``value``, proved for the UNWEIGHTED mean of i.i.d. per-walker values whose real and imaginary parts
+    lie in [-1, 1] (Maurer & Pontil, COLT 2009, Theorem 4, one-sided: each of the four tails — the real and the
+    imaginary part, above and below, each scaled to [0, 1] — is taken at ``delta / 4``, so by the union bound the
+    modulus of the complex error is within the sum of the two component radii with probability >= 1 - delta). The
+    bound must describe the quantity returned, so it is refused by name unless ``value`` IS the plain mean of ``f``:
+    the weights all equal and ``norm`` their sum; and unless ``f`` is finite with ``|f| <= 1``. ``bound`` is ``None``
+    when ``bernstein`` is None."""
     w = np.asarray(w, np.float64)
     f = np.asarray(f)
     if w.ndim != 1 or f.ndim < 1 or f.shape[0] != w.shape[0]:
@@ -426,8 +464,8 @@ def ensemble(w, f, *, norm=None, bernstein=None):
     if not np.all(np.isfinite(w)) or np.any(w < 0):
         raise ValueError("ensemble: the weights are finite and non-negative")
     total = float(w.sum()) if norm is None else float(norm)
-    if not total > 0.0:
-        raise ValueError("ensemble: the normaliser is not positive, so the mean is not a signal")
+    if not (math.isfinite(total) and total > 0.0):
+        raise ValueError("ensemble: the normaliser is not finite and positive, so the mean is not a signal")
     shape = (w.shape[0],) + (1,) * (f.ndim - 1)
     wf = w.reshape(shape)
     value = (wf * f).sum(axis=0) / total
@@ -442,10 +480,19 @@ def ensemble(w, f, *, norm=None, bernstein=None):
         if not np.all(w == w[0]):
             raise ValueError("ensemble: the empirical-Bernstein bound is proved for the unweighted mean of i.i.d. "
                              "values; these weights are not all equal — pass bernstein=None")
-        if np.any(np.abs(f) > 1.0 + 1e-9):
+        if not math.isclose(total, float(w.sum()), rel_tol=1e-12, abs_tol=0.0):
+            raise ValueError(f"ensemble: the empirical-Bernstein bound describes the plain mean of the values, but the "
+                             f"returned value is divided by norm={total!r}, not by the weights' sum {float(w.sum())!r}, "
+                             f"so it is a different quantity — pass bernstein=None, or norm=None")
+        if not np.all(np.isfinite(f)):
+            raise ValueError("ensemble: the empirical-Bernstein bound requires finite per-walker values")
+        if np.any(np.abs(f) > 1.0 + 1e-12):
             raise ValueError("ensemble: the empirical-Bernstein bound requires per-walker values with |f| <= 1")
-        half = delta / 2.0
-        bound = 2.0 * (_bernstein_part((f.real + 1.0) / 2.0, half) + _bernstein_part((f.imag + 1.0) / 2.0, half))
+        tail = delta / 4.0
+        # the bound holds for values in [-1, 1]; the 1e-12 of roundoff admitted above is clipped, not scaled
+        re = np.clip((f.real + 1.0) / 2.0, 0.0, 1.0)
+        im = np.clip((f.imag + 1.0) / 2.0, 0.0, 1.0)
+        bound = 2.0 * (_bernstein_tail(re, tail) + _bernstein_tail(im, tail))
     return value, se, bound
 
 
@@ -481,38 +528,57 @@ def _read_norm(w, ew, compartment):
     return norm
 
 
-def _symmetry_axis(sym, axis, what, frame_axis):
-    """The axis an axial read uses, gated on the declared symmetry: a given axis must be parallel to the declared
-    one; a missing axis takes the declared one (the substrate frame's axis under a full symmetry)."""
+def _unit(v, what, axis):
+    a = np.asarray(v, np.float64)
+    n = float(np.linalg.norm(a)) if a.shape == (3,) and np.all(np.isfinite(a)) else float("nan")
+    if not n > 0.0:
+        raise ValueError(f"{what}: the axis is a finite non-zero 3-vector, got {axis!r}")
+    return a / n
+
+
+def read_axis(pack, axis, orientation=None):
+    """``axis`` (a vector in the substrate's canonical frame, the frame :func:`symmetry` states its axis in) written in
+    the frame the phase vectors of a read are in.
+
+    The pack's positions are stored in its substrate frame ``F`` (``d_stored = F d_canonical``,
+    :attr:`ReplayPack.substrate_frame`), and a read without ``orientation`` applies the gradient to the stored
+    coordinates: its phase vectors are in the stored frame, ``F axis``. A read with ``orientation`` poses the
+    specimen in the lab: its gradient is the lab's, ``G_stored = R^T G_lab`` with ``R`` =
+    :meth:`ReplayPack.pose_rotation`, so its phase vectors are in the lab frame, ``R F axis``."""
+    a = np.asarray(pack.substrate_frame, np.float64) @ _unit(axis, "read_axis", axis)
+    if orientation is not None:
+        a = np.asarray(pack.pose_rotation(orientation), np.float64) @ a
+    return a
+
+
+def _symmetry_axis(sym, axis, what, declared, frame_axis):
+    """The axis an axial read uses, in the frame of the phase vectors, gated on the declared symmetry: ``declared`` is
+    the declared axial axis written in that frame (``None`` under a full symmetry) and ``frame_axis`` the substrate
+    frame's axis in it. A given axis (in that frame) must be parallel to the declared one; a missing axis takes the
+    declared one (the substrate frame's axis under a full symmetry)."""
     if axis is None:
         if sym is None:
             raise ValueError(f"{what}: the pack declares no symmetry (symmetry() is None), so no orientation average "
                              "is allowed")
         if sym[0] == "axial":
-            return np.asarray(sym[1], np.float64)
+            return declared
         if frame_axis is None:
             raise ValueError(f"{what}: the pack declares full rotational symmetry but no substrate frame axis, so "
                              "the average's axis is undeclared")
-        return np.asarray(frame_axis, np.float64)
-    a = np.asarray(axis, np.float64)
-    if a.shape != (3,) or not np.all(np.isfinite(a)):
-        raise ValueError(f"{what}: the axis is a finite 3-vector, got {axis!r}")
-    n = np.linalg.norm(a)
-    if n == 0.0:
-        raise ValueError(f"{what}: the axis is not zero, got {axis!r}")
-    a = a / n
+        return frame_axis
+    a = _unit(axis, what, axis)
     if sym is None:
         raise ValueError(f"{what}: the pack declares no symmetry (symmetry() is None), so the average about "
                          f"{tuple(float(x) for x in a)} is not allowed")
-    if sym[0] == "axial" and abs(abs(float(a @ np.asarray(sym[1], np.float64))) - 1.0) > 1e-9:
-        raise ValueError(f"{what}: the pack declares axial symmetry about {sym[1]}, not about "
-                         f"{tuple(float(x) for x in a)}")
+    if sym[0] == "axial" and abs(abs(float(a @ declared)) - 1.0) > 1e-9:
+        raise ValueError(f"{what}: the pack declares axial symmetry about {tuple(float(x) for x in declared)} in the "
+                         f"read's frame, not about {tuple(float(x) for x in a)}")
     return a
 
 
 def _frame_axis(pack):
-    """The substrate frame's declared axis, unit length; ``None`` when the pack declares none or declares a
-    degenerate one — a missing axis is not z, so the caller refuses by name where it needs one."""
+    """The substrate frame's declared axis in the stored frame, unit length; ``None`` when the pack declares none or
+    declares a degenerate one — a missing axis is not z, so the caller refuses by name where it needs one."""
     sub = pack.meta.get("substrate") or {}
     axis = (sub.get("frame") or {}).get("axis")
     if axis is None:
@@ -521,7 +587,30 @@ def _frame_axis(pack):
     n = np.linalg.norm(a)
     if a.shape != (3,) or not np.all(np.isfinite(a)) or n == 0.0:
         return None
-    return a / n
+    return np.asarray(pack.frame_axis, np.float64)
+
+
+def _check_orbit_selection(compartment, read, what):
+    """An orbit average replaces each walker's read by its average over the orbit, which keeps the expectation only
+    where the selected walker ensemble — with its weights — is itself invariant under the orbit. A pool, selected by
+    id, is (the declared symmetry makes every pool a union of orbits); an arbitrary walker mask or caller weights are
+    not, and are refused by name."""
+    if compartment is not None and np.asarray(compartment).dtype == bool:
+        raise ValueError(f"{what}: a boolean walker mask selects an arbitrary subset of walkers, which need not be "
+                         "invariant under the orbit, so the orbit average would not keep the expectation; select a "
+                         "pool by id, or read walker_phases for the mask")
+    if read.get("weights") is not None:
+        raise ValueError(f"{what}: caller weights= make the weighted ensemble non-invariant under the orbit; read "
+                         "walker_phases for them")
+
+
+def _orbit_frame(pack, sym, axis, what, orientation):
+    """The axis of an axial read in the phase vectors' frame, from :func:`_symmetry_axis`."""
+    declared = None if sym is None or sym[0] != "axial" else read_axis(pack, sym[1], orientation)
+    fa = _frame_axis(pack)
+    if fa is not None and orientation is not None:
+        fa = np.asarray(pack.pose_rotation(orientation), np.float64) @ fa
+    return _symmetry_axis(sym, axis, what, declared, fa)
 
 
 def axial_read(pack, build, bvalues, polar_angle, *, axis=None, compartment=None, bernstein=None, **read):
@@ -532,13 +621,15 @@ def axial_read(pack, build, bvalues, polar_angle, *, axis=None, compartment=None
 
     Gated twice, in order: :func:`check_field_scope` refuses a read whose reached compartments are not all declared
     ``"uniform"`` (naming them and their scopes), then the pack's declared :func:`symmetry` must allow the average —
-    ``axis`` defaults to the declared axis and an explicit axis must be parallel to it; a pack declaring no symmetry
-    is refused by name. ``build``, ``bvalues``, ``compartment`` and the read knobs are :func:`phase_vectors`'.
+    ``axis`` defaults to the declared axis and an explicit axis must be parallel to it, both in the frame of the phase
+    vectors (the stored frame, or the lab frame under ``orientation=``: :func:`read_axis`); a pack declaring no symmetry
+    is refused by name. ``build``, ``bvalues``, ``compartment`` and the read knobs are :func:`phase_split`'.
     Needs scipy (the ``pose`` extra) for J0."""
-    w, ew, M, Phi = phase_vectors(pack, build, bvalues, compartment=compartment, **read)
+    _check_orbit_selection(compartment, read, "axial_read")
+    w, ew, M, Phi = phase_split(pack, build, bvalues, compartment=compartment, **read)
     b = np.asarray(bvalues, np.float64).reshape(-1)
     sym = symmetry(pack)
-    a = _symmetry_axis(sym, axis, "axial_read", _frame_axis(pack))
+    a = _orbit_frame(pack, sym, axis, "axial_read", read.get("orientation"))
     theta = np.asarray(polar_angle, np.float64)
     if not np.all(np.isfinite(theta)):
         raise ValueError("axial_read: the polar angle is not finite")
@@ -571,9 +662,10 @@ def full_read(pack, build, bvalues, *, compartment=None, bernstein=None, **read)
 
     Gated like :func:`axial_read`, but the sphere average is valid only under a declared FULL rotational symmetry:
     on an axially symmetric pack it would read the powder mean, not the signal at the row's direction, and is
-    refused by name. ``build``, ``bvalues``, ``compartment`` and the read knobs are :func:`phase_vectors`'.
+    refused by name. ``build``, ``bvalues``, ``compartment`` and the read knobs are :func:`phase_split`'.
     Runs on numpy alone (the sinc needs no scipy)."""
-    w, ew, M, Phi = phase_vectors(pack, build, bvalues, compartment=compartment, **read)
+    _check_orbit_selection(compartment, read, "full_read")
+    w, ew, M, Phi = phase_split(pack, build, bvalues, compartment=compartment, **read)
     b = np.asarray(bvalues, np.float64).reshape(-1)
     sym = symmetry(pack)
     if sym is None or sym[0] != "full":
@@ -596,7 +688,7 @@ def full_read(pack, build, bvalues, *, compartment=None, bernstein=None, **read)
     return OrbitResult(np.asarray(values), np.asarray(ses, np.float64), bound, "full-orbit", reason)
 
 
-def phase_vectors(pack, build, bvalues, **read):
+def phase_split(pack, build, bvalues, **read):
     """``(w, ew, M, Phi)``: the walkers' weights and effective weights (:meth:`ReplayPack.walker_phases`), the
     gradient-only phase vectors ``M`` ``(n_w, n_b, 3)`` of the encoding ``build`` makes at each of ``bvalues``, and
     the per-walker field phases ``Phi`` ``(n_w, n_b)`` — ``None`` when the read carries no field term, so that
@@ -622,11 +714,11 @@ def phase_vectors(pack, build, bvalues, **read):
     refused by :attr:`ReplayPack.susceptibility_field`, as every replay route refuses it."""
     b = np.asarray(bvalues, np.float64).reshape(-1)
     if b.size == 0 or not np.all(np.isfinite(b)):
-        raise ValueError("phase_vectors: the b-values are a non-empty list of finite numbers")
+        raise ValueError("phase_split: the b-values are a non-empty list of finite numbers")
     compartment = read.pop("compartment", None)
     dirs = np.tile(np.eye(3), (b.size, 1))
     wf = build(dirs, np.repeat(b, 3))
-    scopes = check_field_scope(pack, wf, compartment=compartment, what="phase_vectors", **read)
+    scopes = check_field_scope(pack, wf, compartment=compartment, what="phase_split", **read)
     w, ew, phi_on = pack.walker_phases(wf, compartment=compartment, **read)
     phi_on = np.asarray(phi_on, np.float64).reshape(phi_on.shape[0], b.size, 3)
     if scopes is None:
@@ -637,7 +729,7 @@ def phase_vectors(pack, build, bvalues, **read):
     if tissue is not None:
         from dmipy_replay.spec.tissue import Tissue
         if not isinstance(tissue, Tissue):
-            raise ValueError(f"phase_vectors: the tissue is a Tissue record whose chi can be zeroed for the "
+            raise ValueError(f"phase_split: the tissue is a Tissue record whose chi can be zeroed for the "
                              f"field-free contraction, got {tissue!r}")
         off["tissue"] = dataclasses.replace(tissue, chi_iso=None, chi_aniso=0.0)
     off.pop("modes", None)
@@ -645,3 +737,40 @@ def phase_vectors(pack, build, bvalues, **read):
     M = np.asarray(phi_off, np.float64).reshape(phi_off.shape[0], b.size, 3)
     Phi = (phi_on - M).mean(axis=2)
     return w, ew, M, Phi
+
+
+def phase_vectors(pack, build, bvalues, **read):
+    """``(w, ew, M)``: the walkers' weights and effective weights (:meth:`ReplayPack.walker_phases`) and the phase
+    vectors ``M`` ``(n_w, n_b, 3)`` of the encoding ``build`` makes at each of ``bvalues``.
+
+    ``build(directions, bvalues)`` returns a waveform (or a sequence holding one) of one row per direction and
+    b-value, e.g. ``lambda d, b: pgse(d, delta, Delta, bvalues=b)``; it is called ONCE with the x, y and z unit
+    directions at every b-value (b-major rows), so the three phases of one b are the same time profile at the same
+    amplitude, and ``n . M`` is the phase of any direction at that b. ``read`` is passed to ``walker_phases``
+    (``tol=``, ``K=``, ``tissue=`` ...). ``M`` is in the frame of the read's gradient: the stored frame, or the lab
+    frame when ``orientation=`` poses the specimen (:func:`read_axis`).
+
+    Restriction: ``M`` by linearity holds for the gradient term only. A susceptibility-field term (the pack's field
+    with a tissue chi and a scanner B0, on a read that does not refocus it, e.g. a gradient echo) is the same for every
+    direction, so ``n . M`` would carry it ``sum(n)`` times instead of once; such a read is refused by name
+    (:meth:`~dmipy_replay.replay.replay.ReplayPack.field_term_active`), whatever the pack declares. A refocused read
+    (a spin echo) has no field term and is served. The return is the three-tuple it has always been; the
+    field-active reads of a compartment declared uniform are :func:`phase_split`'s, which returns the field phase as
+    a fourth item."""
+    b = np.asarray(bvalues, np.float64).reshape(-1)
+    if b.size == 0 or not np.all(np.isfinite(b)):
+        raise ValueError("phase_vectors: the b-values are a non-empty list of finite numbers")
+    dirs = np.tile(np.eye(3), (b.size, 1))
+    wf = build(dirs, np.repeat(b, 3))
+    kw = {k: read[k] for k in _FIELD_TERM_KEYS if k in read}
+    kw.setdefault("compartment", None)
+    if pack.field_term_active(wf, **kw):
+        raise ValueError(
+            "phase_vectors: this read carries a susceptibility-field term (the pack's field, the tissue's chi and the "
+            "scanner's B0, not refocused by the sequence). It is the same for every gradient direction, so the phase "
+            "vector M assembled from the x, y, z phases would carry it sum(n) times instead of once and n . M would not be "
+            "the phase of a gradient along n; read walker_phases / walker_signals per direction, use a read that "
+            "refocuses the field (a spin echo) or leaves it inactive, or use phase_split, which separates the field "
+            "phase where the compartments are declared uniform")
+    w, ew, phi = pack.walker_phases(wf, **read)
+    return w, ew, np.asarray(phi, np.float64).reshape(phi.shape[0], b.size, 3)
