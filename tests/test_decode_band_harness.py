@@ -142,3 +142,10 @@ def test_every_host_keeps_at_least_two_cases_running(monkeypatch):
     running = [n for n in module.SETTINGS if module._skip_reason(n) is None]
     assert len(running) >= 2 and {"openblas_nehalem", "openblas_sandybridge"} <= set(running)
     assert module._skip_reason("numpy_dispatch_off").startswith("decode_band_no_avx512: numpy_dispatch_off: ")
+
+
+def test_cpu_flags_reads_a_cpuinfo_file(tmp_path):
+    info = tmp_path / "cpuinfo"
+    info.write_text("processor\t: 0\nmodel name\t: Test\nflags\t\t: fpu avx2 fma\n\nprocessor\t: 1\nflags\t: fpu\n")
+    assert cpu_flags(str(info)) == {"fpu", "avx2", "fma"}
+    assert cpu_flags(str(tmp_path / "absent")) is None
