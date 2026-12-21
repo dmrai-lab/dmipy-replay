@@ -304,9 +304,43 @@ def axial_orbit(M, polar_angle, *, axis):
     return _axial_average(np.cos(theta) * M_a, np.sin(theta) * M_perp)
 
 
-def _axial_average(phase, radius):
+def _axial_average(phase, radius, *, j0=None):
     """Average exp(i phase) over a sinusoidal phase modulation of amplitude radius."""
-    return np.exp(1j * phase) * need("scipy.special").j0(radius)
+    if j0 is None:
+        j0 = need("scipy.special").j0
+    return np.exp(1j * phase) * j0(radius)
+
+
+# The 32 midpoints of a quarter circle represent 128 equally spaced points on the full orbit by reflection.
+_J0_NODES = np.cos((np.arange(32) + 0.5) * (np.pi / 64))
+
+
+def _numpy_j0(radius):
+    """J0 for the default replay without importing the optional SciPy extra.
+
+    Up to 32 radians, integrate the periodic cosine on a 128-point grid. Its first alias is of order 128,
+    whose Fourier coefficient is bounded by (x / 2)**128 / 128!. Above 32 use the Hankel expansion through
+    order 18 in 1/x. At the join its first omitted term is below floating-point roundoff.
+    """
+    x = np.abs(np.asarray(radius, np.float64))
+    out = np.empty_like(x)
+    small = x <= 32.0
+    low = x[small]
+    quadrature = np.zeros_like(low)
+    for node in _J0_NODES:
+        quadrature += np.cos(low * node)
+    out[small] = quadrature / _J0_NODES.size
+
+    high = x[~small]
+    term = np.ones_like(high, dtype=np.complex128)
+    series = term.copy()
+    for n in range(1, 19):
+        term *= (-(2 * n - 1)**2 * 1j / (8 * n)) / high
+        series += term
+    # Expand cos(x - pi/4) and sin(x - pi/4) to preserve argument reduction at large x.
+    c, s = np.cos(high), np.sin(high)
+    out[~small] = ((c + s) * series.real - (s - c) * series.imag) / (np.sqrt(np.pi) * np.sqrt(high))
+    return out
 
 
 # --------------------------------------------------------------------------- the declared structure

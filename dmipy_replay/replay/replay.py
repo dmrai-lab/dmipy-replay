@@ -1336,13 +1336,9 @@ class ReplayPack:
             contrasts = np.concatenate((parallel, G - parallel, np.cross(axis, G)), axis=0)
             fixed, cosine, sine = np.split(_band_phase(dict(P, G_eff_wf=contrasts, projections={})), 3, axis=1)
             field = self._walker_field_phase(P, waveform)
-            try:
-                averaged = orbit._axial_average(fixed if field is None else fixed + field, np.hypot(cosine, sine))
-            except ImportError as exc:
-                if not automatic:
-                    raise ImportError(f"{requested}: {exc}") from exc
-            else:
-                return "axial-orbit", P, averaged * P["voxel"]
+            averaged = orbit._axial_average(fixed if field is None else fixed + field, np.hypot(cosine, sine),
+                                            j0=orbit._numpy_j0)
+            return "axial-orbit", P, averaged * P["voxel"]
         if fod is None and sym[0] == "full" and requested in ("auto", "full-orbit"):
             _, profile, collinear = _gradient_profiles(G)
             if collinear.all():

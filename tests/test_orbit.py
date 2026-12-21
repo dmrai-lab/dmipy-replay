@@ -75,6 +75,13 @@ def test_axial_orbit_matches_azimuth_quadrature():
             assert np.max(np.abs(got - want)) < QUADRATURE_TOL, (axis, theta)
 
 
+def test_default_axial_orbit_kernel_agrees_with_azimuth_quadrature():
+    radii = np.array([0.0, 1e-6, 1.0, 2.4, 17.0, 31.999, 32.0, 32.001, 50.0, 100.0, 300.0])
+    angles = np.arange(4096) * (2 * np.pi / 4096)
+    expected = np.cos(radii[:, None] * np.cos(angles)).mean(axis=1)
+    np.testing.assert_allclose(orbit._numpy_j0(radii), expected, atol=1e-14, rtol=0)
+
+
 def test_axial_orbit_pieces_each_have_their_own_check():
     """Both factors on their own, so that no single quadrature has to carry a plant: the phase ``exp(i cos(theta) M_a)``
     is the whole read when ``M`` lies along the axis; ``J0(sin(theta) |M_perp|)`` is the whole read (real) when it is
