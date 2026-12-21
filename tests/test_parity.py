@@ -1,6 +1,6 @@
 """Every scenario of ``scenarios.py`` replayed here against its record (``data/reference.json``, ``data/reference.npz``).
 
-The record is dmipy-sim's own replay of the same pack, taken at dmipy-sim ``8d7b97f`` and frozen, for every scenario
+The record is dmipy-sim's direct walker replay of the same pack, taken at dmipy-sim ``8d7b97f`` and frozen, for every scenario
 except those listed under ``client_scenarios``: the code is the same code, so the numbers are the same to rounding. The
 scenarios under ``client_scenarios`` build a ramped sequence whose samples this client's builders lay out differently
 from the sim's at that commit (every sample whose mid-step lies inside a ramped lobe's span is kept, so no step exceeds
@@ -29,8 +29,20 @@ def _pack(key):
     return _PACKS[key]
 
 
+@pytest.fixture
+def naive_replay(monkeypatch):
+    """Keep the shared scenarios on the estimator used by the frozen reference."""
+    replay = dr.ReplayPack.replay
+
+    def direct(pack, waveform, **read):
+        read.setdefault("estimator", "naive")
+        return replay(pack, waveform, **read)
+
+    monkeypatch.setattr(dr.ReplayPack, "replay", direct)
+
+
 @pytest.mark.parametrize("name,key,fn", SCENARIOS, ids=[s[0] for s in SCENARIOS])
-def test_matches_sim(name, key, fn):
+def test_matches_sim(name, key, fn, naive_replay):
     if name in INDEX["failed"]:
         with pytest.raises(Exception) as e:
             fn(NS, _pack(key))
