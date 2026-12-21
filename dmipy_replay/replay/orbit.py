@@ -135,7 +135,7 @@ def _axial_step_cost(G, dt, edges):
     return np.column_stack([np.zeros(G.shape[0]), np.cumsum(GAMMA**2 * area**2 / widths, axis=1)])
 
 
-def _axial_run_cost(arrays, column, D, cost, event_t0, step):
+def _axial_run_cost(arrays, column, D, cost, step, *, event_clock_offset: float):
     from .compression import _occupancy_runs
 
     runs = _occupancy_runs(arrays, column)
@@ -147,7 +147,7 @@ def _axial_run_cost(arrays, column, D, cost, event_t0, step):
     offsets, times, labels, _ = runs
     if np.any((labels < 0) | (labels >= len(D))):
         raise ValueError("axial_diffusion: a compartment label has no declared diffusivity D")
-    index = (times - event_t0) / step
+    index = (times - event_clock_offset) / step
     start = np.rint(index).astype(np.int64)
     if (np.any(np.diff(offsets) < 1) or np.any(start < 0) or np.any(start >= cost.shape[1])
             or np.any(np.abs(index - start) > 1e-7) or np.any(start[offsets[:-1]] != 0)):
@@ -199,8 +199,8 @@ def _axial_factor(meta, P, waveform, *, field_active):
         edges = t0 + np.arange(steps + 1) * step
         cost = _axial_step_cost(G, dt, edges)
         # A standalone window resets the waveform clock and retains the parent C1 clock: one map for both readers.
-        event_t0 = window_event_t0(seg.meta, t0, T)
-        exponent += _axial_run_cost(seg.arrays, column, D, cost, event_t0, step)
+        exponent += _axial_run_cost(seg.arrays, column, D, cost, step,
+                                   event_clock_offset=window_event_t0(seg.meta, t0, T))
     return np.exp(-exponent)
 
 

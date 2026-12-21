@@ -539,13 +539,13 @@ def decode_occupancy(arrays, meta):
     return {d["name"]: occupancy_events(arrays, d) for d in meta["columns"]}
 
 
-def occupancy_at(arrays, column, times):
-    """The labels of every walker at each of ``times`` (s, on the walk's clock), ``(N_w, len(times))``: a column
-    READ AT INSTANTS (the dense oracle) -- never a stored form, and never the occupancy over an interval, which is
-    :func:`occupancy_pieces` (RPK.md 9.5.7: the integral of a rate over an interval is the sum of each label's rate
-    times its overlap with the interval)."""
+def occupancy_at(arrays, column, times, *, event_clock_offset: float):
+    """The labels of every walker at each acquisition time, ``(N_w, len(times))``. Adding ``event_clock_offset`` (s)
+    to the acquisition times puts them on the stored event clock. See :func:`occupancy_pieces` for interval averages."""
     from .events import events_at_instants
     start, ev = occupancy_events(arrays, column)
+    if event_clock_offset != 0.0:
+        times = np.asarray(times, np.float64) + event_clock_offset
     return events_at_instants(ev, start, times)
 
 
@@ -868,14 +868,15 @@ def window_event_t0(meta, t0, T):
     acquisition clock at zero while its tensors keep the parent's event times, so its opening sits at
     ``index * T`` on the event clock, ``index`` the window's index in the parent (``provenance.window``). A pack
     that carries no window record reads on one clock and its opening is ``t0``. Every reader that mixes stored event
-    times with an acquisition clock converts through this one map: the axial factor's physics-step grid and the
-    relaxation runs alike, so a standalone window and the same window read through its parent agree."""
+    times with an acquisition clock converts through this map. The offset to add to acquisition times is the
+    returned instant minus ``t0``. On a physics-step grid relative to the window opening, the offset is the
+    returned instant itself."""
     window = (meta.get("provenance") or {}).get("window")
     return float(t0) if window is None else int(window["index"]) * float(T)
 
 
 def relaxation_logweight_runs(arrays, column, T2_per_comp, T1_per_comp, chi, active, *, t0=0.0, t1,
-                              bound_column=None, T2_b=None, T1_b=None, event_t0=None):
+                              event_clock_offset: float, bound_column=None, T2_b=None, T1_b=None):
     """The per-walker relaxation log-weight over the window ``[t0, t1]`` from a C1 column's stored form, exact in time
     (RPK.md 9.5.7): a static column is one run per walker, an events column a run per entry from its instant to the
     next entry's (the last to ``t1``), and the log-weight is ``-sum_runs (r2(label) [chi(t_b) - chi(t_a)] +
@@ -885,10 +886,8 @@ def relaxation_logweight_runs(arrays, column, T2_per_comp, T1_per_comp, chi, act
     when nothing crosses; no grid, no ``dt``.
 
     The bounds ``t0``/``t1`` and the gates are on the acquisition's own clock; the stored event times are on the
-    parent walk's event clock (:func:`window_event_t0`). ``event_t0`` is that clock's instant of the window's
-    opening -- the value :func:`window_event_t0` returns for the window -- and the stored times read
-    ``t - (event_t0 - t0)`` on the bounds' clock. None (the default) states the two clocks coincide, as they do for
-    every window of a whole pack.
+    parent walk's event clock. Subtract ``event_clock_offset`` (s), the opening from :func:`window_event_t0`
+    minus ``t0``, to evaluate stored events on the acquisition clock. The offset is zero for whole-pack reads.
 
     With ``bound_column`` (the C1 ``bound`` occupancy, RPK.md 5.3) the runs are those of the joint occupancy -- an entry
     at every instant either column changes -- and the rate of a run with bound occupancy ``b`` and geometric label ``g``
@@ -898,14 +897,13 @@ def relaxation_logweight_runs(arrays, column, T2_per_comp, T1_per_comp, chi, act
     name = column["name"]
     invT2, invT1 = _rates(T2_per_comp), _rates(T1_per_comp)
     lon = lambda t: active(t) - chi(t)
-    shift = None if event_t0 is None else float(event_t0) - float(t0)
     if bound_column is not None:
         if T2_b is None or T1_b is None:
             raise ValueError("the bound column's runs need T2_b and T1_b")
         rb2, rb1 = float(_rates([T2_b])[0]), float(_rates([T1_b])[0])
         w, t, g, b = _joint_runs(arrays, column, bound_column)
-        if shift is not None:
-            t = t - shift
+        if event_clock_offset != 0.0:
+            t = t - event_clock_offset
         if np.any((b != 0) & (b != 1)):
             raise ValueError("the bound column's occupancy is 0 or 1 (RPK.md 5.3)")
         n_w = int(w[-1]) + 1 if w.size else 0
@@ -925,8 +923,8 @@ def relaxation_logweight_runs(arrays, column, T2_per_comp, T1_per_comp, chi, act
     if column["kind"] != "events":
         raise ValueError(f"C1 column {name!r} is stored as {column['kind']!r}, which this build does not read")
     off_, t, lab, w = _occupancy_runs(arrays, column)
-    if shift is not None:
-        t = t - shift
+    if event_clock_offset != 0.0:
+        t = t - event_clock_offset
     n_w = off_.shape[0] - 1
     t_a = np.maximum(t, float(t0))
     t_b = np.empty_like(t); t_b[:-1] = t[1:]; t_b[-1] = t1
@@ -936,10 +934,13 @@ def relaxation_logweight_runs(arrays, column, T2_per_comp, T1_per_comp, chi, act
     return -np.bincount(w, weights=per, minlength=n_w)
 
 
-def occupancy_pieces(arrays, comp_column, edges, n_comp, bound_column=None):
+def occupancy_pieces(arrays, comp_column, edges, n_comp, bound_column=None, *, event_clock_offset: float):
     """The pool occupancies of every walker over each piece ``[edges[i], edges[i + 1]]`` of a walk cut at ``edges`` (s,
     ascending; repeated edges are empty pieces), exact in time (RPK.md 5.3, 9.5.7): ``(f_comp, f_bound)``, ``f_comp``
     ``(N_w, n_pieces, n_comp)`` and ``f_bound`` ``(N_w, n_pieces)`` (``None`` without ``bound_column``).
+
+    The edges are on the acquisition clock. Adding ``event_clock_offset`` (s), the opening from
+    :func:`window_event_t0` minus the acquisition's window opening, puts them on the stored event clock.
 
     With the bound occupancy ``b`` and the geometric label ``g`` the pool occupancies at an instant are ``f_bound = b``
     and ``f_g = (1 - b) [comp = g]`` (they sum to 1); a piece's occupancy of a pool is the average over the piece of
@@ -950,6 +951,8 @@ def occupancy_pieces(arrays, comp_column, edges, n_comp, bound_column=None):
     ``bound`` label that is not 0 or 1."""
     from .events import events_at_instants
     edges = np.asarray(edges, np.float64).reshape(-1)
+    if event_clock_offset != 0.0:
+        edges = edges + event_clock_offset
     a, b_end = edges[:-1], edges[1:]
     n_p = a.size
     cstart, cev = occupancy_events(arrays, comp_column)

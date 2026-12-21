@@ -474,6 +474,43 @@ def test_axial_z_standalone_later_window_keeps_the_per_pool_t2_decay(axial_pack)
     np.testing.assert_allclose(ew1, ew2, atol=2e-14, rtol=0)
 
 
+@pytest.mark.parametrize("window_index", [0, 1, 2], ids=["first", "middle", "last"])
+def test_bloch_standalone_windows_read_parent_clock_events(axial_pack, window_index):
+    from copy import deepcopy
+
+    from dmipy_replay.acquisition.rf import RFEvent
+    from dmipy_replay.acquisition.scanner_sequence import ScannerSequence
+
+    direct, switch = _axial_event_pack(axial_pack)
+    T = direct.T_window
+    meta = deepcopy(direct.meta)
+    wp = meta["walk_params"]
+    wp["T_max"] = 3 * T
+    wp["windows"].update(n=3, walks=[dict(first=0, last=2, seed=wp["seed"])])
+    arrays = dict(direct.arrays)
+    for i in (1, 2):
+        arrays.update({f"s{i}/{name}": array for name, array in direct.arrays.items()})
+        arrays[f"s{i}/comp_events_t"] = arrays["comp_events_t"] + i * T
+    parent = dr.ReplayPack(arrays, meta)
+
+    def waveform(start):
+        n_steps = round((start + T) / AXIAL_STEP)
+        return ScannerSequence(G=np.zeros((1, n_steps + 1, 3)), dt=AXIAL_STEP, family="gre",
+                               rf=[RFEvent(start, 90.0, "x", axis_deg=0.0)])
+
+    local_wf = waveform(0.0)
+    tissue = dr.Tissue(T2={"extra": 0.020, "intra": 0.010, "myelin": 0.004})
+    read = dict(tissue=tissue, per_walker=True, complex_signal=True)
+    switch_time = switch * AXIAL_STEP
+    expected = np.exp(-switch_time / 0.010 - (T - switch_time) / 0.004)
+    local = direct.replay_bloch(local_wf, **read)
+    whole = parent.replay_bloch(waveform(window_index * T), **read)
+    standalone = parent.window(window_index).replay_bloch(local_wf, **read)
+    np.testing.assert_allclose(np.abs(local[:, 0]), expected, atol=2e-14, rtol=0)
+    np.testing.assert_allclose(whole, local, atol=2e-14, rtol=0)
+    np.testing.assert_allclose(standalone, local, atol=2e-14, rtol=0)
+
+
 def test_axial_z_adaptive_mixed_read_keeps_the_whole_gradient_band_count(axial_pack):
     """The default adaptive read of a mixed gradient keeps the band count the waveform's own plan makes -- the
     ordinary read's plan of the same waveform, which is the count the read had before the axial phase left the

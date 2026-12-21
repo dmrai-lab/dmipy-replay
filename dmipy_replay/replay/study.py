@@ -149,20 +149,23 @@ def walker_primitives(pack, acquisition, *, tol=PLAN_TOL, K=None, modes=None, _b
     chi_c, act_c = P["gate_cum"]
     for j, (seg, t0, T_s) in enumerate(P["windows"]):
         t1 = t0 + T_s
-        event_t0 = window_event_t0(seg.meta, t0, T_s)
+        event_clock_offset = window_event_t0(seg.meta, t0, T_s) - t0
         if col is not None:
             if bcol is None:
                 e2 = np.stack([-relaxation_logweight_runs(seg.arrays, col, unit[p].tolist(), zero, chi_c, act_c,
-                                                         t0=t0, t1=t1, event_t0=event_t0) for p in range(n_ids)], axis=1)
+                                                         t0=t0, t1=t1, event_clock_offset=event_clock_offset)
+                               for p in range(n_ids)], axis=1)
                 e1 = np.stack([-relaxation_logweight_runs(seg.arrays, col, zero, unit[p].tolist(), chi_c, act_c,
-                                                         t0=t0, t1=t1, event_t0=event_t0) for p in range(n_ids)], axis=1)
+                                                         t0=t0, t1=t1, event_clock_offset=event_clock_offset)
+                               for p in range(n_ids)], axis=1)
             else:
                 # the joint occupancy's exposure of each free pool (f_g = (1 - b) [comp = g]) and, as the last column,
                 # of the bound pool (f_bound = b): a unit rate in one pool and none in the others
                 inf = np.inf
-                def expo(T2g, T1g, T2b, T1b, event_t0=event_t0):
+                def expo(T2g, T1g, T2b, T1b, event_clock_offset=event_clock_offset):
                     return -relaxation_logweight_runs(seg.arrays, col, T2g, T1g, chi_c, act_c, t0=t0, t1=t1,
-                                                      bound_column=bcol, T2_b=T2b, T1_b=T1b, event_t0=event_t0)
+                                                      bound_column=bcol, T2_b=T2b, T1_b=T1b,
+                                                      event_clock_offset=event_clock_offset)
                 e2 = np.stack([expo(unit[p].tolist(), zero, inf, inf) for p in range(n_ids)] + [expo(zero, zero, 1.0, inf)], axis=1)
                 e1 = np.stack([expo(zero, unit[p].tolist(), inf, inf) for p in range(n_ids)] + [expo(zero, zero, inf, 1.0)], axis=1)
             exposure_t2 = e2 if exposure_t2 is None else exposure_t2 + e2

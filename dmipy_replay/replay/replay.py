@@ -1534,7 +1534,7 @@ class ReplayPack:
             raise ValueError(f"backend={backend!r}: this pack's propagators are {sorted(self.BLOCH_BACKENDS)}")
         _rb = self.BLOCH_BACKENDS[backend]()
         from .bloch import _bloch_timeline
-        from .compression import occupancy_pieces, local_time_at, positions_at
+        from .compression import occupancy_pieces, local_time_at, positions_at, window_event_t0
         from ._replay_kernel import gate_weights
         P = self._prepare(waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
                           relaxation=False, surface=False, pathway=False)
@@ -1639,7 +1639,8 @@ class ReplayPack:
                 # each piece reads the exact occupancy runs of its own interval (RPK.md 9.5.7), the pieces the
                 # propagator will cut: the block grid and every RF instant
                 edges = _bloch_timeline(rf, n_s, dt, t0=t0)[0]
-                f_comp, f_bound = occupancy_pieces(seg.arrays, col, edges, n_ids, bound_column=bcol)
+                f_comp, f_bound = occupancy_pieces(seg.arrays, col, edges, n_ids, bound_column=bcol,
+                                                   event_clock_offset=window_event_t0(seg.meta, t0, T_s) - t0)
                 kw.update(comp_traj=f_comp, **relax)
                 if bcol is not None:
                     kw.update(bound_frac=f_bound, T2_bound=float(T2_b), T1_bound=float(T1_b),
@@ -1888,7 +1889,7 @@ class ReplayPack:
             for seg, t0, T_s in windows:                                   # on the runs between events, never a track
                 logw = logw + relaxation_logweight_runs(seg.arrays, col, T2v, T1v, gate_cum[0], gate_cum[1],
                                                         t0=t0, t1=t0 + T_s, bound_column=bcol, T2_b=T2_b, T1_b=T1_b,
-                                                        event_t0=window_event_t0(seg.meta, t0, T_s))
+                                                        event_clock_offset=window_event_t0(seg.meta, t0, T_s) - t0)
         reads_rho2 = surface and rho2 is not None and float(rho2) != 0.0
         reads_rho1 = surface and rho1 is not None and float(rho1) != 0.0
         if (reads_rho2 or reads_rho1) and any(not seg.has_surface for seg, _, _ in windows):

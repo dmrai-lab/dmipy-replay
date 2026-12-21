@@ -27,7 +27,9 @@ import dmipy_replay as dr
 from dmipy_replay import Tissue
 from dmipy_replay.acquisition.rf import RFEvent
 from dmipy_replay.replay.bloch import replay_bloch
-from dmipy_replay.replay.compression import CumulativeGate, occupancy_events, occupancy_pieces, relaxation_logweight_runs
+from dmipy_replay.replay.compression import (
+    CumulativeGate, occupancy_at, occupancy_events, occupancy_pieces, relaxation_logweight_runs,
+)
 from dmipy_replay.replay.container import read_safetensors
 from dmipy_replay.replay.replay import ReplayPack
 
@@ -125,11 +127,11 @@ def _client(walkers, pulses, T, *, bound, backend="numpy"):
     traj, G = np.zeros((n_w, n_t, 3)), np.zeros((1, n_t, 3))
     rf = [RFEvent(t, 90.0, "x", axis_deg=0.0) for t in pulses]
     if bound:
-        f_comp, f_bound = occupancy_pieces(arrays, COMP, edges, 2, bound_column=BOUND)
+        f_comp, f_bound = occupancy_pieces(arrays, COMP, edges, 2, bound_column=BOUND, event_clock_offset=0.0)
         kw = dict(comp_traj=f_comp, bound_frac=f_bound, T2_bound=T2_B, T1_bound=T1_B,
                   T2_per_comp=[1 / R2[0], 1 / R2[1]], T1_per_comp=[1 / R1[0], 1 / R1[1]])
     else:
-        f_comp, f_bound = occupancy_pieces(arrays, COMP, edges, 2)
+        f_comp, f_bound = occupancy_pieces(arrays, COMP, edges, 2, event_clock_offset=0.0)
         assert f_bound is None
         kw = dict(comp_traj=f_comp, T2_per_comp=[1 / R2[0], 1 / R2[2]], T1_per_comp=[1 / R1[0], 1 / R1[2]])
     if backend == "jax":
@@ -189,7 +191,8 @@ def test_occupancy_pieces_are_the_averages_of_the_pool_occupancies():
     inside is the label itself, one-hot, and no quotient of overlap and length is formed for it."""
     pulses, T, _ = CASES["B"]
     edges = np.array(_edges(pulses, T))
-    f_comp, f_bound = occupancy_pieces(_arrays([(COMP0, BOUND_RUN), (J_COMP, J_BOUND)]), COMP, edges, 2, bound_column=BOUND)
+    f_comp, f_bound = occupancy_pieces(_arrays([(COMP0, BOUND_RUN), (J_COMP, J_BOUND)]), COMP, edges, 2,
+                                       bound_column=BOUND, event_clock_offset=0.0)
     # piece [h, 2h]: bound on [1.25 h, 2 h] -> 3/4; [2h, 2.5h]: 1; [2.5h, 3h]: 1/2 (the run ends at 2.75 h)
     for i, want in ((1, 0.75), (2, 1.0), (3, 0.5)):
         assert f_bound[0, i] == pytest.approx(want, rel=1e-14), i
@@ -199,7 +202,7 @@ def test_occupancy_pieces_are_the_averages_of_the_pool_occupancies():
     assert f_bound[0, 6] == 0.0 and np.array_equal(f_comp[0, 6], [1.0, 0.0])
     # the joint average of the second walker over [0, h]: f_0 = 0, f_1 = 1/2, f_bound = 1/2 (a piece from 0 to h/2 is not cut)
     e2 = np.array([0.0, H])
-    f_c, f_b = occupancy_pieces(_arrays([(J_COMP, J_BOUND)]), COMP, e2, 2, bound_column=BOUND)
+    f_c, f_b = occupancy_pieces(_arrays([(J_COMP, J_BOUND)]), COMP, e2, 2, bound_column=BOUND, event_clock_offset=0.0)
     assert np.allclose(f_c[0, 0], [0.0, 0.5], atol=1e-15) and f_b[0, 0] == pytest.approx(0.5, abs=1e-15)
     assert f_c.sum(axis=2)[0, 0] + f_b[0, 0] == pytest.approx(1.0, abs=1e-15)       # the simplex
 
@@ -231,7 +234,19 @@ def test_a_bound_occupancy_other_than_0_or_1_is_refused():
     gate = CumulativeGate(np.ones(int(round(TE / H)) + 1), H)
     with pytest.raises(ValueError, match="0 or 1"):
         relaxation_logweight_runs(_arrays([(COMP0, [(0.0, 0), (1e-3, 2)])]), COMP, [1 / R2[0], 1 / R2[1]], [np.inf] * 2, gate, gate,
-                                  t0=0.0, t1=TE, bound_column=BOUND, T2_b=T2_B, T1_b=np.inf)
+                                  t0=0.0, t1=TE, bound_column=BOUND, T2_b=T2_B, T1_b=np.inf, event_clock_offset=0.0)
+
+
+def test_c1_event_lookups_require_event_clock_offset():
+    arrays = _arrays([(COMP_RUN, BOUND_RUN)])
+    edges = np.array([0.0, H])
+    gate = CumulativeGate(np.ones(edges.size), H)
+    with pytest.raises(TypeError, match="event_clock_offset"):
+        occupancy_at(arrays, COMP, edges)
+    with pytest.raises(TypeError, match="event_clock_offset"):
+        occupancy_pieces(arrays, COMP, edges, 2)
+    with pytest.raises(TypeError, match="event_clock_offset"):
+        relaxation_logweight_runs(arrays, COMP, [np.inf] * 2, [np.inf] * 2, gate, gate, t1=H)
 
 
 def test_the_scalar_runs_weigh_the_joint_occupancy():
@@ -246,7 +261,7 @@ def test_the_scalar_runs_weigh_the_joint_occupancy():
     arrays = _arrays(walkers)
     gate = CumulativeGate(np.ones(int(round(TE / H)) + 1), H)
     got = relaxation_logweight_runs(arrays, COMP, [1 / R2[0], 1 / R2[1]], [np.inf, np.inf], gate, gate, t0=0.0, t1=TE,
-                                    bound_column=BOUND, T2_b=T2_B, T1_b=np.inf)
+                                    bound_column=BOUND, T2_b=T2_B, T1_b=np.inf, event_clock_offset=0.0)
     want = [-(10 * 0.040 + 1000 * 0.010), -(10 * 0.040 + 1000 * 0.010), -(200 * 0.002 + 1000 * 0.004 + 10 * 0.044)]
     assert np.allclose(got, want, rtol=1e-12, atol=0.0), (got, want)
     hand = [_hand_logw(c, b, R2, R2[2]) for c, b in walkers]
