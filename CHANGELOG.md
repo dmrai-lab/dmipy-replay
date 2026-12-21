@@ -7,6 +7,9 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The decode-band test no longer forces `OPENBLAS_CORETYPE=Haswell`, which crashed (SIGSEGV) on AVX-512 AMD hosts. It forces
+  `Nehalem` and `Sandybridge` instead (kernel paths other than the host's, within the same stated band), each refused by
+  name where numpy detects no SSE4.2 / AVX, so every host runs at least two cases. Test-only; the decode is unchanged.
 - `from_pgste_waveform` returns a sequence of family `'waveform'`, not `'pgste'`. It accepts any designed gradient
   waveform, so labelling it `'pgste'` made a consumer that routes by family (a PGSE closed form for `pgse`/`pgste`)
   treat it as a canonical PGSTE. Only `pgste(...)` carries `'pgste'`. The stimulated-echo structure is unchanged

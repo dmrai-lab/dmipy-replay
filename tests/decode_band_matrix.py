@@ -19,7 +19,11 @@ CASES = HERE / "decode_band_cases.py"
 CLEARED = ("OPENBLAS_CORETYPE", "NPY_DISABLE_CPU_FEATURES", "NPY_ENABLE_CPU_FEATURES", "OPENBLAS_NUM_THREADS",
            "DMIPY_REPLAY_CPU_THREADS", "OPENBLAS_VERBOSE", "OMP_NUM_THREADS", "MKL_NUM_THREADS")
 PINNED = {"OPENBLAS_NUM_THREADS": "1", "DMIPY_REPLAY_CPU_THREADS": "1"}
-BLAS_CORE = "Haswell"                         # OpenBLAS's AVX2 kernels in place of the host's AVX-512 ones
+#: The OpenBLAS cores forced in place of the host's own, each with the numpy feature names it needs (what numpy
+#: detects, name -> key). Each is a kernel path other than the host's AVX-512 one. ``Haswell`` is not among them:
+#: forcing it crashed (SIGSEGV) in CI on AVX-512 AMD hosts (EPYC 9V74, 9V45) with numpy's bundled OpenBLAS, and
+#: nothing upstream says it is fixed. ``Nehalem`` (SSE4.2) and ``Sandybridge`` (AVX) are older than every runner CPU.
+BLAS_CORES = {"Nehalem": (("sse4.2", "SSE42"),), "Sandybridge": (("avx", "AVX"),)}
 #: numpy >= 2.4 groups AVX512F/CD/SKX into X86_V4 and refuses the old names (an ImportWarning, nothing disabled)
 GROUPED = ("X86_V4", "AVX512_ICL", "AVX512_SPR")
 LEGACY = ("AVX512F", "AVX512CD", "AVX512_SKX")
@@ -34,11 +38,12 @@ def avx512_names(dispatch):
 
 
 def settings(dispatch):
-    """The three settings compared against the unset run, for numpy's dispatch list ``dispatch``."""
+    """The settings compared against the unset run, for numpy's dispatch list ``dispatch``."""
     off = ",".join(avx512_names(dispatch))
-    return {"openblas_haswell": {"OPENBLAS_CORETYPE": BLAS_CORE},
-            "numpy_dispatch_off": {"NPY_DISABLE_CPU_FEATURES": off},
-            "both": {"OPENBLAS_CORETYPE": BLAS_CORE, "NPY_DISABLE_CPU_FEATURES": off}}
+    out = {f"openblas_{core.lower()}": {"OPENBLAS_CORETYPE": core} for core in BLAS_CORES}
+    out["numpy_dispatch_off"] = {"NPY_DISABLE_CPU_FEATURES": off}
+    out["both"] = {"OPENBLAS_CORETYPE": next(iter(BLAS_CORES)), "NPY_DISABLE_CPU_FEATURES": off}
+    return out
 
 
 def cpu_flags(cpuinfo="/proc/cpuinfo"):
@@ -70,13 +75,13 @@ def cpu_features():
 _HOST = object()
 
 
-def cannot_run_blas_core(features=_HOST):
-    """Why this host cannot run OpenBLAS's forced ``Haswell`` kernels (they need AVX2 and FMA, as numpy names them
-    ``AVX2`` and ``FMA3``), or ``None`` when it can, or when numpy does not say (then the run itself decides)."""
+def cannot_run_blas_core(core, features=_HOST):
+    """Why this host cannot run OpenBLAS's forced ``core`` (one of ``BLAS_CORES``: it needs the CPU features listed
+    there, as numpy names them), or ``None`` when it can, or when numpy does not say (then the run itself decides)."""
     features = cpu_features() if features is _HOST else features
     if features is None:
         return None
-    missing = [name for name, key in (("avx2", "AVX2"), ("fma", "FMA3")) if not features.get(key)]
+    missing = [name for name, key in BLAS_CORES[core] if not features.get(key)]
     return f"numpy detects no {', '.join(missing)} on the host CPU" if missing else None
 
 
