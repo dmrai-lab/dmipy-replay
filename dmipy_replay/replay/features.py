@@ -20,15 +20,25 @@ every other route refuses it by name (``feature_not_supported``), naming the rou
 
 A pack whose host positions or field are stored with subtractive dither (``host_dither/1``) or whose field declares
 linked channels (``linked_channels/1``) is read by the ``.rpk`` pack and columnar routes. The time-segment
-layout, phantom and reference-open routes refuse these features by name."""
+layout, phantom and reference-open routes refuse these features by name.
+
+A pack storing exact weighted-field values in escape sidecars requires
+``weighted_field_escapes/1``. The pack route decodes those sidecars. Other
+routes refuse the feature by name."""
 
 REUSE_ROUTE = "reuse"
 PACK_ROUTE = "pack"
 COLUMNAR_ROUTE = "columnar"
 
+#: Exact weighted-field values stored beside a reserved zero code.
+WEIGHTED_FIELD_ESCAPES = "weighted_field_escapes/1"
+#: A positive escape payload was written under the feature declaration contract.
+WEIGHTED_FIELD_ESCAPE_CONTRACT = "weighted_field_escape_contract"
+
 #: the routes that implement each feature
 ROUTE_FEATURES = {"sealed_pore_reuse/1": (REUSE_ROUTE,), "myelin_water_reuse/1": (REUSE_ROUTE,),
-                  "host_dither/1": (PACK_ROUTE, COLUMNAR_ROUTE), "linked_channels/1": (PACK_ROUTE, COLUMNAR_ROUTE)}
+                  "host_dither/1": (PACK_ROUTE, COLUMNAR_ROUTE), "linked_channels/1": (PACK_ROUTE, COLUMNAR_ROUTE),
+                  WEIGHTED_FIELD_ESCAPES: (PACK_ROUTE,)}
 
 #: the features this reader implements (on the route :data:`ROUTE_FEATURES` names, where it names one); a header listing
 #: any other is refused by name (``feature_not_supported``)
@@ -87,5 +97,5 @@ def refuse_unsupported_features(header, where, *, route=None):
                              f"on other routes ({routes}): read the object there", elsewhere)
 
 
-__all__ = ["COLUMNAR_ROUTE", "PACK_ROUTE", "REFUSALS", "REQUIRES", "REUSE_ROUTE", "ROUTE_FEATURES", "SUPPORTED_FEATURES",
+__all__ = ["WEIGHTED_FIELD_ESCAPES", "WEIGHTED_FIELD_ESCAPE_CONTRACT", "COLUMNAR_ROUTE", "PACK_ROUTE", "REFUSALS", "REQUIRES", "REUSE_ROUTE", "ROUTE_FEATURES", "SUPPORTED_FEATURES",
            "FeatureRefusal", "refuse_unsupported_features"]

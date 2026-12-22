@@ -21,6 +21,15 @@ Each window stores one code tensor per group (``weighted_field_g<i>_codes``, und
 offset-binary codes, MSB first, ordered by mode range, column, component and mode, decoded as ``(code - u) step`` with
 ``u`` the counter dither of the walker's seed, walker index and window (:func:`dither`).
 
+Code ``0`` (the raw code, before the offset-binary subtraction) is the **escape sentinel**: that entry's exact float64
+value is in the escape list stored beside the code tensor, ``<codes tensor>_escape_index`` ``(E, 4)`` int64 (rows
+``[row, column, component, mode]`` in the code tensor's own coordinates, ascending in C order) and
+``<codes tensor>_escape_value`` ``(E,)`` float64, with no step and no dither. The group's code record states ``E`` as
+``escapes`` (absent: 0). Refused by name: a code ``0`` with no escape entry (``weighted_field_escape_missing``), an
+escape entry at a code other than ``0`` (``weighted_field_escape_unused``), tensors whose length is not the stated
+``escapes`` (``weighted_field_escape_count_mismatch``), keys that are not strictly ascending
+(``weighted_field_escape_order``).
+
 Every rule a decode relies on is verified against what the header states and refused by name, never decoded past: an
 unknown selector (``weighted_field_selector_unknown``), a layout whose groups do not hash to ``selections_digest``
 (``weighted_field_selections_digest``), a step table that does not hash to ``steps_sha256``
@@ -40,6 +49,8 @@ from struct import pack as _pack
 
 import numpy as np
 
+from .features import FeatureRefusal, REQUIRES, WEIGHTED_FIELD_ESCAPE_CONTRACT, WEIGHTED_FIELD_ESCAPES
+
 __all__ = ["CHANNEL", "SALTED_RULE", "SALTED_RULE_GROUPED", "WeightedFieldRefused", "descriptor", "group_columns",
            "decode_group", "is_weighted_tensor", "ordinary_tensors", "salted_bucket_sign", "selections_digest",
            "sketch_spec", "sketch_spec_grouped", "sketch_edges", "subset_selected", "host_components", "dither"]
@@ -48,6 +59,7 @@ CHANNEL = "weighted_field"
 SALTED_RULE = "salted-hash/1"
 SALTED_RULE_GROUPED = "salted-hash/2"
 SUBSET = "g-subset/1"
+ESCAPE_CODE = 0
 _M64 = np.uint64(0xFFFFFFFFFFFFFFFF)
 _DOMAINS = {rule: np.uint64(int.from_bytes(sha256(rule.encode()).digest()[:8], "little"))
             for rule in (SALTED_RULE, SALTED_RULE_GROUPED)}
@@ -429,12 +441,60 @@ def group_rows(arrays, channel, group):
     return rows.astype(np.int64), indices.astype(np.uint64), seeds.astype(np.uint64), keys
 
 
+def check_escape_requirement(meta, tensors, *, unsupported_route=None, window_view=False):
+    """Check that the header and tensor directory agree about escape storage.
+
+    Legacy packs have no contract marker. Their exact values are checked by the
+    decoder. A route without sidecar support refuses their nonempty tensors.
+    A one-window view of an admitted pack can omit escapes in other windows.
+    """
+    required = WEIGHTED_FIELD_ESCAPES in (meta.get(REQUIRES) or ())
+    if WEIGHTED_FIELD_ESCAPE_CONTRACT in meta and not required:
+        raise WeightedFieldRefused("weighted_field_escape_requirement_missing", f"requires must name {WEIGHTED_FIELD_ESCAPES}")
+    if not required and unsupported_route is None:
+        return
+
+    def names(suffix):
+        return {name.removesuffix(suffix): name for name in tensors
+                if is_weighted_tensor(name) and name.endswith("_codes" + suffix)}
+
+    indices, values = names("_escape_index"), names("_escape_value")
+
+    def nonempty(name):
+        # Range preflight may provide only names. The local admission sees shapes.
+        if isinstance(tensors, (list, tuple, set)):
+            return True
+        tensor = tensors[name]
+        shape = tensor["shape"] if isinstance(tensor, dict) else np.shape(tensor)
+        return bool(len(shape) and shape[0])
+
+    positive = any(nonempty(name) for name in (*indices.values(), *values.values()))
+    if required:
+        channel = descriptor(meta)
+        windows = channel["windows"] if channel is not None else []
+        present = meta.get("windows_present")
+        cut = ((meta.get("provenance") or {}).get("window") or {}) if window_view else {}
+        if "index" in cut:
+            omitted = [win for i, win in enumerate(windows) if i != cut["index"]]
+        else:
+            omitted = windows[present:] if isinstance(present, int) and present >= 0 else []
+        escapes_elsewhere = any("escapes" in record and record["escapes"] > 0
+                                for win in omitted for record in win.get("groups", [win]))
+        if indices.keys() != values.keys() or (not positive and not escapes_elsewhere):
+            raise WeightedFieldRefused("weighted_field_escape_tensors_missing",
+                                       f"{WEIGHTED_FIELD_ESCAPES} requires nonempty, paired escape tensors")
+    if unsupported_route is not None and positive:
+        raise FeatureRefusal("feature_not_supported", unsupported_route,
+                             f"the route cannot read {WEIGHTED_FIELD_ESCAPES}", (WEIGHTED_FIELD_ESCAPES,))
+
+
 def decode_group(arrays, meta, group, *, window=0):
     """``(rows, modes)``: group ``group`` of the pack's weighted field in window ``window``, decoded: ``modes``
     ``(n, C_g, 2, K)`` float64 (column order the group's ``columns``), ``rows`` ``(n,)`` the ordinary row of each.
     ``arrays`` the pack's tensors (every window's, or one window's view). Every rule is verified first and refused by
     name (the module docstring)."""
     from .compression import unpack_bits
+    check_escape_requirement(meta, arrays, window_view=True)
     channel = descriptor(meta)
     if channel is None:
         raise WeightedFieldRefused("weighted_field_tensors", "the pack carries no weighted field channel")
@@ -466,15 +526,80 @@ def decode_group(arrays, meta, group, *, window=0):
         raise WeightedFieldRefused("weighted_field_tensors",
                                    f"group {group}: codes {payload.shape} {payload.dtype} are not "
                                    f"({len(rows)}, {_code_bytes(bits, Cg)}) uint8")
+    escape_index, escape_value = _escape_list(arrays, record, window, group, (len(rows), Cg, 2, K))
     out = np.empty((len(rows), Cg, 2, K), np.float64)
+    sentinel = np.zeros((len(rows), Cg, 2, K), bool)
     for modes, depth, offset in _code_ranges(bits, Cg):
         count = 2 * Cg * (modes.stop - modes.start)
         packed = _extract_codes(payload, offset, (count * depth + 7) // 8)
-        codes = unpack_bits(packed, depth, count).astype(np.int32) - 2 ** (depth - 1)
-        out[..., modes] = codes.reshape(-1, Cg, 2, modes.stop - modes.start)
+        raw = unpack_bits(packed, depth, count).reshape(-1, Cg, 2, modes.stop - modes.start)
+        sentinel[..., modes] = raw == ESCAPE_CODE            # the RAW code, before the offset-binary subtraction
+        out[..., modes] = raw.astype(np.int32) - 2 ** (depth - 1)
     seed = dither_rec["seed"] if "seed" in dither_rec else seeds
     u = dither(_dither_seed(seed, int(dither_rec["generation"])), indices, int(dither_rec["window"]), (Cg, 2, K))
-    return rows, (out - u) * steps
+    decoded = (out - u) * steps
+    if sentinel.any() or escape_value.size:
+        _apply_escapes(decoded, sentinel, escape_index, escape_value)
+    return rows, decoded
+
+
+def _escape_list(arrays, record, window, group, shape):
+    """``(index, value)`` of the escape list stored beside group ``group``'s code tensor in window ``window``, checked
+    against the record's ``escapes`` count and for ascending, duplicate-free keys inside ``shape`` (the code tensor's
+    ``(n, C_g, 2, K)``). A record without ``escapes`` (an older shard) states 0 and stores no escape tensors."""
+    stated = record["escapes"] if "escapes" in record else 0   # lab: fallback-ok an older shard has no escape list
+    if not _integer(stated) or stated < 0:
+        raise WeightedFieldRefused("weighted_field_tensors", f"group {group}: escapes {stated!r} is not a count")
+    base = _name(group, "codes")
+    tensors = []
+    for suffix in ("_escape_index", "_escape_value"):
+        try:
+            tensors.append(np.asarray(_window_tensor(arrays, window, base + suffix)))
+        except KeyError:
+            tensors.append(None)                                # absent: an empty list, as an older shard's
+    index, value = tensors
+    if (index is None) != (value is None):
+        raise WeightedFieldRefused("weighted_field_tensors",
+                                   f"window {window} group {group} stores one of the two escape tensors only")
+    if index is None:
+        index, value = np.empty((0, 4), np.int64), np.empty(0, np.float64)
+    if index.ndim != 2 or index.shape[1:] != (4,) or index.dtype != np.int64 or value.shape != index.shape[:1] \
+            or value.dtype != np.float64:
+        raise WeightedFieldRefused("weighted_field_tensors",
+                                   f"group {group}: the escape tensors {index.shape} {index.dtype}, {value.shape} "
+                                   f"{value.dtype} are not (E, 4) int64 and (E,) float64")
+    if len(index) != stated:
+        raise WeightedFieldRefused("weighted_field_escape_count_mismatch",
+                                   f"group {group}: the descriptor states {stated} escapes, the tensors hold "
+                                   f"{len(index)}")
+    if len(index) > 1:
+        # lexicographic order of the keys == C order of the code tensor; a repeat is no increase
+        step = np.diff(index, axis=0)
+        first = np.argmax(step != 0, axis=1)
+        lead = step[np.arange(len(step)), first]
+        if np.any(np.all(step == 0, axis=1) | (lead < 0)):
+            raise WeightedFieldRefused("weighted_field_escape_order",
+                                       f"group {group}: the escape keys are not strictly ascending")
+    if len(index) and (np.any(index < 0) or np.any(index >= np.asarray(shape))):
+        raise WeightedFieldRefused("weighted_field_tensors",
+                                   f"group {group}: an escape key lies outside the code tensor {tuple(shape)}")
+    if not np.isfinite(value).all():
+        raise WeightedFieldRefused("weighted_field_escape_nonfinite", f"group {group}: escape values must be finite")
+    return index, value
+
+
+def _apply_escapes(decoded, sentinel, index, value):
+    """Write each escape's exact value at its key; every key must be at a code ``0`` and every code ``0`` at a key."""
+    keys = tuple(index.T)
+    if not np.all(sentinel[keys]):
+        raise WeightedFieldRefused("weighted_field_escape_unused",
+                                   f"{int(np.count_nonzero(~sentinel[keys]))} escape entries sit at a code other than 0")
+    covered = np.zeros(sentinel.shape, bool)
+    covered[keys] = True
+    if np.any(sentinel & ~covered):
+        raise WeightedFieldRefused("weighted_field_escape_missing",
+                                   f"{int(np.count_nonzero(sentinel & ~covered))} codes are 0 with no escape entry")
+    decoded[keys] = value
 
 
 def host_components(modes):
