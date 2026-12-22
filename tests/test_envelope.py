@@ -2,6 +2,7 @@
 per-axis amplitude, the field channel's refocusing depth and the field strength, each refused by name, on every route
 that takes a waveform; the views are held to their moved envelopes by the same check. A header that states a scanner
 class is read as an envelope by the stated rule."""
+import dataclasses
 import hashlib
 import re
 import sys
@@ -149,11 +150,12 @@ def test_refocusing_pulses_beyond_the_field_channels_depth_are_refused():
     assert p.envelope.max_refocusing_pulses == 2
     ok, over = dr.cpmg(2, 0.002), dr.cpmg(3, 0.002)        # both echo trains end inside the 7 ms walk
     with pytest.raises(ValueError, match=r"plays 3 refocusing pulses with a field term, beyond the 2"):
-        p.replay(over, tissue=chi, scanner=3.0)
-    with pytest.raises(ValueError, match="refocusing pulses"):
-        p.plan(over, tissue=chi, scanner=3.0)
-    p.plan(ok, tissue=chi, scanner=3.0)                                   # at the depth
-    p.plan(over, tissue=dr.Tissue(), scanner=3.0)                         # no field term: the field channel is not read
+        p.replay_bloch(over, tissue=chi, scanner=3.0)
+    p.replay_bloch(ok, tissue=chi, scanner=3.0)                           # at the depth
+    p.replay_bloch(over, tissue=dr.Tissue(), scanner=3.0)                 # no field term: the field channel is not read
+    for route in (p.replay, p.plan):                                      # one value per measurement: a train is refused first
+        with pytest.raises(ValueError, match="multi_echo_read"):
+            route(over, tissue=chi, scanner=3.0)
 
 
 def test_the_refocusing_depth_of_a_windowed_pack_is_a_windows():
