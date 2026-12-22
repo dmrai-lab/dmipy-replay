@@ -80,6 +80,16 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The sign of `offset_hz` changes: code that compensated for the old sign must stop doing so.
+  A positive pulse offset now excites spins at a matching positive field offset. Even a single finite
+  offset pulse could excite the wrong chemical species or select the mirrored slice when the spins had
+  a physical offset of their own.
+- Bloch replay now returns to the original frame at the end of each finite offset pulse. A following
+  pulse could give the wrong signal when transverse magnetisation survived and the preceding carrier
+  turned by a fractional number of cycles. The missing return had no effect for whole carrier cycles,
+  zero offsets, instantaneous pulses, fully spoiled transverse signal, or the magnitude from a lone
+  pulse in on-resonance water. A continuous carrier can be specified through the starting phase of each pulse.
+
 - A relaxation read of a later window taken on its own (`pack.window(i)` with `i > 0`, or a pack that dmipy-sim cut from a
   longer walk at `t0 > 0`) applied no T1 or T2 to walkers whose pool is stored as events: it returned 1 where, for example,
   0.56 is exact. The whole pack and its first window were read correctly.
