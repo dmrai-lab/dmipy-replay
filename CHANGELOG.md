@@ -7,6 +7,9 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Opened packs display the systematic error and noise floor reported by their certificate. Printed replay results
+  flag when that error exceeds the measured statistical noise, including for weighted reads and voxel maps. A
+  stated error of 1 or more also raises a warning because the certificate gives no assurance at that sequence.
 - A plain `pack.replay(waveform)` may now return a different, less noisy value than in the last release. It uses
   the pack's declared symmetry when the read supports it. Check `result.estimator` to see which estimator ran
   and `result.se` for one standard error from that read's walkers. Pass `estimator="naive"` to get the previous

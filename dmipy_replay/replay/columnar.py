@@ -31,6 +31,7 @@ import numpy as np
 from . import hub
 from .container import loads_header
 from .features import COLUMNAR_ROUTE
+from .planning import PackFidelity, planned, warn_stated_error
 from ..phantom.grid import Grid
 
 __all__ = ["ColumnarPack", "open_columnar", "ColumnSource", "ColumnFileMissing", "COLUMNAR_FORMATS", "COLUMN_LAYOUTS",
@@ -445,7 +446,42 @@ def _jax_voxel_sums():
     return sums
 
 
-class ColumnarPack:
+class _ImageNoise:
+    """Walker residuals for the pooled signal, accumulated across a voxel's runs."""
+
+    def __init__(self, shape):
+        self.squared = np.zeros(shape)
+        self.weighted = np.zeros(shape, complex)
+        self.squared_weights = np.zeros(shape[1])
+        self.count = np.zeros(shape[1], dtype=np.intp)
+        self.valid = np.ones(shape[:2], dtype=bool)
+
+    def add(self, setting, voxel, columns, w, ew, phase):
+        if np.any(w < 0) or not np.all(np.isfinite(w)) or np.any(ew[w == 0] != 0):
+            self.valid[setting, voxel] = False
+            return
+        # Center at the unattenuated signal to avoid cancellation at low diffusion weighting.
+        for start in range(0, len(w), SLAB_ROWS):
+            rows = slice(start, start + SLAB_ROWS)
+            factor = phase[rows]
+            if not np.iscomplexobj(factor):
+                factor = np.exp(1j * factor)
+            delta = ew[rows, None] * factor - w[rows, None]
+            self.squared[setting, voxel, columns] += (np.abs(delta) ** 2).sum(axis=0)
+            self.weighted[setting, voxel, columns] += (w[rows, None] * delta).sum(axis=0)
+
+    def finish(self, num, den):
+        se = np.full(num.shape, np.nan)
+        use = (self.count > 1) & (den > 0) & np.isfinite(den)
+        average = num[:, use] / den[use, None] - 1
+        residual = (self.squared[:, use] - 2 * (average.conj() * self.weighted[:, use]).real
+                    + np.abs(average) ** 2 * self.squared_weights[use, None])
+        se[:, use] = np.sqrt(np.maximum(residual, 0) * (self.count[use] / (self.count[use] - 1))[:, None]) / den[use, None]
+        se[~self.valid] = np.nan
+        return se
+
+
+class ColumnarPack(PackFidelity):
     """A pack in the columnar layout, open by reference. ``meta`` is the merged pack's header, ``columns`` the byte
     layout of every column (its parts), ``index`` the row range of every (voxel, pool), ``grid`` the certificate's
     grid, ``floor`` the certificate's median per-voxel floor -- None where the certificate states none and names it
@@ -1305,7 +1341,8 @@ class ColumnarPack:
         planned (:meth:`plan`): a layout that states no per-voxel floor needs ``floor=`` stated.
         Fetch groups are sized to an estimated working-memory budget of 2 GB (2,000,000,000 bytes).
         Raise ``memory_budget_bytes`` to read larger groups or set ``chunk_rows`` to override the budget.
-        A single voxel/pool run (a whole voxel when indexed without pools) is read even if it exceeds the budget."""
+        A single voxel/pool run (a whole voxel when indexed without pools) is read even if it exceeds the budget.
+        The signal carries a walker standard error (``S.se``) per voxel and measurement."""
         from .study import Study
         from .host_dither import has_dither
         if isinstance(seq, Study):
@@ -1320,6 +1357,7 @@ class ColumnarPack:
         self.src.bytes_read = self.src.requests = 0
         n_meas = sum(int(np.asarray(s.G_eff).shape[0]) for s in seqs); n_vox = int(np.prod(self.grid.shape))
         num = np.zeros((len(settings), n_vox, n_meas), complex); den = np.zeros(n_vox); rows = 0
+        noise = _ImageNoise(num.shape)
         max_meas = max(np.asarray(s.G_eff).shape[0] for s in seqs)
         for pk, unit, group_done in self._iter_image_views(voxels, chunk_rows=chunk_rows,
                                                           memory_budget_bytes=memory_budget_bytes,
@@ -1331,13 +1369,16 @@ class ColumnarPack:
                 col = 0
                 for s in seqs:
                     w, ew, p = walker_read(s, tissue=t_, scanner=B_, tol=None, _band_checked=True)
+                    end = col + p.shape[1]
+                    noise.add(si, voxel, slice(col, end), w, ew, np.asarray(p))
                     if order is not None:
                         ew, p = ew[order], p[order]
                     sums = sums_of(np.asarray(p), np.asarray(ew, np.float64), starts)
-                    end = col + p.shape[1]
                     for partial in sums:
                         num[si, voxel, col:end] += partial
                     col = end
+            noise.count[voxel] += np.count_nonzero(w > 0)
+            noise.squared_weights[voxel] += np.dot(w, w)
             if order is not None:
                 w = w[order]
             for partial in np.add.reduceat(w, starts):
@@ -1353,8 +1394,13 @@ class ColumnarPack:
             fl = np.asarray(cert["voxel_certificate"])[:, :, 1]; known = np.isfinite(fl).any(axis=1)
             floor[vi[known]] = np.nanmax(fl[known], axis=1)
         plan.update(bytes_read=self.src.bytes_read, requests=self.src.requests, seconds=time.time() - t0, rows=rows)
-        S = S.reshape((len(settings),) + tuple(self.grid.shape) + (n_meas,))
-        return (S if multi else S[0]), floor.reshape(self.grid.shape), plan
+        shape = (len(settings),) + tuple(self.grid.shape) + (n_meas,)
+        S, se = S.reshape(shape), noise.finish(num, den).reshape(shape)
+        if not multi:
+            S, se = S[0], se[0]
+        warn_stated_error(self.stated_error, self.fidelity)
+        signal = planned(S, plan, se=se, fidelity=self.fidelity, voxel_shape=self.grid.shape)
+        return signal, floor.reshape(self.grid.shape), plan
 
     def image_study(self, study, *, tol=0.25, chunk_rows=None, memory_budget_bytes=DEFAULT_IMAGE_MEMORY_BUDGET,
                     backend="numpy", progress=None, floor=None):
@@ -1363,7 +1409,8 @@ class ColumnarPack:
         voxel in two halves, ``max_m |S_a - S_b| / 2`` on the S0-normalised signal), ``plan`` what was read. One pass
         over the rows: per run the primitives of every acquisition once (the bands and the path channel
         contracted, the exposures and the contact read), and for each (tissue, scanner) pair an elementwise
-        term and two sums per pool, added in pool-index order. The sums run on ``"numpy"`` (the default) or ``"jax"``
+        term and two sums per pool, added in pool-index order. ``S.se`` gives the split-half noise estimate per voxel
+        and measurement. The sums run on ``"numpy"`` (the default) or ``"jax"``
         (the ``jax`` extra, in double precision on its default device), where it is stated. ``floor`` is :meth:`plan`'s.
         Fetch groups use the same estimated 2 GB budget and ``chunk_rows`` override as :meth:`image`."""
         import functools
@@ -1471,13 +1518,18 @@ class ColumnarPack:
                 rows += n
                 if group_done and progress:
                     progress(rows, self.src.bytes_read, time.time() - t0)
-            S = np.full((len(pairs), n_vox, n_meas), np.nan); floor = np.full((len(pairs), n_vox), np.nan)
+            S = np.full((len(pairs), n_vox, n_meas), np.nan)
+            se = np.full_like(S, np.nan)
             both = (den > 0).all(0); any_ = den.sum(0) > 0
             tot = num.sum(1); S[:, any_] = np.abs(tot[:, any_] / den.sum(0)[any_][None, :, None])
             Sa = np.abs(num[:, 0][:, both] / den[0][both][None, :, None]); Sb = np.abs(num[:, 1][:, both] / den[1][both][None, :, None])
-            floor[:, both] = 0.5 * np.abs(Sa - Sb).max(-1)
+            se[:, both] = 0.5 * np.abs(Sa - Sb)
+            floor = se.max(-1)
             plan.update(bytes_read=self.src.bytes_read, requests=self.src.requests, seconds=time.time() - t0, rows=rows)
-            return S.reshape((len(pairs),) + tuple(self.grid.shape) + (n_meas,)), floor.reshape((len(pairs),) + tuple(self.grid.shape)), plan
+            shape = (len(pairs),) + tuple(self.grid.shape) + (n_meas,)
+            warn_stated_error(self.stated_error, self.fidelity)
+            signal = planned(S.reshape(shape), plan, se=se.reshape(shape), fidelity=self.fidelity, voxel_shape=self.grid.shape)
+            return signal, floor.reshape(shape[:-1]), plan
         finally:
             if backend == "jax":
                 jax.config.update("jax_enable_x64", was_x64)

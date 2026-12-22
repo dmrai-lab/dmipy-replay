@@ -26,6 +26,12 @@ The result reports the estimator in `signal.estimator` and the walker-level stan
 Replay uses the pack's symmetry when the resolved field and encoding allow an average. Pass
 `estimator="naive"` to recover the original scalar read.
 
+Printing an opened pack shows its stated systematic error and statistical noise floor, or says when it has no
+certificate. Replay results carry the stated error in `.stated_error`. If it exceeds the standard error of the
+returned signal, printing the result names the sequence used to assess the pack when known. Voxel maps report
+the number of affected voxels. Other sequences may give smaller or larger errors. A stated error of 1 or more
+warns that the pack certifies nothing at the assessed sequence.
+
 A pack you built yourself with dmipy-sim states no certificate, so opt in with `dr.read_rpk("my_pack.rpk", allow_uncertified=True)`.
 A published, certified pack needs no opt-in.
 

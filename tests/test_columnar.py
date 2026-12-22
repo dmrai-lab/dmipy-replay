@@ -1,7 +1,9 @@
 """The columnar reader against dmipy-sim's on the same layouts (``data/columnar_reference.json``, recorded at dmipy-sim ``8d7b97f`` and frozen): the plan names
 the same bands and bytes, the image is sim's to float64 rounding, a voxel subset reads only its rows, a scanner
 class plans its band, and the remote route reads the layout by byte range and refuses a server that ignores it."""
+import hashlib
 import json
+import pickle
 from pathlib import Path
 
 import numpy as np
@@ -65,6 +67,59 @@ def test_a_voxel_subset_reads_only_its_rows():
     assert plan["rows"] == sum(e - s for s, e in lay.rows_of([(0, 0, 0)])) < lay.n_rows
     np.testing.assert_allclose(part[0, 0, 0], whole[0, 0, 0], rtol=1e-12)
     assert np.isnan(part[1, 0, 0]).all()
+
+
+@pytest.fixture
+def stated_error_layout():
+    root = DATA / "columnar_quant"
+    assert hashlib.sha256((root / "manifest.json").read_bytes()).hexdigest() == (
+        "a3c1ec181fd73c8770daa910e9ccf2df93f2f9d8f8e72c8d0b929f5d971d2c69"
+    )
+    return open_columnar(str(root))
+
+
+def test_stated_error_is_compared_to_this_reads_noise(stated_error_layout):
+    layout = stated_error_layout
+    layout.fidelity.update(err_max=0.045, sequence={"family": "PGSE", "settings": {"pulse duration": "0.6 ms"}})
+    cell = layout.view()
+    voxel = layout.view(voxels=[(0, 0, 0)])
+    result = cell.replay(SEQS["pgse_short"], estimator="naive")
+    one_voxel = voxel.replay(SEQS["pgse_short"], estimator="naive")
+    assert result.se.max() < result.stated_error == one_voxel.stated_error < one_voxel.se.min()
+    assert cell.stated_floor == layout.stated_floor == 0.148182
+    assert "stated systematic error=0.045" in str(layout)
+    assert "stated floor=0.148182" in repr(cell)
+    assert "is larger than the statistical error of 3 of 3 values" in str(result)
+    assert "is larger than this value's statistical error" in repr(result[:1])
+    assert "Other sequences may do better or worse." in str(result)
+    assert "is larger" not in str(one_voxel)
+
+
+def test_stated_error_sentence_quotes_the_error_not_the_floor(stated_error_layout):
+    layout = stated_error_layout
+    layout.fidelity.update(err_max=0.045, sequence={"family": "PGSE", "settings": {"pulse duration": "0.6 ms"}})
+    result = layout.view().replay(SEQS["pgse_short"], estimator="naive")
+    expected = ("The systematic error stated for this pack (4.5e-2, measured at PGSE (pulse duration = 0.6 ms)) "
+                "is larger than the statistical error of 3 of 3 values (smallest: 3.39e-2).")
+    assert expected in str(result)
+    assert expected in repr(pickle.loads(pickle.dumps(result)))
+
+
+def test_image_reports_the_voxel_count_using_each_voxels_se(stated_error_layout):
+    layout = stated_error_layout
+    layout.fidelity["err_max"] = 0.066
+    seq = SEQS["pgse_short"]
+    signal, floor, _ = layout.image(seq)
+    for voxel in np.ndindex(layout.grid.shape):
+        separate = layout.view(voxels=[voxel]).replay(seq, estimator="naive", tol=None, K=signal.plan["K"])
+        np.testing.assert_allclose(signal.se[voxel], separate.se)
+    assert signal.stated_error == 0.066
+    assert signal.stated_error < floor.min()
+    assert "sequence not stated" in str(signal)
+    assert "statistical error in 1 of 4 voxels" in str(signal)
+    subset, _, _ = layout.image(seq, voxels=[(0, 0, 0)])
+    assert np.isnan(subset.se[1, 1, 0]).all()
+    assert "is larger" not in str(subset)
 
 
 def test_an_envelope_plans_its_band():
@@ -142,6 +197,8 @@ def test_image_chunk_rows_preserve_signal_and_floor_bytes(name, backend, study):
         seq = list(SEQS.values())
         kw = {"settings": [(None, None), (tissue, 3.0)]}
     signal, floor, _ = lay.image(seq, chunk_rows=2_000_000, backend=backend, **kw)
+    if study:
+        np.testing.assert_array_equal(signal.se.max(axis=-1), floor)
     for chunk_rows in (1, 7, 500_000):
         progress = []
         actual, actual_floor, _ = lay.image(seq, chunk_rows=chunk_rows, backend=backend,

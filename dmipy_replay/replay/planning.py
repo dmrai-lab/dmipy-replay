@@ -23,6 +23,7 @@ walks can correlate the kept and dropped phases, leaving a first-order contribut
 half-variance estimate omits. A transverse PGSE read of restricted cylinders exceeded the estimate by roughly a tenth.
 """
 from dataclasses import dataclass, asdict
+import warnings
 
 import numpy as np
 
@@ -39,6 +40,113 @@ PILOT_WALKERS = 4096
 
 FLOOR_CERTIFICATE = "fidelity.floor_max"
 FLOOR_N_WALKERS = "1 / sqrt(n_walkers) (the certificate states no floor)"
+
+
+def _error_number(value):
+    if value == 0 or 1 <= value < 10:
+        return f"{value:.3g}"
+    return np.format_float_scientific(value, precision=2, trim="-", exp_digits=1)
+
+
+def _certificate_sequence(fidelity, error):
+    fidelity = fidelity or {}
+    sequence = fidelity.get("sequence")
+    if isinstance(sequence, str) and sequence.strip():
+        return sequence
+    if isinstance(sequence, dict) and sequence.get("family"):
+        settings = sequence.get("settings")
+        if settings is None:
+            settings = {key: value for key, value in sequence.items() if key != "family"}
+        if isinstance(settings, dict):
+            settings = ", ".join(f"{key.replace('_', ' ')} = {value}" for key, value in settings.items())
+        return f"{sequence['family']} ({settings})" if settings else str(sequence["family"])
+
+    families = [name for name, row in (fidelity.get("per_family") or {}).items()
+                if isinstance(row, dict) and row.get("err_max") == error]
+    if not families:
+        return None
+    words = " or ".join(_family_in_words(name) for name in families)
+    bvalues = (fidelity.get("battery") or {}).get("bvals")
+    return f"{words}, up to b = {max(bvalues) / 1e9:g} ms/µm²" if bvalues else words
+
+
+def _family_in_words(name):
+    if name == "SHORTD":
+        return "PGSE with short pulses"
+    if name.startswith("OGSE") and name[4:].isdigit():
+        return f"OGSE with {name[4:]} oscillation{'' if name[4:] == '1' else 's'}"
+    return name
+
+
+def _error_context(fidelity, error):
+    sequence = _certificate_sequence(fidelity, error)
+    return f"measured at {sequence}" if sequence else "sequence not stated"
+
+
+class PackFidelity:
+    """The error and noise floor as recorded in a pack's header."""
+
+    meta: dict
+
+    @property
+    def fidelity(self):
+        return self.meta.get("fidelity")
+
+    @property
+    def stated_error(self) -> float | None:
+        """The certificate's systematic error, if stated."""
+        return (self.fidelity or {}).get("err_max")
+
+    @property
+    def stated_floor(self) -> float | None:
+        """The certificate's pack-level Monte Carlo floor, if stated."""
+        return (self.fidelity or {}).get("floor_max")
+
+    def __repr__(self):
+        if not self.fidelity:
+            return f"{type(self).__name__}(no fidelity certificate)"
+        return (f"{type(self).__name__}(stated systematic error={self.stated_error!r}, "
+                f"stated floor={self.stated_floor!r})")
+
+
+def warn_stated_error(error, fidelity):
+    """Issue a warning once per public replay call when the error reaches full signal scale."""
+    if error is not None and error >= 1:
+        warnings.warn(_no_certification(error, fidelity), stacklevel=3)
+
+
+def _no_certification(error, fidelity):
+    return (f"The systematic error stated for this pack is {_error_number(error)} "
+            f"({_error_context(fidelity, error)}) and this pack certifies nothing at that sequence. "
+            "Other sequences may do better or worse.")
+
+
+def stated_error_message(error, se, fidelity, *, voxel_shape=None):
+    """Compare the pack's stated error with the statistical error of the returned values.
+
+    A value without any statistical error is exact by its definition (the signal at b = 0, by which all are divided),
+    so the stated error says nothing about it."""
+    if error is None:
+        return ""
+    if error >= 1:
+        return _no_certification(error, fidelity)
+    if se is None:
+        return ""
+    se = np.asarray(se, dtype=float)
+    affected = np.isfinite(se) & (se > 0) & (error > se)
+    if not affected.any():
+        return ""
+    prefix = f"The systematic error stated for this pack ({_error_number(error)}, {_error_context(fidelity, error)})"
+    if voxel_shape is None:
+        smallest = _error_number(se[affected].min())
+        message = (f"{prefix} is larger than this value's statistical error ({smallest})." if se.size == 1 else
+                   f"{prefix} is larger than the statistical error of {np.count_nonzero(affected)} of {se.size} values "
+                   f"(smallest: {smallest}).")
+    else:
+        n_voxels = int(np.prod(voxel_shape))
+        count = np.count_nonzero(affected.reshape(-1, n_voxels, se.shape[-1]).any(axis=(0, 2)))
+        message = f"{prefix} is larger than the statistical error in {count} of {n_voxels} voxels."
+    return f"{message} Other sequences may do better or worse."
 
 
 def floor_of(meta, n_walkers):
@@ -231,24 +339,39 @@ class Planned(np.ndarray):
     estimator = None
     se = None
     cutoff_error = None  #: Per-measurement error estimate from omitting stored bands and modes.
+    stated_error: float | None = None
+    _fidelity = None
+    _voxel_shape = None
 
     def __array_finalize__(self, obj):
         self.plan = getattr(obj, "plan", None)
         self.estimator = getattr(obj, "estimator", None)
         self.se = getattr(obj, "se", None)
         self.cutoff_error = getattr(obj, "cutoff_error", None)
+        self.stated_error = getattr(obj, "stated_error", None)
+        self._fidelity = getattr(obj, "_fidelity", None)
+        self._voxel_shape = getattr(obj, "_voxel_shape", None)
+
+    def _with_advisory(self, text):
+        se = self.se if self.se is not None and self.se.shape == self.shape else None
+        message = stated_error_message(self.stated_error, se, self._fidelity, voxel_shape=self._voxel_shape)
+        return f"{text}\n{message}" if message else text
+
+    def __str__(self):
+        return self._with_advisory(super().__str__())
 
     def __repr__(self):
         array = super().__repr__()
         if self.estimator is None:
-            return array
+            return self._with_advisory(array)
         se = "None" if self.se is None else np.array2string(self.se, threshold=8)
         cutoff = "None" if self.cutoff_error is None else np.array2string(self.cutoff_error, threshold=8)
-        return f"{array[:-1]}, estimator={self.estimator!r}, se={se}, cutoff_error={cutoff} (estimate))"
+        return self._with_advisory(f"{array[:-1]}, estimator={self.estimator!r}, se={se}, cutoff_error={cutoff} (estimate))")
 
     def __getitem__(self, key):
         out = super().__getitem__(key)
         if isinstance(out, Planned):
+            out._voxel_shape = None
             if self.se is not None and self.se.shape == self.shape:
                 out.se = self.se[key]
             if self.cutoff_error is not None and self.cutoff_error.shape == self.shape:
@@ -257,18 +380,21 @@ class Planned(np.ndarray):
 
     def __reduce__(self):
         fn, args, state = super().__reduce__()
-        return fn, args, (state, self.plan, self.estimator, self.se, self.cutoff_error)
+        return fn, args, (state, self.plan, self.estimator, self.se, self.cutoff_error,
+                          self.stated_error, self._fidelity, self._voxel_shape)
 
     def __setstate__(self, state):
         super().__setstate__(state[0])
         self.plan = state[1]
         if len(state) >= 4:
             self.estimator, self.se = state[2:4]
-        if len(state) == 5:
+        if len(state) >= 5:
             self.cutoff_error = state[4]
+        if len(state) == 8:
+            self.stated_error, self._fidelity, self._voxel_shape = state[5:8]
 
 
-def planned(array, plan, *, estimator=None, se=None, cutoff_error=None):
+def planned(array, plan, *, estimator=None, se=None, cutoff_error=None, fidelity=None, voxel_shape=None):
     """``array`` as a :class:`Planned` carrying ``plan`` (no copy)."""
     out = np.asarray(array).view(Planned)
     out.plan = plan
@@ -277,6 +403,9 @@ def planned(array, plan, *, estimator=None, se=None, cutoff_error=None):
     if cutoff_error is None and estimator is not None and isinstance(plan, ReadPlan):
         cutoff_error = np.asarray(plan.cutoff_error) if plan.cutoff_error else np.zeros(out.shape)
     out.cutoff_error = cutoff_error
+    out.stated_error = fidelity.get("err_max") if fidelity else None
+    out._fidelity = fidelity
+    out._voxel_shape = voxel_shape
     return out
 
 

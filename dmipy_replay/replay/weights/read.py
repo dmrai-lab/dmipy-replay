@@ -38,13 +38,14 @@ magnetisation transfer with a time-varying permeability.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from . import column as col_mod
 from . import reader as rd
 from .column import CodecRefusal, Encoded, LEVELS, prefix_header
+from ..planning import stated_error_message, warn_stated_error
 
 #: the levels from the coarsest to the finest: a read takes the first that serves its target
 LEVEL_ORDER = ("walker", "object", "band", "cell")
@@ -542,6 +543,13 @@ def _weighted_target(weights, tissue, diffusivity):
     return target_table(weights.to_column_units(tissue.kappa_target, diffusivity), weights.n_bands, weights.n_objects)
 
 
+def _complex_se(plans):
+    parts = np.asarray(plans, dtype=float)
+    if not parts.size:
+        return np.empty(parts.shape)
+    return np.hypot(parts[..., 0], parts[..., 1])
+
+
 @dataclass(frozen=True)
 class WeightedReplay:
     """A weighted replay: ``signal`` ``(n_meas,)`` (the magnitude, or complex with ``complex_signal``), ``plans`` one
@@ -553,6 +561,17 @@ class WeightedReplay:
     plans: tuple
     read_plan: object
     weights: WeightsRead
+    stated_error: float | None = None
+    _fidelity: dict | None = field(default=None, repr=False)
+
+    @property
+    def se(self):
+        """Standard error of the complex signal, combining the two component variances."""
+        return _complex_se([(re.floor, im.floor) for re, im in self.plans])
+
+    def __str__(self):
+        message = stated_error_message(self.stated_error, self.se, self._fidelity)
+        return f"{self!r}\n{message}" if message else repr(self)
 
     @property
     def uncertified(self):
@@ -619,8 +638,9 @@ def replay_weighted(pack, waveform, *, tissue, v_budget, weights_tol, scanner=No
         plans.append(pair)
         vals.append(pair[0].value + 1j * pair[1].value)
     S = np.asarray(vals)
+    warn_stated_error(pack.stated_error, pack.fidelity)
     return WeightedReplay(S if complex_signal else np.abs(S), tuple(plans),
-                          replace(E.plan, uncertified=uncertified), wr)
+                          replace(E.plan, uncertified=uncertified), wr, pack.stated_error, pack.fidelity)
 
 
 @dataclass(frozen=True)
@@ -643,6 +663,17 @@ class WeightedVoxels:
     cell_norm: float
     read_plan: object
     weights: WeightsRead
+    stated_error: float | None = None
+    _fidelity: dict | None = field(default=None, repr=False)
+
+    @property
+    def se(self):
+        """Standard error of the complex signal for every voxel and measurement."""
+        return _complex_se([[(re.floor, im.floor) for re, im in row] for row in self.plans])
+
+    def __str__(self):
+        message = stated_error_message(self.stated_error, self.se, self._fidelity, voxel_shape=self.n_walkers.shape)
+        return f"{self!r}\n{message}" if message else repr(self)
 
 
 def voxel_counts_refusal(voxel, n_voxels, strata=None):
@@ -830,5 +861,6 @@ def replay_weighted_voxels(pack, waveform, voxel, *, n_voxels, tissue, v_budget,
     ess = np.array([float(np.sqrt(np.sum(W[vox == v] ** 2)) / np.sum(W[vox == v])) for v in range(G)])
     wsum = np.array([float(np.sum(W[vox == v]) * np.mean(w[vox == v])) for v in range(G)])
     T = float(np.sum(W) * np.mean(w))
+    warn_stated_error(pack.stated_error, pack.fidelity)
     return WeightedVoxels(S if complex_signal else np.abs(S), tuple(tuple(p) for p in per), n_v, ess, wsum, T,
-                          replace(E.plan, uncertified=uncertified), wr)
+                          replace(E.plan, uncertified=uncertified), wr, pack.stated_error, pack.fidelity)
