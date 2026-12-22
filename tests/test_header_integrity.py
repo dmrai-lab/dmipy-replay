@@ -100,10 +100,10 @@ NON_METADATA_JSON = {
     "replay/weights/finish.py:344": "finish-table cache key",
     "replay/weights/finish.py:350": "finish-table cache scalars",
     "replay/weights/finish.py:720": "finish checkpoint inputs and statistics",
-    "sequences/pulseq.py:347": "Pulseq RF schedule",
-    "sequences/pulseq.py:415": "Pulseq timing",
-    "sequences/pulseq.py:418": "Pulseq acquisition prescription",
-    "sequences/pulseq.py:423": "Pulseq readout window",
+    "sequences/pulseq.py:349": "Pulseq RF schedule",
+    "sequences/pulseq.py:426": "Pulseq timing",
+    "sequences/pulseq.py:429": "Pulseq acquisition prescription",
+    "sequences/pulseq.py:434": "Pulseq readout window",
     "spec/substrate.py:360": "standalone substrate specification",
 }
 
