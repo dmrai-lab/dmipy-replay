@@ -3,7 +3,11 @@
 All notable changes are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 the project follows [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.5] - 2026-12-22
+
+One correction, for finite RF pulses with a frequency offset (https://github.com/dmrai-lab/dmipy-replay/issues/86).
+**Update dmipy-sim to 3.0.2 as well.** dmipy-sim 3.0.1 installs beside this version without a warning and still plays
+the old carrier in its own Bloch engines.
 
 ### Fixed
 
