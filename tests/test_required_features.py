@@ -9,6 +9,7 @@ and its weight column ``open_weights``); a time-segment layout's ``manifest.json
 header (``check_header``); and a ``.rph`` phantom's header and an embedded pack's ``pack_meta`` (``read_rph`` /
 ``Phantom.read`` / ``ReplayPhantom.pack``)."""
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -250,9 +251,10 @@ def test_a_time_segment_layout_listing_an_unimplemented_feature_is_refused(tmp_p
     monkeypatch.setattr(hub, "revision_of", lambda repo, revision="main": "c0ffee")
     asked = []
 
-    def download(url, dest):
+    def download(url, dest, *, where=None):
         rel = url.split("/resolve/c0ffee/", 1)[1].split("/", 1)[1]
         asked.append(rel)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
         shutil.copy(root / rel, dest)
 
     monkeypatch.setattr(hub, "_download", download)

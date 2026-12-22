@@ -289,28 +289,26 @@ class ColumnSource:
     concurrently (``workers`` requests in flight), a failed range asked for again. A server that answers a range
     request with anything but the bytes asked for is retried, never sliced: a whole column part is gigabytes."""
 
-    def __init__(self, uri, *, revision="main", workers=8):
+    def __init__(self, uri, *, revision=None, workers=8):
         self.uri = uri; self.bytes_read = 0; self.requests = 0; self.workers = workers
         self._resolved = {}; self._lock = threading.Lock()
         self.remote = hub.is_hub_uri(uri)
+        self.pinned = None
         if self.remote:
-            repo, self.prefix = hub.parse_uri(uri)
-            self.repo = repo
-            self.revision = hub.revision_of(repo, revision)
+            self.pinned = hub.pin(uri, revision)
+            self.repo, self.prefix, self.revision = self.pinned.repo, self.pinned.path, self.pinned.sha
+        elif revision is not None:
+            raise ValueError(f"{uri}: revision={revision!r} names a revision of a dataset on the Hub; "
+                             "a local directory has none")
+
+    def _named(self, rel):
+        return hub.Pinned(self.repo, self.revision, f"{self.prefix}/{rel}" if self.prefix else rel)
 
     def _url(self, rel):
         return hub._resolve_url(self.repo, f"{self.prefix}/{rel}" if self.prefix else rel, self.revision)
 
-    def _headers(self, **extra):
-        h = {"User-Agent": "dmipy-replay", **extra}
-        tok = hub._token()
-        if tok:
-            h["Authorization"] = f"Bearer {tok}"
-        return h
-
     def _range(self, url, start, length):
-        req = urllib.request.Request(url, headers=self._headers(Range=f"bytes={start}-{start + length - 1}"))
-        with urllib.request.urlopen(req, timeout=hub.TIMEOUT_S) as r:
+        with hub._open(url, headers={"Range": f"bytes={start}-{start + length - 1}"}, commit=self.revision) as r:
             if r.status != 206:
                 raise IOError(f"status {r.status} to a range request")
             body = r.read(length + 1)
@@ -338,6 +336,9 @@ class ColumnSource:
                     return body
                 err = f"{len(body)} of {length} bytes"
             except (OSError, urllib.error.URLError) as e:
+                if isinstance(e, urllib.error.HTTPError) and e.code in (401, 403):
+                    n = self._named(rel)
+                    raise hub._refused(e, n.repo, n.sha, n.path, "file") from None
                 err = repr(e)
                 missing = missing and isinstance(e, urllib.error.HTTPError) and e.code == 404
             else:
@@ -346,7 +347,7 @@ class ColumnSource:
                 self._resolved.pop(rel, None)
             time.sleep(min(60, 2 * 2 ** attempt))
         if missing:
-            raise ColumnFileMissing(rel, f"404 on each of {RETRIES} attempts at revision {self.revision}")
+            raise ColumnFileMissing(rel, f"404 on each of {RETRIES} attempts at revision {self.revision} ({self._named(rel).uri})")
         raise IOError(f"range read of {rel} [{start}, +{length}) failed after {RETRIES} attempts: {err}")
 
     def read_many(self, jobs):
@@ -363,14 +364,15 @@ class ColumnSource:
             if not os.path.isfile(os.path.join(self.uri, rel)):
                 raise ColumnFileMissing(rel, f"no file under {self.uri}")
             return
-        req = urllib.request.Request(self._url(rel), headers=self._headers(), method="HEAD")
         try:
-            with urllib.request.urlopen(req, timeout=hub.TIMEOUT_S):
+            with hub._open(self._url(rel), method="HEAD", commit=self.revision):
                 pass
         except urllib.error.HTTPError as error:
-            if error.code == 404:
-                raise ColumnFileMissing(rel, f"404 at revision {self.revision}") from None
-            raise
+            n = self._named(rel)
+            refused = hub._refused(error, n.repo, n.sha, n.path, "file")
+            if isinstance(refused, hub.NoSuchFile):
+                raise ColumnFileMissing(rel, f"404 at revision {self.revision} ({n.uri})") from None
+            raise refused from None
 
     def text(self, rel):
         """The whole of a JSON file of the layout (no Range; not counted in :attr:`bytes_read`)."""
@@ -381,11 +383,9 @@ class ColumnSource:
             except FileNotFoundError:
                 raise ColumnFileMissing(rel, f"no file under {self.uri}") from None
         try:
-            return hub._get(self._url(rel)).decode()
-        except urllib.error.HTTPError as e:
-            if e.code == 404:
-                raise ColumnFileMissing(rel, f"404 at revision {self.revision}") from None
-            raise
+            return hub._get(self._url(rel), where=self._named(rel)).decode()
+        except hub.NoSuchFile:
+            raise ColumnFileMissing(rel, f"404 at revision {self.revision} ({self._named(rel).uri})") from None
 
 
 def _numpy_voxel_sums(phi, ew, starts):
@@ -456,7 +456,7 @@ class ColumnarPack:
 
     IMAGE_BACKENDS = {"numpy": lambda: _numpy_voxel_sums, "jax": _jax_voxel_sums}
 
-    def __init__(self, uri, *, revision="main", workers=8, src=None, allow_uncertified=False, _weights_checked=False,
+    def __init__(self, uri, *, revision=None, workers=8, src=None, allow_uncertified=False, _weights_checked=False,
                  route=COLUMNAR_ROUTE):
         """Open the layout at ``uri`` (its bytes from ``src`` where given, else a :class:`ColumnSource`). A header that
         states no certified per-voxel floor on its grid is refused by name (:func:`refuse_fidelity_absent`,
@@ -467,6 +467,9 @@ class ColumnarPack:
         from .features import refuse_unsupported_features
         from .replay import _refuse_predating
         self.uri = uri; self.src = ColumnSource(uri, revision=revision, workers=workers) if src is None else src
+        #: what an open on the Hub was read at (:class:`~dmipy_replay.replay.hub.Pinned`: repository, prefix, full commit
+        #: sha; ``.uri`` reopens exactly it); None for a directory
+        self.pinned = getattr(self.src, "pinned", None)
         manifest = self.src.text("manifest.json")
         m = loads_header(manifest)
         refuse_unsupported_format(m, uri)                       # before the meta, and outside allow_uncertified's try
@@ -1485,7 +1488,7 @@ class ColumnarPack:
                 jax.config.update("jax_enable_x64", was_x64)
 
 
-def open_columnar(uri, *, revision="main", workers=8, allow_uncertified=False, route=COLUMNAR_ROUTE):
+def open_columnar(uri, *, revision=None, workers=8, allow_uncertified=False, route=COLUMNAR_ROUTE):
     """The columnar layout at ``uri`` (a directory, or ``hf://owner/name/prefix``) as a :class:`ColumnarPack`; a header
     without a certified per-voxel floor is refused unless ``allow_uncertified`` (:class:`ColumnarPack`). ``route``: the
     opening route's name, for a header's route features (None but on the route that reads them)."""

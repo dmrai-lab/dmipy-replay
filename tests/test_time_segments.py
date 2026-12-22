@@ -2,6 +2,7 @@
 the words and the tiers are the same code and the same bits, the fits the same to the least-squares solver's rounding; the image is the same float32 arithmetic on
 numpy that sim's kernel runs on JAX, equal to the float32 rounding of the phases."""
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -102,9 +103,10 @@ def test_a_hub_layout_opens_from_the_files_its_partitions_need(tmp_path, monkeyp
     asked = []
     monkeypatch.setattr(hub, "revision_of", lambda repo, revision="main": "c0ffee")
 
-    def download(url, dest):
+    def download(url, dest, *, where=None):
         rel = url.split("/resolve/c0ffee/", 1)[1].split("/", 1)[1]
         asked.append(rel)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
         shutil.copy(DATA / "time_segments" / rel, dest)
     monkeypatch.setattr(hub, "_download", download)
     lay = TimeSegmentLayout.open("hf://owner/name/time_segments", partitions=["box"])

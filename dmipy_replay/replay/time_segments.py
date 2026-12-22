@@ -577,6 +577,8 @@ class TimeSegmentLayout:
     is a sum of the shapes of a stored partition's terms (piecewise constant on its segments, a trapezoid, a cosine, a
     tensor encoding), on the device. Open a Hub layout with :meth:`open`."""
 
+    #: what an open on the Hub was read at (:class:`~dmipy_replay.replay.hub.Pinned`); None for a directory
+    pinned = None
     TILES = 4096                                                        # tiles per device chunk (2^19 rows)
     MEAS = 64                                                           # measurements padded to a multiple
     #: the backends :meth:`image` and :meth:`tier_maps` run on, by name, and the one ``backend=None`` names
@@ -609,21 +611,27 @@ class TimeSegmentLayout:
         self._m = {}; self._device = {}; self._host = {}
 
     @classmethod
-    def open(cls, uri, *, partitions=None, revision="main", workers=8):
-        """The layout at ``uri``: a directory, or ``hf://owner/name/prefix`` fetched into the cache at ``revision``
-        (resolved to its commit once; :func:`~dmipy_replay.replay.hub.fetch_tree`): the manifest, the shared columns, the
-        tiers and the words of ``partitions`` (every partition when None)."""
+    def open(cls, uri, *, partitions=None, revision=None, workers=8):
+        """The layout at ``uri``: a directory, or ``hf://owner/name[@revision]/prefix`` fetched into the cache at the
+        revision it states or ``revision=`` gives (resolved to its commit once; :func:`~dmipy_replay.replay.hub.fetch_tree`):
+        the manifest, the shared columns, the tiers and the words of ``partitions`` (every partition when None).
+        :attr:`pinned` states what an open on the Hub was read at."""
         from . import hub
         if not hub.is_hub_uri(uri):
+            if revision is not None:
+                raise ValueError(f"{uri}: revision={revision!r} names a revision of a dataset on the Hub; a local "
+                                 "directory has none")
             return cls(uri)
-        repo, prefix = hub.parse_uri(uri)
-        sha = hub.revision_of(repo, revision)
+        pinned = hub.pin(uri, revision)
+        repo, prefix, sha = pinned.repo, pinned.path, pinned.sha
         root = hub.fetch_tree(repo, [f"{prefix}/{MANIFEST}"], revision=sha)
         with open(os.path.join(root, prefix, MANIFEST)) as f:
             manifest = loads_header(f.read())
         _check_format(manifest, uri)
         hub.fetch_tree(repo, [f"{prefix}/{f}" for f in cls.files(manifest, partitions)], revision=sha, workers=workers)
-        return cls(os.path.join(root, prefix))
+        layout = cls(os.path.join(root, prefix))
+        layout.pinned = pinned
+        return layout
 
     @staticmethod
     def columns(manifest):
