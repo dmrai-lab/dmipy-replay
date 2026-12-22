@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 import struct
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -93,25 +94,31 @@ def test_loads_header_is_json_loads_for_unique_keys():
 
 
 # Every raw parser outside loads_header must be a reviewed non-pack input.
-NON_METADATA_JSON = {
-    "acquisition/scanner_constants.py:59": "bundled scanner constants",
-    "acquisition/scanner_constants.py:207": "bundled scanner schema",
-    "replay/hub.py:89": "Hub API response resolving a dataset revision",
-    "replay/weights/finish.py:344": "finish-table cache key",
-    "replay/weights/finish.py:350": "finish-table cache scalars",
-    "replay/weights/finish.py:720": "finish checkpoint inputs and statistics",
-    "sequences/pulseq.py:349": "Pulseq RF schedule",
-    "sequences/pulseq.py:426": "Pulseq timing",
-    "sequences/pulseq.py:429": "Pulseq acquisition prescription",
-    "sequences/pulseq.py:434": "Pulseq readout window",
-    "spec/substrate.py:360": "standalone substrate specification",
+NON_METADATA_JSON = {            # file::function: how many raw parsers it holds, and what they read
+    "acquisition/scanner_constants.py::<module>": (1, "bundled scanner constants"),
+    "acquisition/scanner_constants.py::conformance_problems": (1, "bundled scanner schema"),
+    "replay/hub.py::revision_of": (1, "Hub API response resolving a dataset revision"),
+    "replay/weights/finish.py::_load_stored_tables": (2, "finish-table cache key, finish-table cache scalars"),
+    "replay/weights/finish.py::_StoredHorizon.__init__": (1, "finish checkpoint inputs and statistics"),
+    "sequences/pulseq.py::_decode_rf_events": (1, "Pulseq RF schedule"),
+    "sequences/pulseq.py::from_pulseq": (3, "Pulseq timing, Pulseq acquisition prescription, Pulseq readout window"),
+    "spec/substrate.py::SubstrateSpec.from_json": (1, "standalone substrate specification"),
 }
+
+
+def _scoped(node, scope=""):
+    """Every node below ``node`` with the dotted name of the function or class that holds it."""
+    for child in ast.iter_child_nodes(node):
+        named = isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        inner = f"{scope}.{child.name}".lstrip(".") if named else scope
+        yield inner, child
+        yield from _scoped(child, inner)
 
 
 def test_no_pack_metadata_is_parsed_without_the_one_function():
     root = Path(dr.__file__).parent
     parsers = {"load", "loads"}
-    found = set()
+    found = Counter()
     for path in root.rglob("*.py"):
         rel = path.relative_to(root).as_posix()
         tree = ast.parse(path.read_text())
@@ -120,17 +127,16 @@ def test_no_pack_metadata_is_parsed_without_the_one_function():
                          if not isinstance(node, ast.FunctionDef) or node.name != "loads_header"]
         modules = {alias.asname or alias.name for node in ast.walk(tree) if isinstance(node, ast.Import)
                    for alias in node.names if alias.name == "json"}
-        for node in ast.walk(tree):
-            if (isinstance(node, ast.Attribute) and node.attr in parsers
-                    and isinstance(node.value, ast.Name) and node.value.id in modules):
-                found.add(f"{rel}:{node.lineno}")
-            if (isinstance(node, ast.ImportFrom) and node.module == "json"
-                    and any(alias.name in parsers | {"*"} for alias in node.names)):
-                found.add(f"{rel}:{node.lineno}")
-    assert found == NON_METADATA_JSON.keys(), (
-        f"Use loads_header for pack metadata. Unlisted JSON parsers: {sorted(found - NON_METADATA_JSON.keys())}. "
-        f"Unused allowlist entries: {sorted(NON_METADATA_JSON.keys() - found)}."
-    )
+        for scope, node in _scoped(tree):
+            if ((isinstance(node, ast.Attribute) and node.attr in parsers
+                 and isinstance(node.value, ast.Name) and node.value.id in modules)
+                    or (isinstance(node, ast.ImportFrom) and node.module == "json"
+                        and any(alias.name in parsers | {"*"} for alias in node.names))):
+                found[f"{rel}::{scope or '<module>'}"] += 1
+    listed = {place: count for place, (count, _) in NON_METADATA_JSON.items()}
+    assert dict(found) == listed, "Use loads_header for pack metadata. (place, found, listed): " + str(
+        [(place, found.get(place, 0), listed.get(place, 0)) for place in sorted(found.keys() | listed.keys())
+         if found.get(place, 0) != listed.get(place, 0)])
 
 
 LAYOUT_HEADERS = {
