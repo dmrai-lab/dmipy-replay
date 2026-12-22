@@ -309,7 +309,7 @@ def test_vfa_spgr_two_dummy_crusher_only_train_reproduces_the_unspoiled_reading(
 def _emitted_train_ensemble(seq, t1, cycles=2, n_spins=2000):
     """Independent static ensemble of the EMITTED train: each event's flip and axis, relaxation between events, and the
     declared crusher as a phase ramp over its window (``cycles`` turns, spins spread over one coordinate). Runs
-    at finite T1, with the longitudinal part recovering toward equilibrium as the replay route now does."""
+    at finite T1, with the longitudinal part recovering toward 1 as the replay route now does."""
     def rotation(flip, axis):
         u = np.array([np.cos(axis), np.sin(axis), 0.0])
         k = np.array([[0, -u[2], u[1]], [u[2], 0, -u[0]], [-u[1], u[0], 0]])

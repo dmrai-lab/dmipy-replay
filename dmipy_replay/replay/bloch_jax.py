@@ -13,7 +13,7 @@ __all__ = ["replay_bloch_jax"]
 
 def replay_bloch_jax(trajectory, h, G, dt_wf, rf_events, *,
                      T2=None, T1=None, comp_traj=None,
-                     T2_per_comp=None, T1_per_comp=None, M0_per_comp=None,
+                     T2_per_comp=None, T1_per_comp=None,
                      extra_phase_per_step=None,
                      dlog_boundary_unit=None, surface_relaxivity=None, D=None,
                      echo_steps=None, echo_per_walker=False,
@@ -27,7 +27,7 @@ def replay_bloch_jax(trajectory, h, G, dt_wf, rf_events, *,
     Same arguments (``comp_traj`` ``(n_w, n_pieces, n_pools)`` and ``bound_frac`` ``(n_w, n_pieces)`` the occupancies of each
     piece, as in the reference), same per-piece operator and same outputs as the numpy reference. Arithmetic is float32 on
     the device, so signals agree with the reference to about 1e-5 of the phase scale. Its longitudinal model is the
-    reference's: ``M_z`` recovers toward each pool's equilibrium magnetisation over every piece, the rate and the target
+    reference's: ``M_z`` recovers toward 1 over every piece, the rate
     blended by the piece's occupancies, and with no finite T1 stated the recovery term is absent and the scan runs the
     decay-only arithmetic bit for bit. Both propagators resolve their terms in the one shared
     :func:`~dmipy_replay.replay.bloch._bloch_replay_terms`. Each measurement needs
@@ -36,7 +36,7 @@ def replay_bloch_jax(trajectory, h, G, dt_wf, rf_events, *,
     """
     jax = need("jax")
     jnp = jax.numpy
-    tm = _bloch_replay_terms(trajectory, h, G, dt_wf, rf_events, T2=T2, T1=T1, M0_per_comp=M0_per_comp,
+    tm = _bloch_replay_terms(trajectory, h, G, dt_wf, rf_events, T2=T2, T1=T1,
                              comp_traj=comp_traj, T2_per_comp=T2_per_comp, T1_per_comp=T1_per_comp,
                              extra_phase_per_step=extra_phase_per_step,
                              dlog_boundary_unit=dlog_boundary_unit,

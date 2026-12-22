@@ -1,13 +1,14 @@
-"""The Bloch route's longitudinal model: over each piece a walker's ``M_z`` recovers toward equilibrium,
-``M_z <- M0 + (M_z - M0) exp(-ell / T1)``, per pool -- the rate and the target ``M0`` (the pool's equilibrium
-magnetisation, its water weight) both blended by the piece's occupancies, as the decay already is. A walker
-starts at equilibrium, ``M = (0, 0, 1)`` per unit water weight; the regrown part is added to ``M_z`` only,
+"""The Bloch route's longitudinal model: over each piece a walker's ``M_z`` recovers toward 1,
+``M_z <- 1 + (M_z - 1) exp(-ell / T1)``, per pool -- the rate blended by the piece's occupancies, as the decay
+already is. The equilibrium is 1 per walker for every pool: a pool's water weight is counted once, by the
+spin weights of the ensemble mean (or by how many walkers were seeded in the pool), so a tissue at rest stays at
+rest. A walker starts at ``M = (0, 0, 1)``; the regrown part is added to ``M_z`` only,
 after the piece's precession, so it carries no phase from before and is the same for every walker of a pool
 over the same piece, whatever its position. With no finite T1 stated the recovery term is absent and the
 propagator runs the decay-only arithmetic bit for bit.
 
 The oracles are written independently of the propagator: the exact closed form of hard-pulse schedules
-(rotations composed with per-interval relaxation toward ``M0``), the affine matrix exponential of the Bloch
+(rotations composed with per-interval relaxation toward 1), the affine matrix exponential of the Bloch
 equation for finite pulses with an offset (a numpy scaling-and-squaring ``expm`` on a grid four times finer
 than the replay's), an exact run-by-run integration of each walker's own pool occupancies for exchanging
 water, and the committed values of the forward engine on a sealed cylinder (``data/bloch_recovery_engine.npz``,
@@ -36,16 +37,16 @@ def _rot(flip_deg, axis_deg):
     return np.eye(3) + np.sin(f) * K + (1 - np.cos(f)) * K @ K
 
 
-def _closed_form(pulses, T, *, T1=T1, T2=T2, M0=1.0, M_init=(0.0, 0.0, 1.0), recover=True):
+def _closed_form(pulses, T, *, T1=T1, T2=T2, M_init=(0.0, 0.0, 1.0), recover=True):
     """``Mx + i My`` at ``T`` of one spin under hard ``pulses`` ``[(t, flip, axis), ...]``: between pulses the
-    transverse part decays by ``exp(-d/T2)`` and the longitudinal part recovers toward ``M0``,
-    ``M_z <- M0 + (M_z - M0) exp(-d/T1)`` -- exact, since each interval holds one pool. With
+    transverse part decays by ``exp(-d/T2)`` and the longitudinal part recovers toward 1,
+    ``M_z <- 1 + (M_z - 1) exp(-d/T1)`` -- exact, since each interval holds one pool. With
     ``recover=False`` the longitudinal part only decays (the old model), for contrast."""
     M, t = np.array(M_init, np.float64), 0.0
 
     def free(M, d):
         e1, e2 = np.exp(-d / T1), np.exp(-d / T2)
-        mz = M0 + (M[2] - M0) * e1 if recover else M[2] * e1
+        mz = 1.0 + (M[2] - 1.0) * e1 if recover else M[2] * e1
         return np.array([M[0] * e2, M[1] * e2, mz])
 
     for ts, f, ax in pulses:
@@ -73,10 +74,10 @@ def _expm(A):
     return E
 
 
-def _affine_oracle(events, steps, dt, fields, *, T1, T2, M0=1.0, fine=4):
+def _affine_oracle(events, steps, dt, fields, *, T1, T2, fine=4):
     """The affine matrix exponential of the Bloch equation for a schedule of finite pulses with carrier
     offsets, on a grid ``fine`` times finer than the replay's: per fine step the generator is constant,
-    ``dM/dt = omega x M - diag(1/T2, 1/T2, 1/T1) M + (0, 0, M0/T1)``, exponentiated exactly as the augmented
+    ``dM/dt = omega x M - diag(1/T2, 1/T2, 1/T1) M + (0, 0, 1/T1)``, exponentiated exactly as the augmented
     4x4 system ``d[M;1]/dt = [[A, b], [0, 0]] [M;1]``. Hard pulses are applied as exact rotations at their
     instant. ``fields`` are static off-resonance offsets (Hz) per spin, in the water frame (a pulse's
     carrier turns its B1 axis by ``2 pi offset_hz`` over the pulse)."""
@@ -113,7 +114,7 @@ def _affine_oracle(events, steps, dt, fields, *, T1, T2, M0=1.0, fine=4):
             A[np.diag_indices(3)] = [-1.0 / T2, -1.0 / T2, -1.0 / T1]
             G4 = np.zeros((4, 4))
             G4[:3, :3] = A
-            G4[:3, 3] = [0.0, 0.0, M0 / T1]
+            G4[:3, 3] = [0.0, 0.0, 1.0 / T1]
             state = _expm(h * G4) @ state
         out.append(state[:3])
     return np.array(out).T
@@ -134,8 +135,7 @@ def _pieces(rf, n_t, h):
 
 
 def test_a_walker_below_equilibrium_recovers_toward_it():
-    """The walk starts at ``M_init``; with no pulse the longitudinal part recovers toward the equilibrium
-    ``M0`` (1.0 per unit water weight here) while the transverse part decays."""
+    """The walk starts at ``M_init``; with no pulse the longitudinal part recovers toward the equilibrium 1 while the transverse part decays."""
     M_init = np.zeros((1, 3, 4))
     M_init[0, 0] = 0.4
     M_init[0, 2] = 0.3
@@ -284,23 +284,34 @@ def test_recovery_during_a_finite_pulse_is_not_left_out():
     assert abs(M[0, 2][0] - mz_decay_only) > 0.1
 
 
-# ── per pool: rate and equilibrium of where the walker is ────────────────────────────────────────────
+# ── per pool: the rate of where the walker is, the equilibrium 1 for all ─────────────────────────────
+
+
+def _pool_walk(comp, n_t, h=H, *, rf=(), T1s=(1.0, 0.5), T2s=(T2, T2), M_init=None, **kw):
+    """Static walkers on the direct route with the pool occupancies ``comp``: the final state ``(3, n_w)``
+    and the ensemble signal."""
+    M, S = replay_bloch(np.zeros((comp.shape[0], n_t, 3), np.float32), h, np.zeros((1, n_t, 3)), h, list(rf),
+                        comp_traj=comp, T1_per_comp=list(T1s), T2_per_comp=list(T2s), M_init=M_init,
+                        return_state=True, **kw)
+    return M[0], S
 
 
 def test_each_pool_recovers_with_its_own_rate_and_equilibrium():
-    """Two pools with their own T1 and their own equilibrium magnetisation (water weight): each walker
-    recovers toward the M0 of the pool it is in, at that pool's rate."""
+    """Two pools with their own T1: each walker starts below 1 and recovers toward 1 at the rate of the pool
+    it is in -- the same equilibrium in both pools."""
     T = 0.05
     n_t = int(round(T / H)) + 1
     n_p = _pieces([], n_t, H)
     comp = np.zeros((4, n_p, 2))
-    comp[:2, :, 0] = 1.0          # walkers 0,1 in pool 0 (M0 1.0, T1 1.0)
-    comp[2:, :, 1] = 1.0          # walkers 2,3 in pool 1 (M0 0.4, T1 0.5)
-    M, _ = replay_bloch(np.zeros((4, n_t, 3), np.float32), H, np.zeros((1, n_t, 3)), H, [],
-                        comp_traj=comp, T1_per_comp=[1.0, 0.5], T2_per_comp=[T2, T2],
-                        M0_per_comp=[1.0, 0.4], return_state=True)
-    np.testing.assert_allclose(M[0, 2, :2], 1.0, rtol=0, atol=1e-15)                  # started at equilibrium
-    np.testing.assert_allclose(M[0, 2, 2:], 0.4 + 0.6 * np.exp(-T / 0.5), rtol=1e-12)  # regrown toward 0.4
+    comp[:2, :, 0] = 1.0          # walkers 0,1 in pool 0 (T1 1.0)
+    comp[2:, :, 1] = 1.0          # walkers 2,3 in pool 1 (T1 0.5)
+    M_init = np.zeros((1, 3, 4))
+    M_init[0, 2] = 0.2
+    M, _ = _pool_walk(comp, n_t, M_init=M_init)
+    np.testing.assert_allclose(M[2, :2], 1.0 - 0.8 * np.exp(-T / 1.0), rtol=1e-12)
+    np.testing.assert_allclose(M[2, 2:], 1.0 - 0.8 * np.exp(-T / 0.5), rtol=1e-12)
+    # and a walker that starts at rest in either pool stays there
+    np.testing.assert_allclose(_pool_walk(comp, n_t)[0][2], 1.0, rtol=0, atol=1e-15)
 
 
 def test_a_walker_changing_pool_recovers_with_the_rate_of_where_it_is():
@@ -312,55 +323,106 @@ def test_a_walker_changing_pool_recovers_with_the_rate_of_where_it_is():
     n_p = edges.shape[0] - 1
     comp = np.zeros((1, n_p, 2))
     for p in range(n_p):
-        comp[0, p, 0 if edges[p + 1] <= 0.02 + 1e-12 else 1] = 1.0
-    M, _ = replay_bloch(np.zeros((1, n_t, 3), np.float32), H, np.zeros((1, n_t, 3)), H, [],
-                        comp_traj=comp, T1_per_comp=[1.0, 0.5], T2_per_comp=[T2, T2],
-                        M0_per_comp=[1.0, 0.4], return_state=True)
-    # pool 0 (M0 1.0, T1 1.0) on [0, 0.02]: the walker starts at its equilibrium and stays there;
-    # pool 1 (M0 0.4, T1 0.5) on [0.02, 0.04]: it recovers from 1.0 toward 0.4
-    mz = 1.0 + (1.0 - 1.0) * np.exp(-0.02 / 1.0)
-    mz = 0.4 + (mz - 0.4) * np.exp(-0.02 / 0.5)
-    np.testing.assert_allclose(M[0, 2, 0], mz, rtol=1e-12)
+        comp[0, p, 0 if edges[p + 1] <= 0.01 + 1e-12 else 1] = 1.0
+    M_init = np.zeros((1, 3, 1))
+    M_init[0, 2] = 0.2
+    M, _ = _pool_walk(comp, n_t, M_init=M_init)
+    # pool 0 (T1 1.0) on [0, 0.01], then pool 1 (T1 0.5) on [0.01, 0.04], both toward 1; the two spans differ, so
+    # a swap of the pools' rates is not hidden by the product commuting
+    mz = 1.0 + (0.2 - 1.0) * np.exp(-0.01 / 1.0)
+    mz = 1.0 + (mz - 1.0) * np.exp(-0.03 / 0.5)
+    np.testing.assert_allclose(M[2, 0], mz, rtol=1e-12)
 
 
-def test_the_pack_route_reads_each_pools_water_weight():
-    """``isolated_lumen.rpk`` seeds three pools with water fractions 1.0, 1.0 and 0.4 (myelin): after a free
-    recovery and a 90-degree read, each walker's signal is the closed form of ITS pool -- the myelin walkers
-    regrow toward 0.4, the free-water walkers stay at 1.0. The walk is short (two 0.25 ms windows), so the
-    myelin T1 is stated short to make the regrowth visible within it."""
+def _pack_rest_read(backend, excite, t_after):
+    """``isolated_lumen.rpk`` (pool water fractions 1.0, 1.0, 0.4), a finite T1 per pool, one 90-degree pulse
+    at block ``excite`` and the read ``t_after`` blocks later: the per-walker signal and the ensemble mean."""
     fixture = DATA / "isolated_lumen.rpk"
     assert sha256(fixture.read_bytes()).hexdigest() == "e6a1b0874fb154ed34f78b1cadc4cfd28dd41ff384c770b7910cecedcbd63e59"
     pack = dr.read_rpk(fixture, allow_uncertified=True)
-    dt = pack.dt
+    assert sorted(p.water_fraction for p in pack.substrate.pools) == [0.4, 1.0, 1.0]
+    # the myelin T1 is short against the walk (8 blocks of 62.5 us), so a recovery toward its water weight
+    # (the fault this test guards) would move the signal visibly within it
+    tissue = dr.Tissue(T1={"extra": 0.9, "intra": 0.7, "myelin": 0.001}, T2={"extra": 0.09, "intra": 0.08, "myelin": 0.02})
+    G = np.zeros((1, excite + t_after + 1, 3))                 # the acquisition ends at the read
+    rf = [RFEvent(excite * pack.dt, 90.0, "Mz→Mxy", axis_deg=90.0)]
+    seq = dr.ScannerSequence(G, pack.dt, rf=rf, readout=(excite + t_after,))
+    kw = dict(tissue=tissue, complex_signal=True, backend=backend)
+    per_walker = np.asarray(pack.replay_bloch(seq, per_walker=True, **kw))[:, 0]
+    mean = np.asarray(pack.replay_bloch(seq, **kw))[0]
+    return pack, per_walker, mean
+
+
+@pytest.mark.parametrize("backend", ["numpy", "jax"])
+def test_rest_stays_rest_through_the_pack_route(backend):
+    """A tissue at rest stays at rest: a 90-degree pulse after a short wait and after a long one (inside the
+    pack's walk) reads the same signal, per walker and in the ensemble mean, at the same time after the pulse --
+    in the pool of water weight 0.4 as in the two of 1.0. Walkers of an isolated pool never change pool, so
+    their path after the pulse is the same in both reads."""
+    if backend == "jax":
+        pytest.importorskip("jax")
+    atol = 1e-12 if backend == "numpy" else 1e-6            # the jax scan runs in float32
+    pack, S_short, m_short = _pack_rest_read(backend, excite=1, t_after=3)
+    _, S_long, m_long = _pack_rest_read(backend, excite=4, t_after=3)
+    assert np.abs(S_short).min() > 0.5                       # a real, nonzero read in every pool
+    np.testing.assert_allclose(S_long, S_short, rtol=0, atol=atol)
+    np.testing.assert_allclose(m_long, m_short, rtol=0, atol=atol)
+
+
+def test_the_pack_route_reads_each_pools_water_weight():
+    """After the 90-degree pulse each walker's magnitude is exp(-t/T2) of its own pool, from Mz = 1 -- the
+    myelin walkers of water weight 0.4 included: the weight is in the spin weights, not in the walker, so it
+    changes neither the walker's read nor, as the pool's share, anything but the ensemble mean's weights."""
+    pack, S, _ = _pack_rest_read("numpy", excite=4, t_after=3)
     labels = np.asarray(pack.arrays["comp_static"])
-    T1s = {"extra": 0.9, "intra": 0.7, "myelin": 0.01}
     T2s = {"extra": 0.09, "intra": 0.08, "myelin": 0.02}
-    tissue = dr.Tissue(T1=T1s, T2=T2s)
-    n_t = pack.n_t                                   # the whole walk: 8 blocks of 62.5 us
-    excite = 5                                        # inside the second window
-    G = np.zeros((1, n_t, 3))
-    rf = [RFEvent(excite * dt, 90.0, "Mz→Mxy", axis_deg=90.0)]
-    seq = dr.ScannerSequence(G, dt, rf=rf, readout=(n_t - 1,))
-    S = np.asarray(pack.replay_bloch(seq, tissue=tissue, complex_signal=True, per_walker=True))[:, 0]
-    names = {p.id: p.name for p in pack.substrate.pools}
-    wf = {p.id: p.water_fraction for p in pack.substrate.pools}
-    t_rec = excite * dt
-    t_read = (n_t - 1 - excite) * dt
     seen = set()
-    for pid, name in names.items():
-        mask = labels == pid
+    for p in pack.substrate.pools:
+        mask = labels == p.id
         if not mask.any():
             continue
-        seen.add(name)
-        m0 = wf[pid]
-        mz = m0 + (1.0 - m0) * np.exp(-t_rec / T1s[name])
-        expected = mz * np.exp(-t_read / T2s[name])     # magnitude of the read after the 90-degree tip
+        seen.add(p.name)
+        expected = np.exp(-3 * pack.dt / T2s[p.name])
         got = np.abs(S[mask])
         np.testing.assert_allclose(got, expected, rtol=1e-9)
         assert got.std() < 1e-12                        # every walker of a pool reads the same value
     assert seen == {"extra", "intra", "myelin"}
-    # the myelin walkers read below the free-water walkers by their water weight's regrowth deficit
+    # the myelin walkers (water weight 0.4) read exactly what a unit-weight pool of that T2 reads: below the free
+    # water by their shorter T2 alone, not by their water weight
+    assert abs(np.abs(S[labels == 2]).mean() - np.exp(-3 * pack.dt / 0.02)) < 1e-9
     assert np.abs(S[labels == 2]).mean() < np.abs(S[labels == 1]).mean() - 1e-3
+
+
+# ── full recovery ───────────────────────────────────────────────────────────────────────────────────
+
+
+def test_after_many_t1_a_second_pulse_gives_each_pool_the_share_of_the_first():
+    """Pulse, wait of many T1, second 90-degree pulse: every walker -- and so every pool's share of the signal,
+    each pool with its own T1 -- reads what a first pulse gave it. Static walkers on the direct route, because
+    the pack's walk is far shorter than any T1."""
+    h, wait, after = 2e-4, 1.0, 0.01
+    T1s, T2s = [0.05, 0.02], [0.01, 0.01]
+    n_t1 = int(round(after / h)) + 1
+    n_t2 = int(round((wait + after) / h)) + 1
+    weights = np.array([[0.5, 0.2, 0.2, 0.1]])               # unequal weights: pool shares 0.7 and 0.3
+
+    def read(n_t, rf):
+        n_p = _pieces(rf, n_t, h)
+        comp = np.zeros((4, n_p, 2))
+        comp[:2, :, 0] = 1.0
+        comp[2:, :, 1] = 1.0
+        M, S = _pool_walk(comp, n_t, h, rf=rf, T1s=T1s, T2s=T2s, weights=weights)
+        return M[0] + 1j * M[1], complex(S[0])
+
+    first, S1 = read(n_t1, [RFEvent(0.0, 90.0, "x", axis_deg=90.0)])
+    second, S2 = read(n_t2, [RFEvent(0.0, 90.0, "x", axis_deg=90.0), RFEvent(wait, 90.0, "x", axis_deg=90.0)])
+    np.testing.assert_allclose(second, first, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(S2, S1, rtol=0, atol=1e-9)
+    shares1 = np.abs(first) * weights[0]
+    shares2 = np.abs(second) * weights[0]
+    np.testing.assert_allclose(shares2[:2].sum() / shares2.sum(), shares1[:2].sum() / shares1.sum(), rtol=1e-8)
+    # the first read is the closed form of each walker (T2 decay of a 90-degree tip from Mz = 1)
+    np.testing.assert_allclose(np.abs(first), np.exp(-after / np.array([T2s[0]] * 2 + [T2s[1]] * 2)), rtol=1e-12)
 
 
 # ── exchanging water with two T1 values ──────────────────────────────────────────────────────────────
@@ -426,7 +488,7 @@ def test_exchanging_water_with_two_t1_values_matches_the_run_oracle():
 
 
 def test_no_finite_t1_leaves_the_arithmetic_untouched():
-    """With no finite T1 stated the recovery term is absent: giving ``M0_per_comp`` beside an infinite T1
+    """With no finite T1 stated the recovery term is absent: stating an infinite T1 per pool
     changes nothing, bit for bit, and the pinned decay-only values stand."""
     pulses, T = STIMULATED
     n_t = int(round(T / H)) + 1
@@ -440,7 +502,7 @@ def test_no_finite_t1_leaves_the_arithmetic_untouched():
     assert np.array_equal(replay_bloch(traj, H, G, H, rf, T2=T2, T1=None), base)
     assert np.array_equal(replay_bloch(traj, H, G, H, rf, T2=T2, T1=np.inf), base)
     assert np.array_equal(replay_bloch(traj, H, G, H, rf, T2=T2, comp_traj=comp,
-                                       T1_per_comp=[np.inf, np.inf], M0_per_comp=[1.0, 0.4]), base)
+                                       T1_per_comp=[np.inf, np.inf]), base)
     # and the decay-only pinned value of a single excitation stands
     s = complex(_bloch([(0.0, 90.0, 0.0)], 0.02, T2=T2)[0])
     assert abs(s - (-0.7788007830714103j)) <= 1e-15

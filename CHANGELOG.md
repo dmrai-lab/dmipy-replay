@@ -109,11 +109,11 @@ the project follows [Semantic Versioning](https://semver.org/).
   treat it as a canonical PGSTE. Only `pgste(...)` carries `'pgste'`. The stimulated-echo structure is unchanged
   (`stimulated_echo`, `TM`, `encoding.ste_flip_angles`). Nothing in this package reads family `'pgste'`.
 
-- **The Bloch route recovers the longitudinal magnetisation toward equilibrium.** `replay_bloch` (numpy and JAX)
+- **The Bloch route recovers the longitudinal magnetisation toward 1.** `replay_bloch` (numpy and JAX)
   serves every schedule a finite T1 states, where 0.3.5 decayed `M_z` toward zero: between and during pulses each
-  pool's `M_z` follows `M_z(t+dt) = M0 + (M_z(t) - M0) exp(-dt/T1)`, with `M0` the pool's equilibrium magnetisation
-  (its water weight, as the route already counts it). A walker starts at equilibrium and relaxes with the rate of
-  the pool it is in; the regrown part carries no phase from before and is the same for every walker of a pool. With
+  pool's `M_z` follows `M_z(t+dt) = 1 + (M_z(t) - 1) exp(-dt/T1)`: the equilibrium is 1 per walker for every pool, a pool's water
+  weight being counted once, in the spin weights, so a tissue at rest stays at rest. A walker starts at
+  `M = (0, 0, 1)` and relaxes with the rate of the pool it is in; the regrown part carries no phase from before and is the same for every walker of a pool. With
   no finite T1 stated the numbers are bit for bit 0.3.5's. The numbers move exactly where a later pulse tips
   regrown magnetisation back into the read: stimulated echoes, inversion and saturation recovery, and
   repeated-excitation trains with a finite T1. One example, a 20-pulse 60-degree train (one pulse every 100 ms,
