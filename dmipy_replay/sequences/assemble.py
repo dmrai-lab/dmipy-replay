@@ -404,7 +404,7 @@ class SpinEchoPairs:
                 right += 2.0 * (length[k] + mix[k - 1])
         return left, right
 
-    def _refocus_gap(self, spans, g, m):
+    def _central_gap(self, spans, g, m):
         n, c = self.n_pairs, self._middle()
         return self.gap(m * n + c, g[m * n + c]) if n % 2 else float(self.mixing(m, c))
 
@@ -419,7 +419,7 @@ class SpinEchoPairs:
             length, mix = self._chains(spans, g, m)
             with np.errstate(over="ignore"):               # an absurd step overflows to inf, which the caller refuses
                 wide.append(max(self._twice_sides(length, mix)))
-            need.append(self._refocus_gap(spans, g, m))
+            need.append(self._central_gap(spans, g, m))
         if self.timing is not None and np.any(np.array(need) < self.timing.t_refocus - _EPS_T):
             raise ValueError(f"the gap between the blocks, {float(np.min(need))*1e3:.3f} ms, is narrower than the "
                              f"refocusing window {self.timing.t_refocus*1e3:.3f} ms: the 180 does not fit")
