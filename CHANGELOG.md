@@ -16,6 +16,9 @@ the project follows [Semantic Versioning](https://semver.org/).
   turned by a fractional number of cycles. The missing return had no effect for whole carrier cycles,
   zero offsets, instantaneous pulses, fully spoiled transverse signal, or the magnitude from a lone
   pulse in on-resonance water. A continuous carrier can be specified through the starting phase of each pulse.
+- Imported Pulseq files with an off-resonance pulse were affected by both faults (off-centre slices, fat saturation):
+  https://github.com/dmrai-lab/dmipy-replay/issues/86. A Pulseq file with an off-resonance pulse now starts at that
+  pulse's beginning, so its time axis and walked duration are longer by up to half the pulse.
 
 ## [0.3.4] - 2026-12-07
 
