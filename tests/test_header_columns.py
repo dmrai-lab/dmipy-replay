@@ -134,7 +134,7 @@ def test_resolve_refuses_invalid_u8_payload(payload):
 def test_remote_and_window_reads_restore_the_columns(tmp_path, monkeypatch):
     file = fixture("columns.rpk").read_bytes()
 
-    def get(_url, *, byte_range):
+    def get(_url, *, byte_range, where=None):
         first, last = byte_range
         return file[first:last + 1]
 

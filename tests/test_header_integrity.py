@@ -96,7 +96,7 @@ def test_loads_header_is_json_loads_for_unique_keys():
 NON_METADATA_JSON = {
     "acquisition/scanner_constants.py:59": "bundled scanner constants",
     "acquisition/scanner_constants.py:207": "bundled scanner schema",
-    "replay/hub.py:89": "Hub API response resolving a dataset revision",
+    "replay/hub.py:282": "Hub API response resolving a dataset revision",
     "replay/weights/finish.py:344": "finish-table cache key",
     "replay/weights/finish.py:350": "finish-table cache scalars",
     "replay/weights/finish.py:720": "finish checkpoint inputs and statistics",

@@ -66,10 +66,17 @@ def _admit_fidelity(meta, where, *, allow_uncertified):
         return dict(meta, uncertified=_UNCERTIFIED)
     return meta
 
-def read_rpk(path, *, allow_uncertified=False):
-    """Read a local replay pack. A header missing its per-voxel floor or grid is refused by name
+def read_rpk(path, *, allow_uncertified=False, revision=None):
+    """Read a replay pack: a local path, or ``hf://owner/name[@revision]/path.rpk`` on the Hub (``ReplayPack.load``;
+    ``revision=`` beside an address that states another one is refused, and a local path has no revision to give).
+    A header missing its per-voxel floor or grid is refused by name
     (``columnar_fidelity_absent``) unless ``allow_uncertified=True`` admits it with the advisory ``"uncertified pack"``.
     The pack's substrate spec and its declared and stored channels must still agree."""
+    from .hub import is_hub_uri
+    if is_hub_uri(path):
+        return ReplayPack.load(path, allow_uncertified=allow_uncertified, revision=revision)
+    if revision is not None:
+        raise ValueError(f"{path}: revision={revision!r} names a revision of a dataset on the Hub; a local file has none")
     return _read_rpk(path, path, allow_uncertified=allow_uncertified)
 
 def _read_rpk(path, source, *, allow_uncertified, manifest=None):
@@ -524,11 +531,13 @@ class ReplayPack:
     _column_prefix: int | tuple[str, int]
 
     @staticmethod
-    def open(uri, workers=8, *, allow_uncertified=False):
-        """A pack open by reference. ``hf://owner/name/path.rpk`` is a single pack on the Hub, a
+    def open(uri, workers=8, *, allow_uncertified=False, revision=None):
+        """A pack open by reference. ``hf://owner/name[@revision]/path.rpk`` (the revision a commit sha, a tag or a branch,
+        percent-encoded where it has a slash; ``revision=`` may give it instead, and two that differ are refused; main
+        without either) is a single pack on the Hub, a
         :class:`~dmipy_replay.replay.remote.RemotePack`: it plans an acquisition from the file's header and fetches by HTTP
         range only the tensors the plan names (``load()`` downloads the whole file). Any other ``uri`` is the columnar layout
-        (a directory, or ``hf://owner/name/prefix`` on the Hub), open by reference:
+        (a directory, or ``hf://owner/name[@revision]/prefix`` on the Hub), open by reference:
         a :class:`~dmipy_replay.replay.columnar.ColumnarPack`, whose ``view`` gives a :class:`ReplayPack` of the rows
         and bands an acquisition needs and whose ``image`` replays a whole grid in one pass over the rows. A pack whose
         header states no certified per-voxel floor is refused by name (``columnar_fidelity_absent``) unless
@@ -537,9 +546,9 @@ class ReplayPack:
         from .hub import is_hub_uri
         if is_hub_uri(uri) and uri.endswith(".rpk"):
             from .remote import RemotePack
-            return RemotePack(uri, allow_uncertified=allow_uncertified)
+            return RemotePack(uri, allow_uncertified=allow_uncertified, revision=revision)
         from .columnar import open_columnar
-        return open_columnar(uri, workers=workers, allow_uncertified=allow_uncertified, route=None)
+        return open_columnar(uri, workers=workers, allow_uncertified=allow_uncertified, route=None, revision=revision)
 
     #: the per-voxel limit the certificate PROMISES for this pack's weighted reads
     #: (:class:`~dmipy_replay.replay.weights.reader.CertificateLimit`): a view of a certified columnar object carries
@@ -548,6 +557,10 @@ class ReplayPack:
     #: states no per-voxel limit (:func:`~dmipy_replay.replay.weights.reader.certified_floor_max`). A pack derived from
     #: this one (its walkers, a window, a scaled view) keeps it: a derived read is never held to a looser limit
     certificate_limit = None
+
+    #: what a pack read from the Hub was read at (:class:`~dmipy_replay.replay.hub.Pinned`: repository, path and the FULL
+    #: commit sha; ``pinned.uri`` is the address that reopens exactly it); None for a local file
+    pinned = None
 
     #: the vector-Bloch propagators by name: a factory returning the function (``bloch.replay_bloch``'s arguments)
     BLOCH_BACKENDS = {"numpy": lambda: _numpy_bloch(), "jax": lambda: _jax_bloch()}
@@ -632,17 +645,20 @@ class ReplayPack:
         self.arrays.decoded.clear()
 
     @classmethod
-    def load(cls, path, *, windows=None, allow_uncertified=False, **kw):
-        """Read a ``.rpk`` file: a local path, or ``hf://owner/name/path/to/file.rpk`` fetched from the hub into the
-        local cache and checked against the dataset's ``manifest.json`` (:func:`~dmipy_replay.replay.hub.fetch`).
+    def load(cls, path, *, windows=None, allow_uncertified=False, revision=None, **kw):
+        """Read a ``.rpk`` file: a local path, or ``hf://owner/name[@revision]/path/to/file.rpk`` fetched from the hub into
+        the local cache (keyed by the commit) and checked against the dataset's ``manifest.json`` at that commit
+        (:func:`~dmipy_replay.replay.hub.fetch`). The revision is a commit sha, a tag or a branch, in the address or as
+        ``revision=`` (two that differ are refused; main without either); the pack's :attr:`pinned` states the full
+        commit it was read at, also for a branch or main.
 
         ``windows`` reads only the pack's leading windows (RPK.md 4.3: a prefix ``range(k)`` of window indices)
         from the hub, by HTTP byte range, through :func:`~dmipy_replay.replay.hub.fetch_windows` -- only ``hf://``
         URIs take it, since a local file is already whole and cheap to read entire. The pack this returns carries
         :attr:`windows_present`; :meth:`_windows` serves only what it holds, and a replay that reaches further is
-        refused by name. Extra keywords (``url=``, ``revision=``) are :func:`~dmipy_replay.replay.hub.fetch_windows`'s.
+        refused by name. ``url=`` (the windowed read's test seam) is :func:`~dmipy_replay.replay.hub.fetch_windows`'s.
         ``allow_uncertified`` has the same meaning as in :func:`read_rpk`."""
-        from .hub import fetch, fetch_windows, is_hub_uri
+        from .hub import fetch_pinned, fetch_windows, fetch_windows_pinned, is_hub_uri, parse_address, pin, window_prefix
         if windows is not None:
             if not is_hub_uri(path):
                 raise ValueError(f"windows= reads a pack's leading windows from the hub by byte range; "
@@ -655,17 +671,32 @@ class ReplayPack:
                 refuse_unknown(meta)
                 _admit_fidelity(meta, path, allow_uncertified=allow_uncertified)
 
-            local = fetch_windows(path, windows, _check_header=check_header, **kw)
-            return _read_rpk(local, path, allow_uncertified=allow_uncertified)
+            if "url" in kw:                       # a plain HTTP server instead of the Hub: nothing is pinned
+                local = fetch_windows(path, windows, _check_header=check_header, revision=revision, **kw)
+                return _read_rpk(local, path, allow_uncertified=allow_uncertified)
+            if kw:
+                raise TypeError(f"load() takes {sorted(kw)} only together with windows= and as fetch_windows reads them")
+            if not parse_address(path)[2].endswith(".rpk"):
+                raise ValueError(f"{path}: a pack is a .rpk file; the manifest and the card are not packs")
+            pinned = pin(path, revision)
+            local = fetch_windows_pinned(pinned, window_prefix(windows), _check_header=check_header)
+            pack = _read_rpk(local, path, allow_uncertified=allow_uncertified)
+            pack.pinned = pinned
+            return pack
         if kw:
             raise TypeError(f"load() takes {sorted(kw)} only together with windows=")
         if is_hub_uri(path):
-            from .hub import manifest, parse_uri, revision_of
+            from .hub import manifest
             from .weights.seeded import manifest_row
-            repo, member = parse_uri(path)
-            revision = revision_of(repo, "main")
-            return _read_rpk(fetch(path, revision=revision), path, allow_uncertified=allow_uncertified,
-                             manifest=lambda: manifest_row(manifest(repo, revision=revision), member))
+            if not parse_address(path)[2].endswith(".rpk"):
+                raise ValueError(f"{path}: a pack is a .rpk file; the manifest and the card are not packs")
+            pinned = pin(path, revision)
+            pack = _read_rpk(fetch_pinned(pinned), path, allow_uncertified=allow_uncertified,
+                             manifest=lambda: manifest_row(manifest(pinned.repo, revision=pinned.sha), pinned.path))
+            pack.pinned = pinned
+            return pack
+        if revision is not None:
+            raise ValueError(f"{path}: revision={revision!r} names a revision of a dataset on the Hub; a local file has none")
         return read_rpk(path, allow_uncertified=allow_uncertified)
 
     @property

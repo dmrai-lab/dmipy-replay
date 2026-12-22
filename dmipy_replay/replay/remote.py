@@ -25,7 +25,7 @@ import numpy as np
 from . import hub
 from . import codec as _codec
 from .container import DTYPES, loads_header, parse_header, tensor_of
-from .hub import _coalesce, parse_uri
+from .hub import _coalesce, parse_address
 from .planning import PLAN_TOL, planned
 from .replay import ReplayPack, _stored_channel
 
@@ -63,23 +63,28 @@ class _Skeleton(ReplayPack):
 
 
 class RemotePack:
-    """A ``.rpk`` file on the Hub, open by reference. ``uri`` is ``hf://owner/name/path.rpk``, read at ``revision`` (a
-    branch, tag or commit; ``main`` by default), resolved to its commit sha once when the pack opens, so every range
-    read comes from that one commit. ``url=`` replaces the Hub's URL (how a test drives it past a plain HTTP server, as
+    """A ``.rpk`` file on the Hub, open by reference. ``uri`` is ``hf://owner/name[@revision]/path.rpk``, read at the
+    revision it states or ``revision=`` gives (a branch, tag or commit; ``main`` by default; two that differ are
+    refused), resolved to its commit sha once when the pack opens, so every range read comes from that one commit:
+    :attr:`pinned` states it (repository, path, full sha; ``pinned.uri`` reopens exactly it). ``url=`` replaces the Hub's URL (how a test drives it past a plain HTTP server, as
     :func:`~dmipy_replay.replay.hub.fetch_windows` is). ``meta`` is the pack's header; :attr:`bytes_fetched` the bytes
     read so far, the header's included. The packs it builds are :class:`~dmipy_replay.replay.replay.ReplayPack`."""
 
     def __init__(self, uri, *, url=None, revision=None, allow_uncertified=False):
         self.uri = uri
         self._allow_uncertified = allow_uncertified
-        repo, path = parse_uri(uri)
+        repo, stated, path = parse_address(uri)
+        self.pinned = None
         if not path.endswith(".rpk"):
             raise ValueError(f"{uri}: a pack on the Hub is a .rpk file; a columnar layout is opened by its prefix "
                              "(ReplayPack.open reads either)")
         hub_source = url is None
         if hub_source:
-            revision = hub.revision_of(repo, revision or "main")
+            self.pinned = hub.pin(uri, revision)
+            revision = self.pinned.sha
             url = hub._resolve_url(repo, path, revision)
+        else:
+            revision = hub._reconcile(uri, stated, revision)
         self.url, self.revision = url, revision
         n = int.from_bytes(self._range(0, 7), "little")
         _, header = parse_header(self._range(0, 8 + n - 1))
@@ -188,10 +193,13 @@ class RemotePack:
         """The whole file as a :class:`~dmipy_replay.replay.replay.ReplayPack`, downloaded at this pack's revision and checked against the
         dataset's manifest at that commit (:func:`~dmipy_replay.replay.hub.fetch`): the one call that moves the whole
         pack."""
-        from .hub import fetch
+        from .hub import fetch, fetch_pinned
         from .replay import _read_rpk
-        return _read_rpk(fetch(self.uri, revision=self.revision or "main"), self.uri,
-                         allow_uncertified=self._allow_uncertified, manifest=getattr(self, "_seeded_manifest", None))
+        local = fetch_pinned(self.pinned) if self.pinned else fetch(self.uri, revision=self.revision)
+        pack = _read_rpk(local, self.uri, allow_uncertified=self._allow_uncertified,
+                         manifest=getattr(self, "_seeded_manifest", None))
+        pack.pinned = self.pinned
+        return pack
 
     # ---- the plan
     def plan(self, waveform, *, tissue=None, scanner=None, orientation=None, tol=PLAN_TOL, K=None, modes=None):
@@ -219,7 +227,7 @@ class RemotePack:
 
     def _range(self, start, end):
         """Bytes ``[start, end]`` (inclusive) of the file, by one HTTP Range request."""
-        return hub._get(self.url, byte_range=(start, end))
+        return hub._get(self.url, byte_range=(start, end), where=self.pinned)
 
     def _blob(self, ranges):
         """The bytes of ``ranges`` (inclusive ``(start, end)`` pairs), adjacent ranges coalesced into one request each."""

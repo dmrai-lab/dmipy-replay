@@ -72,14 +72,14 @@ class _Hub:
         monkeypatch.setenv("DMIPY_REPLAY_CACHE", str(tmp_path / "cache"))
         monkeypatch.setenv("HF_HOME", str(tmp_path))
         monkeypatch.delenv("HF_TOKEN", raising=False)
-        monkeypatch.setattr(hub.urllib.request, "urlopen", self.urlopen)
+        monkeypatch.setattr(hub, "_urlopen", self.urlopen)
 
     @property
     def header_ranges(self):
         n = int.from_bytes(self.body[:8], "little")
         return [(0, 7), (0, 8 + n - 1)]
 
-    def urlopen(self, request, *, timeout):
+    def urlopen(self, request):
         url = request.full_url
         byte_range = request.get_header("Range")
         self.requests.append((url, byte_range))
@@ -266,7 +266,7 @@ def test_remote_plans_views_results_and_whole_load_inherit_admission(floorless_h
     before = len(floorless_hub.requests)
     whole = remote.load()
     assert whole.meta["uncertified"] == LABEL and whole.source == URI
-    assert floorless_hub.requests[before] == (floorless_hub.revision_url + REVISION, None)
+    assert floorless_hub.requests[before] == (floorless_hub.pack_url, None)    # the open's own commit: no second lookup
     assert (floorless_hub.pack_url, None) in floorless_hub.requests[before:]
     _assert_plan_advisory(whole.plan(seq))
 
