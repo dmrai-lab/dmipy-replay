@@ -1177,19 +1177,21 @@ class ReplayPack:
         positive-weight walker, signed statistical weights, a nonpositive normaliser, or the pose expansion.
         Values read from one pack share walkers, so their errors can be correlated.
 
-        **Plan before read.** Only the position bands and field modes the acquisition needs are decoded: the fewest
-        whose truncation costs at most ``tol`` times the pack's Monte-Carlo floor (:meth:`plan`). The signal returned is a
+        **Plan before read.** The planner chooses the fewest position bands and field modes whose truncation error
+        estimate meets the target of ``tol`` times the pack's Monte-Carlo floor (:meth:`plan`). The signal returned is a
         :class:`~dmipy_replay.replay.planning.Planned` array (an ``ndarray``) whose ``.plan`` is the
-        :class:`~dmipy_replay.replay.planning.ReadPlan` of this call: the bands and modes read, their planned error and the
-        source of the variances. ``K=`` and ``modes=`` read that many instead (the error of that read is stated the same
+        :class:`~dmipy_replay.replay.planning.ReadPlan` of this call: the bands and modes read, their error estimates and the
+        source of the variances. ``K=`` and ``modes=`` read that many instead (the estimate for that read is stated the same
         way); ``tol=None`` reads every stored band and mode. The naive result is bit for bit the replay of a full decode cut at
         the same ``K`` and ``modes``. A pose distribution (``orientation=``) is the pose expansion's and reads every band.
 
-        ``.cutoff_error`` has the signal's shape. It gives the planner's bound on the change from omitting
-        stored position bands and field modes, using the same projected phase variances as the read plan.
-        With ``tol=None`` it is zero because every stored band and mode is used, unless an explicit count
-        cuts them off. The pack's certificate covers bands beyond storage, and ``.se`` gives the walker
-        sampling error.
+        ``.cutoff_error`` estimates the change from omitting stored position bands and field modes for each
+        measurement. It uses half the projected phase variance under the plan's independent-phase model.
+        Restricted motion can correlate kept and dropped phases. In a transverse PGSE replay of restricted
+        cylinders, the observed change exceeded the estimate by roughly a tenth. For comparisons with
+        exact solutions, read all stored bands and modes with ``tol=None`` and no explicit count limits.
+        This gives zero cutoff error. The pack's certificate addresses bands beyond storage, and ``.se``
+        gives the walker sampling error.
 
         ``waveform`` is a :class:`~dmipy_replay.acquisition.scanner_sequence.ScannerSequence`: its ``G_eff``, the
         effective gradient, is what this route integrates, and its RF schedule says where the 180 is (a schedule
@@ -1801,7 +1803,7 @@ class ReplayPack:
         scanner)`` is :meth:`walker_signals` for every pair without touching the bands again (dmipy-sim#297). The bands and
         modes read are the plan's (``tol=``, ``K=``, ``modes=`` as in :meth:`replay`), recorded as ``Primitives.plan``. The
         plan weighs the acquisition's gradient and gate; the tissue and the scanner are not yet known, so a field is
-        planned at the pack's certified envelope (its largest ``B0`` and ``chi``) -- the mode count :meth:`replay` reads as well, and a bound for every pair."""
+        planned at the pack's certified envelope (its largest ``B0`` and ``chi``). :meth:`replay` uses that mode count too."""
         from .study import walker_primitives
         return walker_primitives(self, acquisition, tol=tol, K=K, modes=modes, _band_checked=_band_checked)
 
@@ -2095,10 +2097,10 @@ class ReplayPack:
 
     def plan(self, waveform, *, tissue=None, scanner=None, orientation=None, tol=PLAN_TOL, K=None, modes=None):
         """What a replay of ``waveform`` reads of this pack, before it reads: a :class:`~dmipy_replay.replay.planning.ReadPlan`
-        with the position bands ``K`` and field modes ``modes`` the acquisition needs, the truncation error each costs and
+        with the position bands ``K`` and field modes ``modes`` the acquisition needs, their estimated truncation errors and
         the source of the variances it was weighed with.
 
-        The plan is the fewest bands, and the fewest modes, whose dropped tail costs at most ``tol`` times the pack's
+        The plan is the fewest bands, and the fewest modes, whose estimated error is at most ``tol`` times the pack's
         Monte-Carlo floor (``fidelity.floor_max``): the rule of the columnar layout's planner
         (:meth:`~dmipy_replay.replay.columnar.ColumnarPack.plan`), in :mod:`~dmipy_replay.replay.planning`. The band variances are
         the header's measured record where it holds one, else the free bridge's at the pack's diffusivity -- no band is
@@ -2108,7 +2110,7 @@ class ReplayPack:
         read the same modes. A pack with neither is refused by name. The bands are planned for the
         acquisition as the pose turns it (``orientation=``, one pose); a field is planned only when ``tissue`` and
         ``scanner`` resolve to a field term. ``K=`` / ``modes=`` state the counts instead (the plan then carries their
-        error); ``tol=None`` is the full read, every stored band and mode, an error of zero against the stored pack.
+        estimate); ``tol=None`` without explicit counts reads every stored band and mode.
         A replay called with the same arguments reads exactly this plan."""
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
         view = self._at_tissue(tissue)
@@ -2166,7 +2168,7 @@ class ReplayPack:
 
         The modes are planned at the pack's certified field scale (``field_envelope``: the largest ``B0`` and ``chi``) when it
         states one, so the count depends on the acquisition's gate and the pack alone: a replay, its per-walker depth and the
-        primitives read the same modes, and the error stated bounds every field term the envelope allows. A pack that states
+        primitives read the same modes, and the error estimate uses the envelope's largest field scale. A pack that states
         no envelope is planned at the term's own scale; for primitives, which have none, every mode is read.
 
         ``position_axes`` restricts the position tensors the read decodes (the axial route reads the transverse axes
@@ -2306,26 +2308,23 @@ class ReplayPack:
 
     def waveform_band(self, waveform, *, tol=None):
         """The temporal band ``waveform`` needs on this pack, as ``(hz, bands, err)``: the fewest sine bands whose
-        dropped phase costs the signal no more than ``tol`` on every measurement, stated as the frequency
+        estimated error from dropped phase is within ``tol`` on every measurement, stated as the frequency
         ``bands / (2 T)`` beside the pack's :attr:`temporal_bandwidth_hz` (#277).
 
         The gradient phase of a walker is the waveform's projection on the bridge basis contracted with the
         walker's bands (:func:`~dmipy_replay.replay.compression.band_projection`); the bands beyond the pack's
-        ``K`` are not stored, so the phase they would carry is lost silently. The cost of dropping bands ``j+1...`` is
-        bounded by half the phase variance they carry: a dropped phase ``phi`` with a symmetric law moves the signal
-        by ``|S_j| (1 - <e^{i phi}>) <= phi variance / 2`` for ``|S_j| <= 1``, so ``err[j] = max over measurements of
-        gamma^2 sum_{k > j} sum_d W_{m,k,d}^2 var_k / 2`` is the estimate, an upper bound for any substrate (the
-        retained signal is at most 1) and no sharper. ``var_k`` is the free bridge's band variance at the pack's
+        ``K`` are unstored. For a symmetric dropped phase independent of the retained phase, the signal change
+        is at most half the dropped variance when the retained signal has magnitude at most one. The planner uses
+        ``err[j] = max over measurements of gamma^2 sum_{k > j} sum_d W_{m,k,d}^2 var_k / 2`` as its estimate.
+        ``var_k`` is the free bridge's band variance at the pack's
         diffusivity, ``2 D T^2 / (pi k)^2`` (:func:`~dmipy_replay.replay.compression.band_variances`), and the sum over
         ``k > j`` is the whole bridge's closed form less the retained bands
-        (:func:`~dmipy_replay.replay.compression.band_phase_variances`), so it runs to infinity, not to a grid. Free
-        diffusion's bands bound every restricted walk's from above: measured on the 20,000-walker cylinder masters
-        (2, 5 and 10 um diameter, 100 ms) the variance of every band above k = 100 is 0.43 to 0.97 of the free value
-        (and 1.00 on free water), and the tail's correlation with the retained phase is at most 0.04.
+        (:func:`~dmipy_replay.replay.compression.band_phase_variances`), so it runs to infinity. Restricted walks
+        can correlate the retained and omitted phases, which adds a first-order contribution to the signal change.
 
         ``tol`` defaults to the pack's truncation budget (:func:`truncation_budget`): its stated numerical cap
         (``fidelity.target_floor``) less its other certified terms, so a waveform within the band costs the pack no more
-        than its cap in total; a pack that states no cap is held to its Monte-Carlo floor (``fidelity.floor_max``,
+        than its cap in the planning model. A pack that states no cap uses its Monte-Carlo floor (``fidelity.floor_max``,
         ``1 / sqrt(n_walkers)`` where the certificate states none). The band is judged over the stretch the waveform
         spans (:meth:`_span`): the windows its duration reaches on a pack stored in windows (RPK.md 4.3), the window on
         a one-window pack, so a short acquisition on a long walk costs the projection of its own duration, not the
@@ -2380,7 +2379,7 @@ class ReplayPack:
         views = "".join(f"; {v}" for v in _views(self.meta))
         raise ValueError(f"the waveform's gradient reaches beyond this pack's temporal band: it needs {need} and the "
                          f"pack resolves {self.temporal_bandwidth_hz:.4g} Hz (K = {self.K} bands over {float(self.windows['T']) * 1e3:.4g} ms{views}), "
-                         f"which would drop up to {err:.2e} of the signal into phase the pack does not carry, against the "
+                         f"with an estimated signal error of {err:.2e} from unstored phase, against the "
                          f"{b['budget']:.2e} it may cost (its cap {b['cap']:.2e} from {b['cap_source']} less {b['other_terms']:.2e} "
                          f"of other certified terms). Walk a pack whose envelope holds this band, or replay a waveform "
                          f"within this one")

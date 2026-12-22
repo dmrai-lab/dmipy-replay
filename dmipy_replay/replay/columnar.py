@@ -617,10 +617,10 @@ class ColumnarPack:
 
     # ---- the plan: what an acquisition needs, before any byte moves
     def bands_for(self, seq, tol=0.25, *, floor=None):
-        """``(K', error)``: the stored band group covering both the error-budget plan and the waveform's need.
+        """``(K', error)``: the stored band group covering both the error-budget plan and the waveform's need, with its estimate.
 
-        The budget plan bounds the stored tail by the worst populated voxel's band variances, plus the
-        free-bridge tail beyond storage, against ``tol * planning_floor``. The waveform's need is measured
+        The budget plan estimates the stored tail with the worst populated voxel's band variances and adds the
+        free-bridge tail beyond storage against ``tol * planning_floor``. The waveform's need is estimated
         at the pack's truncation budget. A need beyond storage is refused before any walker rows are read.
         """
         from .planning import band_tail, fewest, stored_band_variance, waveform_band_need
@@ -630,7 +630,7 @@ class ColumnarPack:
         G = np.asarray(seq.G_eff, np.float64)
         D = self.meta["walk_params"].get("diffusivity")
         if D is None:
-            raise ValueError("the layout records no diffusivity, so the truncation beyond its stored bands cannot be bounded")
+            raise ValueError("the layout records no diffusivity, so the truncation beyond its stored bands cannot be estimated")
         fl = self.planning_floor(floor)[0]
         budget = self.truncation_budget_for(floor)
         fidelity = self.meta["fidelity"]
@@ -645,8 +645,8 @@ class ColumnarPack:
                 raise ValueError(zero_budget_message(budget))
             needed = f"{need} bands ({need / (2.0 * T):.4g} Hz)" if np.isfinite(need) else "more than the search limit"
             raise ValueError(f"replay_band_beyond_stored: the waveform needs {needed} over {T * 1e3:.4g} ms and "
-                             f"the layout stores {K} bands ({K / (2.0 * T):.4g} Hz), leaving up to {beyond.max():.2e} "
-                             f"of the signal in unstored phase against a budget of {budget['budget']:.2e} "
+                             f"the layout stores {K} bands ({K / (2.0 * T):.4g} Hz), with an estimated signal error "
+                             f"of {beyond.max():.2e} from unstored phase against a budget of {budget['budget']:.2e} "
                              f"from {budget['cap_source']}")
         var, _ = stored_band_variance(self.meta, K)
         tail = (band_tail(G, seq.dt, windows, var) + beyond[:, None]).max(axis=0)
@@ -671,7 +671,7 @@ class ColumnarPack:
         return int(next(g for g in self.band_groups if g >= need))
 
     def modes_for(self, seq, scanner, tissue, tol=0.25, *, floor=None):
-        """``(M, error)``: the fewest stored field modes for a replay at the scanner's field with the tissue's chi (0
+        """``(M, error)``: the fewest stored field modes and their error estimate at the scanner's field with the tissue's chi (0
         when :func:`~dmipy_replay.replay.replay.field_term` resolves the pair to no field term), by the rule of
         :mod:`~dmipy_replay.replay.planning` (:func:`~dmipy_replay.replay.planning.mode_tail`) on the manifest's per-mode
         variance, held to ``tol`` x :meth:`planning_floor` (``floor`` the caller's, where stated)."""
@@ -740,7 +740,8 @@ class ColumnarPack:
     def plan(self, seq, *, tissue=None, scanner=None, tol=0.25, voxels=None, floor=None):
         """What a replay of ``seq`` reads: bands, field modes, tiers, rows and bytes -- before any byte moves -- and the
         floor they were planned against where the caller states it (``floor``, ``floor_source``; :meth:`planning_floor`;
-        a plan on the layout's own ``fidelity.per_voxel.floor_median`` carries neither). A waveform outside the
+        a plan on the layout's own ``fidelity.per_voxel.floor_median`` carries neither). ``band_error`` and
+        ``mode_error`` are the planner's half-variance estimates. A waveform outside the
         envelope the layout is certified for is refused first
         (:func:`~dmipy_replay.replay.replay.check_acquisition_envelope`); a layout that states no per-voxel floor is
         refused by name (``plan_needs_voxel_floor``) unless the caller states one (``floor=``), recorded as the

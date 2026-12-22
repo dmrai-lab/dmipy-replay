@@ -398,7 +398,8 @@ def test_a_waveform_beyond_the_band_of_a_pack_with_a_budget_keeps_its_message():
     assert b["budget"] > 0.0
     seq = dr.ogse([[1.0, 0.0, 0.0]], 1200.0, 0.0025, shape="cosine", gradient_strengths=4.0, slew_rate=np.inf)
     with pytest.raises(ValueError, match=r"^the waveform's gradient reaches beyond this pack's temporal band: it needs "
-                                         r"\S+ Hz \(\d+ bands over the .* ms it spans\) and the pack resolves 800 Hz .* which would drop up to .* against "
+                                         r"\S+ Hz \(\d+ bands over the .* ms it spans\) and the pack resolves 800 Hz .* "
+                                         r"with an estimated signal error .* against "
                                          + re.escape(f"the {b['budget']:.2e} it may cost (its cap {b['cap']:.2e} from fidelity.target_floor less "
                                                       f"{b['other_terms']:.2e} of other certified terms). Walk a pack whose envelope "
                                                       "holds this band")):

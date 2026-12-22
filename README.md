@@ -85,13 +85,20 @@ axial_diffusion=True)` to get the individual factors.
 
 ## Plan before read
 
-A replay decodes only the position bands and field modes the acquisition needs: the fewest whose dropped tail costs
-at most `tol` (0.25 by default) times the pack's Monte-Carlo floor. `pack.plan(seq)` states that read before any
-band is decoded: the bands and modes, the error each truncation costs, where the variances it was weighed with come
-from, and the bytes read against the bytes stored. The array a replay returns carries its plan (`S.plan`); `K=` and
-`modes=` read a stated depth, `tol=None` reads every stored band and mode. A prefix read is bit for bit the full
-decode cut at the same depth, and each tensor selection is decoded once per pack and held
+A replay chooses the fewest position bands and field modes whose estimated truncation error meets the planning
+target of `tol` (0.25 by default) times the pack's Monte-Carlo floor. Before decoding any band, `pack.plan(seq)`
+reports the counts, the error estimate, the variance sources and the bytes to read. A replay result carries that plan
+as `S.plan`. Pass `K=` or `modes=` to read a stated depth. For comparisons with exact solutions, use `tol=None`
+without explicit count limits to read every stored band and mode. A prefix read is bit for bit the full decode cut at
+the same depth, and each tensor selection is decoded once per pack and held
 (`pack.decode_budget`, `pack.release_decoded()`).
+
+`S.cutoff_error` estimates the change from dropping stored bands and modes for each measurement. The planner
+uses half the projected phase variance, summing the contributions as independent. It uses stored band variances
+where available and free-diffusion bridge variances otherwise. Restricted motion can correlate the retained and
+dropped phases. In a transverse PGSE replay of restricted cylinders, the measured change exceeded the estimate by
+roughly a tenth. `S.plan.error` is also an estimate and can include a tail beyond storage. A full stored read has
+zero `S.cutoff_error` and still carries the pack's other errors and walker sampling uncertainty.
 
 Across CPUs the decode is the same to far below the codec step, but not always to the last bit. Measured over 675
 decoded arrays of the test fixtures, across the OpenBLAS core (the host's AVX-512 kernels against the Nehalem and Sandybridge ones),

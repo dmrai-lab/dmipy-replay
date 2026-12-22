@@ -1024,7 +1024,7 @@ def test_default_collinear_fod_read_agrees_with_funk_hecke():
     ("cylinder.rpk", pgse_cyl, [0.0, 1e9, 3e9, 1e10], {}),
     ("field.rpk", gre_field, [0.0, 1e4, 5e4, 2e5], dict(tissue=FIELD_TISSUE, scanner=scanner_x())),
 ], ids=["field-free", "field-active"])
-def test_cutoff_error_bounds_each_shell_against_the_stored_pack(filename, build, shells, read):
+def test_cutoff_error_on_field_free_and_field_active_reference_cases(filename, build, shells, read):
     pack = pack_of(filename)
     seq = build(np.tile([1, 0, 0], (len(shells), 1)), shells)
     adaptive = pack.replay(seq, **read)
@@ -1041,6 +1041,27 @@ def test_cutoff_error_bounds_each_shell_against_the_stored_pack(filename, build,
     assert np.all(np.diff(adaptive.cutoff_error) > 0)
     np.testing.assert_array_equal(full.cutoff_error, np.zeros(full.shape))
     np.testing.assert_array_less(np.abs(adaptive - full), adaptive.cutoff_error + 2e-15)
+
+
+def test_transverse_pgse_cutoff_estimate_can_understate_the_stored_signal_change():
+    from dmipy_analytic.constants import GAMMA
+
+    from dmipy_replay.replay.compression import band_projection, band_variances
+
+    pack = pack_of("cylinder.rpk")
+    seq = dr.pgse([[1, 0, 0]] * 3, 0.013, 0.023, bvalues=[1e9, 2e9, 8e9], TE=0.04, n_t=400, slew_rate=200)
+    read = dict(compartment=1, estimator="naive")
+    cutoff = pack.replay(seq, K=40, **read)
+    full = pack.replay(seq, tol=None, **read)
+
+    projection = band_projection(seq.G_eff, seq.dt, pack.T_window, pack.K)[:, cutoff.plan.K + 2:, 0]
+    variance = band_variances(pack.K, pack.T_window, pack.diffusivity)[cutoff.plan.K:]
+    expected = 0.5 * GAMMA ** 2 * (projection ** 2 @ variance)
+    np.testing.assert_allclose(cutoff.cutoff_error, expected, rtol=1e-12, atol=0)
+    assert full.plan.K == pack.K
+    np.testing.assert_array_equal(full.cutoff_error, np.zeros(full.shape))
+    np.testing.assert_array_less(cutoff.cutoff_error, np.abs(cutoff - full))
+    assert "error estimate" in str(cutoff.plan) and "(estimate)" in repr(cutoff)
 
 
 def test_cutoff_error_follows_compartment_slices_pickle_and_protocol_rows():

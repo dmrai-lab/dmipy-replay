@@ -149,5 +149,5 @@
     "modes_stored",
     "tol"
   ],
-  "plan_text": "K = 4/32 bands (explicit, error 1.36e+00; variance free bridge 2 D T^2 / (pi k)^2 at D = 2e-09 m^2/s, T = 0.1 s); limit 2.18e-02 = 0.25 x floor 8.74e-02 (fidelity.floor_max); reads 23784 of 65184 bytes"
+  "plan_text": "K = 4/32 bands (explicit, error estimate 1.36e+00; variance free bridge 2 D T^2 / (pi k)^2 at D = 2e-09 m^2/s, T = 0.1 s); limit 2.18e-02 = 0.25 x floor 8.74e-02 (fidelity.floor_max); reads 23784 of 65184 bytes"
 }
