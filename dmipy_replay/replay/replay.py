@@ -130,7 +130,7 @@ def _refuse_channel_mismatch(meta, where, channels, tensors, *, columnar):
                          "compression.channels.susc_field_basis is declared absent")
     for channel, prefixes in (("susc_field_basis", ("susc_path_", "susc_grid_")),
                               ("boundary_local_time", ("blt_",))):
-        tensor = next((name for name in tensors if str(name).rsplit("/", 1)[-1].startswith(prefixes)), None)
+        tensor = next((name for name in tensors or () if str(name).rsplit("/", 1)[-1].startswith(prefixes)), None)
         if tensor is not None and _channel_declared_absent(channels.get(channel)):
             raise ValueError(f"{where}: channel_storage_mismatch: compression.channels.{channel} "
                              f"is declared absent but tensor {tensor} is stored")
@@ -143,6 +143,9 @@ def _refuse_channel_mismatch(meta, where, channels, tensors, *, columnar):
 
 def _refuse_surface_envelope(meta, where, tensors):
     """Admit a surface envelope according to its relaxivity bound.
+
+    ``tensors`` holds the stored tensor names, or is ``None`` when the caller read the header alone. Then only what
+    the header declares is judged; an empty collection means a file without tensors.
 
     A positive bound with a false flag raises ``surface_flag_mismatch``.
     A positive bound with a true flag requires stored contact columns, else
@@ -157,7 +160,8 @@ def _refuse_surface_envelope(meta, where, tensors):
     path = "replay_envelope.tissue.rho2_over_D_max"
     channels = (meta.get("compression") or {}).get("channels") or {}
     contact = channels.get("boundary_local_time") or {}
-    has_endpoints = {"blt_start", "blt_endpoint"}.issubset(tensors)
+    names_known = tensors is not None
+    has_endpoints = names_known and {"blt_start", "blt_endpoint"}.issubset(tensors)
     if ("rho2_over_D_max" not in tissue and (flag is None or flag is False)
             and contact.get("declared") != "present" and not has_endpoints):
         return
@@ -170,7 +174,7 @@ def _refuse_surface_envelope(meta, where, tensors):
                          f"with {path} = {bound!r}; expected {'True' if served else 'a boolean'}")
     if served:
         declared_absent = "declared" in contact and contact["declared"] != "present"
-        if declared_absent or not has_endpoints:
+        if declared_absent or (names_known and not has_endpoints):
             raise ValueError(f"surface_promise_without_channel: {where}: {path} is positive and "
                              "compression.channels.boundary_local_time is not stored")
     if flag is True and _channel_declared_absent(contact):
@@ -178,14 +182,15 @@ def _refuse_surface_envelope(meta, where, tensors):
                          "compression.channels.boundary_local_time is declared absent")
 
 
-def _refuse_predating(meta, where, tensors=(), *, columnar=False):
+def _refuse_predating(meta, where, tensors=None, *, columnar=False):
     """Refuse, by name, a pack this revision does not read (RPK.md 9.5.1): a header with ``n_t`` or ``dt_traj`` (in
     ``walk_params``, its window table or ``compression``), ``compression.basis``, ``walk_params.cell_size``, the
     channel ``susceptibility_path``, a field channel carrying ``iso_P_zz`` (the thirteenth component is never stored), the codec ``identity``, no ``walk_params.block``, or a field channel without
     ``walk_params.qv.field_increments`` (its field read charged by a retired rule); a tensor of the registry's
     refused forms among ``tensors`` (their names; a window's ``s{i}/`` prefix is read through). Its tensors are not
     decoded: a coefficient read against the wrong basis is a plausible number, not an error. A pack is never
-    converted; it is walked again."""
+    converted; it is walked again. ``tensors=None`` is a header-only check: the rules that need the stored names are
+    left to the call that has them."""
     wp = meta.get("walk_params") or {}
     cx = meta.get("compression") or {}
     found = [f"{a}.{b}" for a, b in REFUSED_KEYS if b in (wp if a == "walk_params" else cx)]
@@ -203,7 +208,7 @@ def _refuse_predating(meta, where, tensors=(), *, columnar=False):
             found.append(f"compression.channels.compartment.columns[{col.get('name')}].kind = {col['kind']}")
     if cx.get("method") == "identity":
         found.append("compression.method = identity")
-    for key in tensors:
+    for key in tensors or ():
         base = str(key).split("/")[-1]
         if base in REFUSED_TENSORS or REFUSED_TENSOR_INFIX in base:
             found.append(f"the tensor {key}")

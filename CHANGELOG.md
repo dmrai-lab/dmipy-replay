@@ -15,6 +15,14 @@ the project follows [Semantic Versioning](https://semver.org/).
   phase variance of omitted stored bands and modes, assuming independent contributions. A restricted-cylinder replay
   exceeded the estimate by roughly a tenth. Use `tol=None` without explicit count limits for a full stored read
   with zero cutoff error, including when comparing with an exact solution.
+- Opening a pack now checks its surface-relaxivity promise. Two packs are refused by name that the last release
+  opened: one whose envelope allows a positive relaxivity but whose contact channel is not stored
+  (`surface_promise_without_channel`), and one whose `surface_relaxivity` flag contradicts the bound it states
+  (`surface_flag_mismatch`). Such a pack never held what a relaxivity read needs, or says two things about it: walk
+  it again, or build it with an envelope whose relaxivity bound is zero. In the same way a header that contradicts
+  itself or its file is refused: a field flag against the field channel's declaration (`field_flag_mismatch`), or a
+  channel declared absent whose tensors are stored (`channel_storage_mismatch`). A check of the header alone, without the
+  tensor names, judges only what the header declares.
 
 - The Miller recurrence for the spherical Bessel functions is written once (`so3.miller_step`, `so3.miller_normalise`,
   generic over the array namespace); the host, JAX and torch kernels call it.
