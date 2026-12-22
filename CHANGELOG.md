@@ -80,6 +80,9 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A relaxation read of a later window taken on its own (`pack.window(i)` with `i > 0`, or a pack that dmipy-sim cut from a
+  longer walk at `t0 > 0`) applied no T1 or T2 to walkers whose pool is stored as events: it returned 1 where, for example,
+  0.56 is exact. The whole pack and its first window were read correctly.
 - The default axial read evaluates `scipy.special.j0` where SciPy is installed and the 32-point quadrature otherwise; the two
   agree to 1e-14 absolute (2e-15 measured), and SciPy's is about thirteen times faster on a large read.
 
