@@ -1880,12 +1880,13 @@ class ReplayPack:
         from .study import walker_primitives
         return walker_primitives(self, acquisition, tol=tol, K=K, modes=modes, _band_checked=_band_checked)
 
-    def study(self, study):
+    def study(self, study, *, estimator="auto"):
         """The signal for every pair of a :class:`~dmipy_replay.replay.study.Study`, ``(pairs, n_meas)``: the
-        protocol's acquisitions contracted once each, every tissue and scanner applied elementwise. These are
-        direct walker means, as in :meth:`replay` with estimator="naive"."""
+        acquisitions read with the pair's tissue and scanner. ``estimator`` has the same meaning as in :meth:`replay`.
+        The result carries ``.se`` and ``.cutoff_error`` in the same shape as the signal, and ``.plan`` and
+        ``.estimator`` have one entry per acquisition within each pair."""
         from .study import study_signals
-        return study_signals(self, study)
+        return study_signals(self, study, estimator=estimator)
 
     def pose_response(self, waveform, *, tissue=None, scanner=None, pose=None, compartment=None,
                       method="auto", keep=None, cache=None, backend="numpy", device=None):
