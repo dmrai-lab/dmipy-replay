@@ -10,6 +10,7 @@ the project follows [Semantic Versioning](https://semver.org/).
 - `pack.study(study)` now uses the same estimator as `pack.replay` for each measurement. Values can change when a pack
   declares a symmetry that allows averaging. Pass `estimator="naive"` to request the direct walker mean. The study
   result's `.se` gives the standard error for each tissue, scanner and measurement.
+  A study of many settings takes longer: 24 tissues on 50,000 walkers and 64 directions take about three times as long as before.
 
 - **The default replay is a different estimator.** A plain `pack.replay(waveform)` may now return a different, less noisy
   value than in the last release. It uses the pack's declared symmetry where that keeps the expectation of the read, and

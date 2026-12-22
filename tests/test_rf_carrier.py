@@ -224,27 +224,37 @@ def test_zero_offset_instantaneous_pulses_and_single_pulse_magnitude(engine):
         assert state[0, 2, 0] == pytest.approx(0.9583227318720342, abs=atol)
 
 
-@pytest.mark.parametrize('gradient_route', ['slice_offsets', 'waveform'])
-def test_off_centre_slice_translates_profile(engine, gradient_route):
-    start, length, steps = 25, 150, 210
-    grad, z0 = 0.01, 0.01
+def _slice_profile(engine, event, positions, *, route, grad, start, length, steps):
+    """The magnetisation of static spins at ``positions`` under ``event`` with a slice gradient stated one of two ways."""
+    if route == 'slice_offsets':
+        opts = dict(slice_offsets=positions, slice_gradient=grad)
+    else:
+        G = np.zeros((1, steps + 1, 3))
+        G[0, start:start + length, 2] = grad
+        opts = dict(z=positions, G=G)
+    state, _ = _replay(engine, [event], steps, fields=np.zeros(positions.size), **opts)
+    return state[0]
+
+
+def _slice_pulse(start, length, grad, z0):
     f = GAMMA / (2 * np.pi) * grad * z0
     x = (np.arange(length) + 0.5) / length - 0.5
     shape = np.sinc(6 * x) * (0.5 + 0.5 * np.cos(2 * np.pi * x))
     b1 = shape * (np.pi / 2) / (GAMMA * DT * shape.sum())
-    pulse = replace(_pulse(start, length, 90.0, f), flip_deg=None, envelope=B1Pulse(b1, DT))
-    explicit = replace(pulse, offset_hz=0.0, envelope=B1Pulse(b1 * np.exp(2j * np.pi * f * (np.arange(length) + 0.5) * DT), DT))
+    return replace(_pulse(start, length, 90.0, f), flip_deg=None, envelope=B1Pulse(b1, DT))
+
+
+@pytest.mark.parametrize('gradient_route', ['slice_offsets', 'waveform'])
+def test_off_centre_slice_translates_profile(engine, gradient_route):
+    start, length, steps = 25, 150, 210
+    grad, z0 = 0.01, 0.01
+    pulse = _slice_pulse(start, length, grad, z0)
+    turning = np.exp(2j * np.pi * pulse.offset_hz * (np.arange(length) + 0.5) * DT)
+    explicit = replace(pulse, offset_hz=0.0, envelope=B1Pulse(pulse.envelope.b1 * turning, DT))
     delta = z0 * np.arange(-8, 3) / 4   # includes -z0 and +z0 after translation
 
     def profile(event, positions):
-        if gradient_route == 'slice_offsets':
-            opts = dict(slice_offsets=positions, slice_gradient=grad)
-        else:
-            G = np.zeros((1, steps + 1, 3))
-            G[0, start:start + length, 2] = grad
-            opts = dict(z=positions, G=G)
-        state, _ = _replay(engine, [event], steps, fields=np.zeros(positions.size), **opts)
-        return state[0]
+        return _slice_profile(engine, event, positions, route=gradient_route, grad=grad, start=start, length=length, steps=steps)
 
     shifted = profile(pulse, delta + z0)
     centred = profile(replace(pulse, offset_hz=0.0), delta)
@@ -253,6 +263,18 @@ def test_off_centre_slice_translates_profile(engine, gradient_route):
                                atol=FLOAT32_ATOL, rtol=0)
     assert abs(shifted[2, 0]) > 0.99      # -z0
     assert abs(shifted[2, 8]) < 0.001     # +z0
+
+
+def test_the_precession_of_a_slice_gradient_stays_after_the_pulse(engine):
+    # The carrier's phase is returned at the pulse end; the slice gradient's is real precession and is not. Both ways of
+    # stating the gradient give the same magnetisation, the transverse phase included.
+    start, length, steps = 25, 150, 210
+    grad, z0 = 0.0073, 0.0037   # off the symmetric points, and a fractional number of carrier turns
+    pulse, positions = _slice_pulse(start, length, grad, z0), z0 + np.array([-3.1e-3, -0.7e-3, 0.0, 1.3e-3])
+    one, two = (_slice_profile(engine, pulse, positions, route=route, grad=grad, start=start, length=length, steps=steps)
+                for route in ('slice_offsets', 'waveform'))
+    assert np.linalg.norm(one[:2], axis=0).min() > 0.1   # the phase is defined at every position
+    np.testing.assert_allclose(one, two, atol=FLOAT32_ATOL, rtol=0)
 
 
 @pytest.mark.parametrize('slice_select', [False, True], ids=['negative-saturation', 'positive-slice'])
