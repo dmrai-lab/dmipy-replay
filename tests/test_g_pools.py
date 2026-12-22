@@ -18,6 +18,7 @@ from dmipy_replay.phantom import Grid
 from dmipy_replay.replay import g_menu, g_pools as gp, reuse as ru, surface_read as sr
 from dmipy_replay.replay.g_menu import GNodes, GRequest
 from dmipy_replay.replay.g_pools import GPoolRefusal
+from dmipy_replay.replay.host_dither import HostCodingRefusal
 from dmipy_replay.replay.replay import ReplayPack
 from dmipy_replay.replay.weighted_field import WeightedFieldRefused, selections_digest, subset_selected
 
@@ -351,6 +352,23 @@ def test_the_menu_read_decodes_all_three_pools_end_to_end(tmp_path, whole_menu):
     for v in got.value:
         np.testing.assert_allclose(got.total[v], (extra * got.value[v] + whole.signal) / (extra + whole.water),
                                    rtol=1e-14, atol=0)
+
+
+def test_menu_lumen_composition_refuses_a_host_dithered_pore(tmp_path, whole_menu, monkeypatch):
+    pack, ref, voxel, b = whole_menu
+    meta, root = _members(tmp_path, b)
+    members = _open(meta, root)
+    path = DATA / "host_dither" / "lumen_dither_linked.rpk"
+    sums = dict(line.split()[::-1] for line in (path.parent / "SHA256SUMS").read_text().splitlines())
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == sums[path.name]
+    dithered = read_rpk(path, allow_uncertified=True)
+    # Inject a host-coded shard at the rung boundary to exercise the composition's decoder.
+    monkeypatch.setattr(members.pore_ladder, "packs", lambda i: ([dithered], 0.0, np.zeros(2)))
+    with pytest.raises(HostCodingRefusal, match="^host_dither_route: the g menu lumen composition"):
+        pack.replay_g_menu_voxels(gre(2e-3, n_t=2 * ref["n_t_per_ms"] + 1), voxel, n_voxels=1,
+                                 request=np.asarray(ref["requests"]["table"]["table"]), pools=members,
+                                 D_lumen=2e-9, D_water=2e-9, tissue=Tissue(chi_iso=ref["chi_iso"]),
+                                 scanner=ref["scanner_B0"], orientation=np.asarray(ref["rotation"]))
 
 
 def test_total_se_includes_the_independent_pool_errors(tmp_path, whole_menu, monkeypatch):

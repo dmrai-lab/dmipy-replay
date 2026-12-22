@@ -46,15 +46,22 @@ carries the NEAREST VALID request (:func:`nearest_valid`) and a report of what m
 was crossed; ``accept_nearest=True`` serves that nearest request and records so (``served == "nearest"``). A request is
 never substituted silently.
 
-The read of the g columns divides out the subtractive dither's attenuation of its phase factors (:func:`lead_attenuation`,
-:mod:`~dmipy_replay.replay.dither`), refused by name below the floor (``dither_attenuation_too_strong``).
+**Host dither.** In :func:`menu_log_terms`, ``M0`` enters once, linearly as ``coef[0] * M0`` in the phase.
+The quartile terms, the variance and its Jensen correction, depend on the sketch columns alone. Both the first
+level and the full subset factor therefore carry the same host attenuation for a given walker, target and echo.
+:func:`~dmipy_replay.replay.replay._dither_attenuation` uses that echo's host field weights scaled by
+``coef[0] / u0`` (``u0`` is the walked ``u``) and folds linked channels onto their source. The independent
+host and g-column factors (:func:`lead_attenuation`) multiply. Each phase factor is divided once by its product
+before the two-level mean, including the first-level factor subtracted on the subset. A product below the floor
+is refused as ``dither_attenuation_too_strong``. Played gradients are refused as ``g_read_gradient``, so the
+menu reads no position bands.
 
 The sealed-lumen and myelin water under a g request are decoded from the pack's pool members, never from walkers that
 start there (:mod:`~dmipy_replay.replay.g_pools`: per (fibre, bin) from the pore and surface ladders, at the expected
 pool shares, in the own and the neighbours' field with the neighbours' second moment). With ``pools=`` the read composes
 these signals with the outside-water signal by their water shares for one voxel covering the whole walked cell.
 A sub-cell total is refused (``g_pool_total_needs_whole_cell``). Composition also refuses cells with unwalked
-plain axons (``g_pool_composition_incomplete``).
+plain axons (``g_pool_composition_incomplete``) and host-dithered pore ladder packs (``host_dither_route``).
 
 The published limits were measured with impermeable walls and starts outside. The menu refuses exchanging water
 (``g_limits_unmeasured``), including partial starts of the outside and plain-axon water
@@ -70,7 +77,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import dither as _dither
-from .dither import correct
+from . import host_dither
+from .dither import check_floor, correct
 from .features import PACK_ROUTE, refuse_unsupported_features
 from .g_read import (GRefusal, _columns_phase, _read_inputs, _refuse, _source_radii, _voxel_reads, _walked_u,
                      _weights_digest)
@@ -698,8 +706,9 @@ class GMenuVoxels:
     request's statistics and ``crossed`` the limits it crosses there. ``served`` is ``"request"``, ``"nearest"`` (the
     nearest valid request was served, ``accept_nearest=True``) or ``None`` (refused); ``nearest`` and ``report`` are
     the nearest valid request and what moved, whenever a limit was crossed. ``conversion`` reports a per-cylinder
-    table's conversion. ``value`` has the g columns' dither attenuation divided out: ``attenuation`` per echo
-    ``(A_base, A_lead)`` (:func:`lead_attenuation`), ``uncorrected[v]`` the ``(value, se)`` before the division. With
+    table's conversion. ``value`` has the host and g columns' dither attenuation divided out. ``attenuation`` is
+    ``(A_base, A_lead)`` per echo, scalars for g columns alone or arrays over walkers with host attenuation.
+    ``uncorrected[v]`` is the ``(value, se)`` before the division. With
     the pool members, ``pools`` is the lumen and myelin-water decode (:class:`~dmipy_replay.replay.g_pools.GPoolRead`,
     one entry per echo) and ``total[v]`` the whole-cell voxel's three signals composed by their water: ``(A_w value[v] + lumen
     signal + myelin signal) / (A_w + lumen water + myelin water)``, ``A_w`` the area of the walked water.
@@ -756,6 +765,8 @@ def replay_g_menu_voxels(pack, waveform, voxel, *, n_voxels, request, tissue, sc
     :class:`~dmipy_replay.replay.g_pools.GPoolMembers`, with the lumen and myelin water's diffusivities ``D_lumen``
     and ``D_water``) decodes the lumen and myelin-water pools of the served request from the pack's ladders and tables
     (:func:`~dmipy_replay.replay.g_pools.read_g_pools`) and composes the voxel (``total``)."""
+    from .replay import _dither_attenuation
+
     meta = pack.meta
     refuse_unsupported_features(meta, "g menu", route=PACK_ROUTE)
     channels = (meta.get("compression") or {}).get("channels") or {}
@@ -826,17 +837,23 @@ def replay_g_menu_voxels(pack, waveform, voxel, *, n_voxels, request, tissue, sc
         first_refused: list[GRefusal] = []
         for e, seq in enumerate(echoes):
             P = P_all if seq is waveform else prepare(seq)
-            M0 = np.asarray(pack._walker_phases(P, seq), np.float64)[:, 0] / u0
+            with host_dither.serving("ReplayPack.replay_g_menu_voxels"):
+                M0 = np.asarray(pack._walker_phases(P, seq), np.float64)[:, 0] / u0
             _, dense = _columns_phase(pack, P, seq, 0, u0)
             _, sparse = _columns_phase(pack, P, seq, 1, u0)
             P1 = dense[:, 0]
             n_sk = N_GROUPS * LAYOUT_G_GROUP
             Q = np.where(held, sparse[:, :n_sk], 0.0).reshape(-1, N_GROUPS, LAYOUT_G_GROUP)
             a_base, a_lead = lead_attenuation(pack, P, seq, coef, u0)
+            host = _dither_attenuation(P, seq, field_scale=coef[0] / u0)
+            if host is not None:
+                a_host = np.broadcast_to(check_floor(host[:, 0], what="the g menu's host field"), M0.shape)
+                a_base, a_lead = a_base * a_host, a_lead * a_host
             raw_base = np.exp(1j * (coef[0] * M0 + coef[1] * P1))
             raw_log_s = menu_log_terms(M0[sub_rows], np.column_stack([P1[sub_rows], sparse[:, n_sk:]]), Q, coef, k2q)
             base = correct(raw_base, a_base, what="the g read's first level")
-            log_s = raw_log_s + np.log(correct(1.0, a_lead, what="the g read's lead"))       # exp(log_s) / A_lead
+            inv_lead = correct(1.0, a_lead, what="the g read's lead")
+            log_s = raw_log_s + np.log(inv_lead if host is None else inv_lead[sub_rows])
             attenuation.append((a_base, a_lead))
             per_echo.append(_voxel_reads(pack, voxel, sub_rows, serve, base, log_s, [] if e else first_refused))
             raw_echo.append(_voxel_reads(pack, voxel, sub_rows, serve, raw_base, raw_log_s, []))

@@ -8,6 +8,7 @@ radius range, per-quartile spread, the grouped sketch's Jensen term) with the re
 phases whose layout projections are the pack's columns, per voxel with its two-level standard error. The promise in
 the pack's header (``g-promise/2``) is hand-made and its numbers are fixture-only."""
 import copy
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
@@ -15,8 +16,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from dmipy_replay import Tissue, cpmg, gre, mgre, pgse, pgste, read_rpk
-from dmipy_replay.replay import g_menu
+from dmipy_analytic.constants import GAMMA
+from dmipy_replay import ScannerLimits, Tissue, cpmg, gre, mgre, pgse, pgste, read_rpk
+from dmipy_replay.replay import compression, g_menu, host_dither
+from dmipy_replay.replay.dither import DitherRefusal
+from dmipy_replay.replay.field import CHANNEL_NAMES, contract, path_gate_projection
 from dmipy_replay.replay.g_menu import (GNodes, GRequest, chi_eff_ppm, dephasing_t_ppm_ms, nearest_valid,
                                         quartile_edges, quartile_groups, realise, request_statistics, select_level,
                                         te_eff)
@@ -24,6 +28,7 @@ from dmipy_replay.replay.g_read import two_level
 from dmipy_replay.replay.replay import ReplayPack
 from dmipy_replay.replay.weighted_field import (WeightedFieldRefused, descriptor, group_columns, salted_bucket_sign,
                                                 sketch_spec_grouped)
+from test_g_read import _host_pack, _stored_host, linked_host  # noqa: F401 (fixture)
 
 DATA = Path(__file__).parent / "data" / "g_menu"
 RTOL = 1e-12
@@ -373,6 +378,96 @@ def test_a_multi_echo_gradient_echo_reads_each_echo_and_is_judged_by_its_longest
     assert set(r.value) == {0} and [(x.voxel, x.name) for x in r.refused] == [(1, "g_level_refused")]
     check_voxel(r, 0, ref["reads"]["fid2 | table"]["voxels"]["0"], echo=0)
     check_voxel(r, 0, ref["reads"]["fid4 | table"]["voxels"]["0"], echo=1)
+
+
+def _host_echoes(ref, **kwargs):
+    return mgre((2e-3, 4e-3), n_t=4 * ref["n_t_per_ms"] + 1, **kwargs)
+
+
+@pytest.fixture(params=("table", "maximum_host_weight"))
+def host_target(request, ref):
+    if request.param == "table":
+        return np.asarray(ref["requests"]["table"]["table"])
+    # g = 0.4 everywhere reaches the maximum possible coefficient of the host phase.
+    return GRequest([((0.4,), (1.0,))] * 4)
+
+
+def test_menu_host_dither_mean_matches_float(pack, ref, arrays, linked_host, host_target):
+    modes, names = _stored_host(pack)
+    echoes = _host_echoes(ref)
+    expected = read(_host_pack(pack, modes, names), ref, arrays, echoes, host_target)
+    assert expected.served == "request" and expected.value
+    step = 0.0065
+    seeds = np.random.default_rng(16).integers(0, 2**64, size=384, dtype=np.uint64)
+    samples = [read(_host_pack(pack, modes, names, coding=linked_host, step=step, seed=int(seed)),
+                    ref, arrays, echoes, host_target)
+               for seed in seeds]
+    for voxel, target in expected.value.items():
+        draws = np.array([sample[voxel] for sample in samples])
+        errors = [(part.mean(axis=0) - want) / (part.std(axis=0, ddof=1) / np.sqrt(len(part)))
+                  for part, want in ((draws.real, target.real), (draws.imag, target.imag))]
+        assert np.all(np.abs(errors) < 4), (voxel, errors)
+
+
+def test_menu_host_dither_corrects_both_levels_with_linked_weights(pack, ref, arrays, linked_host, host_target,
+                                                                 monkeypatch):
+    def forbid_positions(*args, **kwargs):
+        pytest.fail("the zero-gradient menu decoded position bands")
+
+    monkeypatch.setattr(compression, "read_position_coeffs", forbid_positions)
+    original, names = _stored_host(pack)
+    stored = linked_host["channels"]
+    modes = original[:, [names.index(name) for name in stored]]
+    step = 0.014
+    coded = _host_pack(pack, modes, stored, coding=linked_host, step=step, seed=190, linked=True)
+
+    chi = ref["chi_iso"] / 4
+    B0 = ref["scanner_B0"]
+    axis = np.array([1., 1., 0.]) / np.sqrt(2)
+    scanner = replace(ScannerLimits.of("connectom"), field_T=B0, b0_axis=tuple(axis))
+    kw = dict(tissue=Tissue(chi_iso=chi, chi_aniso=-3 * chi), scanner=scanner, orientation=np.eye(3))
+    echoes = _host_echoes(ref)
+    corrected = read(coded, ref, arrays, echoes, host_target, **kw)
+
+    u = host_dither.stream(coded.arrays[host_dither.FIELD_KEY], *modes.shape[1:])
+    decoded = (coded.arrays["susc_path_dct"] - u) * step
+    plain = _host_pack(pack, np.concatenate([decoded, -decoded / 6], axis=1), names)
+    raw = read(plain, ref, arrays, echoes, host_target, **kw)
+    assert raw.served == "request" and raw.value
+
+    weights = contract(np.eye(len(CHANNEL_NAMES)), axis, B0=B0, chi_iso=chi, chi_aniso=-3 * chi)
+    sources = [CHANNEL_NAMES.index(name) for name in stored]
+    links = [CHANNEL_NAMES.index(name) for name in ("aniso_G_xx", "aniso_G_yy", "aniso_G_xy")]
+    effective = weights[sources] - weights[links] / 6
+    coef0 = raw.coef[0]
+    attenuation = []
+    for echo in ("fid2", "fid4"):
+        g = path_gate_projection(gate(echo, ref), pack.T_window, modes.shape[-1], t0=0.)
+        x = GAMMA * np.outer(effective, g) * step * coef0 / (2 * ref["u_walk"])
+        assert np.max(np.abs(x)) > 0.02  # the exact sinc product applies
+        attenuation.append(np.prod(np.sinc(x / np.pi)))
+    for voxel in raw.value:
+        np.testing.assert_allclose(corrected[voxel], raw[voxel] / attenuation, rtol=RTOL, atol=0)
+        np.testing.assert_allclose(corrected.se[voxel], raw.se[voxel] / attenuation, rtol=RTOL, atol=0)
+        np.testing.assert_allclose(corrected.uncorrected[voxel], raw.uncorrected[voxel], rtol=RTOL, atol=0)
+    for factors, g_factors, a_host in zip(corrected.attenuation, raw.attenuation, attenuation):
+        for factor, a_g in zip(factors, g_factors):
+            np.testing.assert_allclose(factor, a_g * a_host, rtol=RTOL, atol=0)
+
+
+def test_menu_host_dither_refuses_below_the_floor(pack, ref, arrays, linked_host):
+    modes, names = _stored_host(pack)
+    coarse = _host_pack(pack, modes, names, coding=linked_host, step=0.04, seed=5)
+    with pytest.raises(DitherRefusal, match="^dither_attenuation_too_strong:"):
+        read(coarse, ref, arrays, _host_echoes(ref), request(ref, "table"))
+
+
+def test_menu_refuses_a_diffusion_weighted_echo_on_a_dithered_pack(pack, ref, arrays, linked_host):
+    modes, names = _stored_host(pack)
+    coded = _host_pack(pack, modes, names, coding=linked_host, step=0.008, seed=190)
+    seq = _host_echoes(ref, gradient_directions=[[1., 0., 0.]], bvalues=[1e5], delta=5e-4, Delta=1e-3)
+    with pytest.raises(WeightedFieldRefused, match="^g_read_gradient:"):
+        read(coded, ref, arrays, seq, request(ref, "table"))
 
 
 def test_a_cpmg_train_reads_each_echo_and_is_judged_by_its_spacing(pack, ref, arrays):
