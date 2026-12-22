@@ -90,17 +90,6 @@ the project follows [Semantic Versioning](https://semver.org/).
 - Imported Pulseq excitations start at the beginning of the RF pulse, including at zero frequency offset. This
   includes the entire pulse in Bloch replay and shifts the readout index onto the same clock. Signals of imported
   block pulses were up to 0.7 % too high. Encoding still starts at the excitation centre.
-
-- The sign of `offset_hz` changes: code that compensated for the old sign must stop doing so.
-  A positive pulse offset now excites spins at a matching positive field offset. Even a single finite
-  offset pulse could excite the wrong chemical species or select the mirrored slice when the spins had
-  a physical offset of their own.
-- Bloch replay now returns to the original frame at the end of each finite offset pulse. A following
-  pulse could give the wrong signal when transverse magnetisation survived and the preceding carrier
-  turned by a fractional number of cycles. The missing return had no effect for whole carrier cycles,
-  zero offsets, instantaneous pulses, fully spoiled transverse signal, or the magnitude from a lone
-  pulse in on-resonance water. A continuous carrier can be specified through the starting phase of each pulse.
-
 - A relaxation read of a later window taken on its own (`pack.window(i)` with `i > 0`, or a pack that dmipy-sim cut from a
   longer walk at `t0 > 0`) applied no T1 or T2 to walkers whose pool is stored as events: it returned 1 where, for example,
   0.56 is exact. The whole pack and its first window were read correctly.
@@ -248,6 +237,27 @@ the project follows [Semantic Versioning](https://semver.org/).
   the middle pair. Each pair's amplitude is stated as `G` or as its `b` (`bvalues=`, with `G=None`). Its b-tensor is
   `sum_k b_k n_k n_k^T` (no cross term, no dependence on the mixing times). Family `'tde'`; `build_record` states the
   timings, the 180, TE and the b per pair as built. Refusals name `tde` and the argument.
+
+## [0.3.5] - 2026-12-22
+
+One correction, for finite RF pulses with a frequency offset (https://github.com/dmrai-lab/dmipy-replay/issues/86).
+**Update dmipy-sim to 3.0.2 as well.** dmipy-sim 3.0.1 installs beside this version without a warning and still plays
+the old carrier in its own Bloch engines.
+
+### Fixed
+
+- The sign of `offset_hz` changes: code that compensated for the old sign must stop doing so.
+  A positive pulse offset now excites spins at a matching positive field offset. Even a single finite
+  offset pulse could excite the wrong chemical species or select the mirrored slice when the spins had
+  a physical offset of their own.
+- Bloch replay now returns to the original frame at the end of each finite offset pulse. A following
+  pulse could give the wrong signal when transverse magnetisation survived and the preceding carrier
+  turned by a fractional number of cycles. The missing return had no effect for whole carrier cycles,
+  zero offsets, instantaneous pulses, fully spoiled transverse signal, or the magnitude from a lone
+  pulse in on-resonance water. A continuous carrier can be specified through the starting phase of each pulse.
+- Imported Pulseq files with an off-resonance pulse were affected by both faults (off-centre slices, fat saturation):
+  https://github.com/dmrai-lab/dmipy-replay/issues/86. A Pulseq file with an off-resonance pulse now starts at that
+  pulse's beginning, so its time axis and walked duration are longer by up to half the pulse.
 
 ## [0.3.4] - 2026-12-07
 
