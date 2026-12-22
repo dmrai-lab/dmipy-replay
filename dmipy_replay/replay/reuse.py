@@ -104,7 +104,7 @@ REFUSALS = {
     "reuse_sequence_invalid": "a sequence the reuse read does not take",
     "reuse_compose_invalid": "voxel shares that are not positive finite areas",
     "reuse_rung_above_bound": "a rung's certified err_max is above the bound it states (fidelity.target_floor)",
-    "reuse_rung_too_short": "a lumen's view of its rung ends before the echo and the phase it drops is bounded above "
+    "reuse_rung_too_short": "a lumen's view of its rung ends before the echo and the bound on the omitted part exceeds "
                             "the rung's own error cap (fidelity.target_floor)",
     "pore_split_lumen": "a lumen the voxel is read with crosses the voxel's boundary; a split lumen is not read",
     "pore_not_in_voxel": "a lumen the voxel is read with lies outside the voxel",
@@ -550,16 +550,17 @@ def dropped_phase_bound(seq, T_view, *, a, centre_m, D, z2, g_field=0.0):
     ``gate`` (the constant field term is completed on the full gate; only its position-dependent part is dropped),
     referred to the centre as it is read: ``gamma a |g1| int |gate| dt``.
 
-    **The axial term.** A walker moves freely along the axis, so the position bound does not hold there. Its axial
-    displacement from the walk's start has second moment ``z2 + 2 D t`` (``z2`` the mean square of the stored start
-    positions), and the root mean square of ``gamma int G_z z dt`` is at most ``gamma int |G_z| sqrt(z2 + 2 D t) dt``
-    (Minkowski). That is an rms bound where the transverse terms are sure bounds; the L2 norm of a sum is at most the
-    sum of the norms, so ``p`` bounds the root mean square of the whole dropped phase.
+    **The axial term.** Write the free axial position at time ``t`` as ``z(T_view) + [z(t) - z(T_view)]``.
+    The first term contributes the position at the view's end times the remaining gradient moment. Its second
+    moment is ``z2 + 2 D T_view``, where ``z2`` is the mean square of the stored start positions. Adding the free
+    increments after the view gives ``E[z(t)^2] = z2 + 2 D t``. By Minkowski the rms of the omitted axial phase is at
+    most ``gamma int |G_z| sqrt(z2 + 2 D t) dt``. The pointwise transverse and field bounds also bound their L2 norms.
+    Adding all three bounds by the triangle inequality gives ``p`` for the rms of the whole omitted phase.
 
-    **From phase to signal.** The signal is the mean of ``w exp(i phi)`` with ``0 <= w <= 1``, and the read of the prefix
-    lacks the factor ``exp(i phi_d)`` of the dropped phase: ``|exp(i phi_d) - 1| <= min(|phi_d|, 2)``, so the signal
-    differs by at most ``mean min(|phi_d|, 2) <= min(rms phi_d, 2) <= min(p, 2)``. This function returns ``p``; the
-    stated error is ``min(p, 2)`` (:func:`lumen_dropped`)."""
+    **From phase to signal.** For omitted phase ``d``, prefix phase ``phi``, and weight ``0 <= W <= 1``,
+    ``|E[W exp(i phi) (exp(i d) - 1)]| <= E|d| <= sqrt(E[d^2]) <= p``. The error also cannot exceed 2 since
+    ``|exp(i d) - 1| <= 2``. Thus ``min(p, 2)`` is a bound on the read's mean, not on a single walker.
+    This function returns ``p`` (:func:`lumen_dropped` applies the cap of 2)."""
     j, lo, hi = _dropped_spans(seq, T_view)
     G = np.asarray(seq.G_eff, np.float64)
     n_meas = G.shape[0]
@@ -636,12 +637,14 @@ def read_lumens(ladder, waveform, lumens, *, D, field, T2=None, T1=None, rho2=No
     **Where the view ends before the echo.** The view reads the walk's prefix, so what happens after its end is
     COMPLETED or BOUNDED, never dropped without a word. Completed on the full gate, as the constant field term is: the
     relaxation (``exp(-int chi dt / T2 - int (1 - chi) dt / T1)`` over the dropped span, exact) and the contact (the
-    wall's mean rate ``2 rho / a`` of a cylinder, over the same gates: the mean decay of a walker density that wall
-    contact depletes is no faster than the uniform density's, so the true factor lies between this one and 1, and
-    ``1 - factor`` is stated as part of ``dropped``). Bounded: the phase the view's walk did not reach
-    (:func:`dropped_phase_bound`, with its derivation, radius and all), carried as ``ObjectRead.dropped`` and refused
-    above the rung's own error cap, ``fidelity.target_floor``, as ``reuse_rung_too_short`` with the rung's time and the
-    echo. The rung's walk length is its header's (``windows.T`` times the number of windows, on the view's clock), to
+    wall's mean rate ``2 rho / a`` of a cylinder, over the same gates). For a uniform equilibrium the mean contact
+    exponent is ``x = 2 (rho2 int chi dt + rho1 int (1 - chi) dt) / a`` over the omitted span. The completion uses
+    ``m = exp(-x)``. The true walker factor ``f`` is in ``[0, 1]`` and Jensen gives ``E[f] >= m``. Thus
+    ``E|f - m| <= E[1 - f] + (1 - m) <= 2 (1 - m)``. The prefix weights and phase factors have modulus at most 1,
+    so the same bound holds for the mean even when contact and phase are correlated. This error is added to the
+    bound from :func:`dropped_phase_bound` and carried as ``ObjectRead.dropped``. Above the rung's error cap,
+    ``fidelity.target_floor``, the read raises ``reuse_rung_too_short`` with the view's duration and the echo time.
+    The rung's walk length is its header's (``windows.T`` times the number of windows, on the view's clock), to
     a relative 1e-12 against the echo."""
     from .compression import band_projection, read_position_coeffs
     seq = _sequence(waveform)
@@ -670,35 +673,35 @@ def read_lumens(ladder, waveform, lumens, *, D, field, T2=None, T1=None, rho2=No
         # they leave out is bounded before any walker is read.
         views = [p.at_length_scale(s).at_diffusivity(D) for p in packs]
         dropped = np.zeros(n_meas)
-        T_views, T_v_of = [], {}
+        # lab: fallback-ok an explicitly disabled relaxation or contact term contributes no rate.
+        rate_T2 = 0.0 if T2 is None else 1.0 / T2
+        rate_T1 = 0.0 if T1 is None else 1.0 / T1
+        rate_rho2 = 0.0 if rho2 is None else 2.0 * rho2 / a
+        rate_rho1 = 0.0 if rho1 is None else 2.0 * rho1 / a
+        completions = []
         for v in views:
             T_v = float(v.T_window) * int(v.n_windows)               # the header's walk, on the view's clock
-            T_views.append(T_v)
-            T_v_of[id(v)] = T_v
             C0 = read_position_coeffs(v.arrays, axes=(2,), dtype=np.float64)[:, 0, 0]
-            dropped = np.maximum(dropped, lumen_dropped(seq, T_v, a=a, centre_m=s * np.asarray(c_ref), D=D,
-                                                        z2=float(np.mean(C0 * C0)), g_field=g_norm))
-        T_v = min(T_views)
-        if dropped.max() > cap:
-            raise ReuseRefusal("reuse_rung_too_short", f"rung {ladder.rungs[i]['id']}: the view of a lumen of radius "
-                                                       f"{a!r} m walks {T_v!r} s, the echo is at {T_acq!r} s; the phase "
-                                                       f"dropped is bounded by {float(dropped.max()):.4g}, above the "
-                                                       f"rung's cap fidelity.target_floor {cap!r}")
-        x_chi, x_par = completion_exponents(seq, T_v)
-        # the contact's closed form is the cylinder's mean wall rate 2 rho / a over the dropped span
-        rate_chi = (0.0 if T2 is None else 1.0 / T2) + (0.0 if rho2 is None else 2.0 * rho2 / a)
-        rate_par = (0.0 if T1 is None else 1.0 / T1) + (0.0 if rho1 is None else 2.0 * rho1 / a)
-        done = math.exp(-(rate_chi * x_chi + rate_par * x_par))
-        wall = (0.0 if rho2 is None else 2.0 * rho2 / a) * x_chi + (0.0 if rho1 is None else 2.0 * rho1 / a) * x_par
-        if wall:
-            dropped = dropped + (1.0 - math.exp(-wall))              # the wall's rate cannot be faster than the uniform
+            phase = lumen_dropped(seq, T_v, a=a, centre_m=s * np.asarray(c_ref), D=D,
+                                  z2=float(np.mean(C0 * C0)), g_field=g_norm)
+            x_chi, x_par = completion_exponents(seq, T_v)
+            wall = rate_rho2 * x_chi + rate_rho1 * x_par
+            done = math.exp(-((rate_T2 + rate_rho2) * x_chi + (rate_T1 + rate_rho1) * x_par))
+            completions.append((T_v, done))
+            bound = phase - 2.0 * math.expm1(-wall)
+            if bound.max() > cap:
+                raise ReuseRefusal("reuse_rung_too_short", f"rung {ladder.rungs[i]['id']}: the view of a lumen of radius "
+                                                           f"{a!r} m walks {T_v!r} s, the echo is at {T_acq!r} s; the "
+                                                           f"omitted part is bounded by {float(bound.max()):.4g}, above "
+                                                           f"the rung's cap fidelity.target_floor {cap!r}")
+            dropped = np.maximum(dropped, bound)
         Z = []
-        for p, v in zip(packs, views):
+        for p, v, (T_v, done) in zip(packs, views, completions):
             # the user-facing echo guard does not apply to the view's clock; the view's own envelope and band
             # checks still run. A gradient that starts after the view's end is refused by the band check ("the
             # stored path ends there"): the band is judged on the gradient the view reads, the walk's prefix, and
             # the rest is bounded above (``dropped``).
-            seq_v = _prefix_gradient(seq_r, T_v_of[id(v)])
+            seq_v = _prefix_gradient(seq_r, T_v)
             if seq_v is not seq_r:
                 v._check_band(seq_v, _echo_guard=False)
             wt, ew, phi = v.walker_phases(seq_r, tissue=_lumen_tissue(p, T2, T1, rho2, rho1), _echo_guard=False,
@@ -707,17 +710,16 @@ def read_lumens(ladder, waveform, lumens, *, D, field, T2=None, T1=None, rho2=No
             if col is not None:
                 # the position-dependent part is the walk's prefix: the gate past the view's end is the bounded
                 # ``dropped`` (its constant part is completed on the full gate just below)
-                gate_v = np.where(np.arange(gate.size) * dt > T_v_of[id(v)] * (1.0 + 1e-9), 0.0, gate)
+                gate_v = np.where(np.arange(gate.size) * dt > T_v * (1.0 + 1e-9), 0.0, gate)
                 Gc = np.zeros((1, gate.size, 3))
                 Gc[0, :, 0], Gc[0, :, 1] = gate_v * g1[0], gate_v * g1[1]
                 W = band_projection(Gc, dt, v.T_window, v.K)[0][:, :2]
                 C = read_position_coeffs(v.arrays, axes=(0, 1), dtype=np.float64)
                 phi_f = GAMMA * np.einsum("wkc,kc->w", C, W) - GAMMA * s * float(g1 @ c_ref) * I_gate + omega * I_gate
                 phi = phi + phi_f[:, None]
-            Z.append(np.asarray(ew, np.float64).reshape(-1, 1) * np.exp(1j * phi))
+            signal = np.asarray(ew, np.float64).reshape(-1, 1) * np.exp(1j * phi)
+            Z.append(signal if done == 1.0 else signal * done)
         Z = np.concatenate(Z, axis=0)
-        if done != 1.0:
-            Z = Z * done
         n = Z.shape[0]
         m, vr, vi = _moments(Z, n)
         rest = 0.0 if col is None else float(lum["rest_bound"][col])
@@ -768,7 +770,11 @@ def read_sheaths(ladder, waveform, sheaths, *, D, field):
     """Each sheath's read: ``sheaths`` a list of dicts ``a``, ``b``, ``d_s``, ``d_w``, ``s`` (``(17,)`` complex),
     ``rest17``, ``rotation`` (``R``), ``chi`` (the table's rest columns); ``D`` the myelin water's diffusivity. Its
     lamellae's walkers are its rungs' (rotated by ``R``); the sheath's value is their water-weighted mean, its standard
-    error per walker over them, complex. A list of :class:`ObjectRead`."""
+    error per walker over them, complex. A list of :class:`ObjectRead`.
+
+    The surface envelope checks each lamella on its own scaled clock and refuses an active gradient or field gate
+    extending past the walk as ``surface_window`` before projecting either. This route has no relaxation or contact
+    inputs. Served reads have zero omitted-tail error."""
     seq = _sequence(waveform)
     D = _finite(D, "D", "reuse_sequence_invalid", positive=True)
     gate = field_gate(seq)

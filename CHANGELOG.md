@@ -111,16 +111,18 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- **A lumen read on a rung that ends before the echo states what it leaves out** (`reuse.read_lumens`). Where the
-  similarity view's walk is shorter than the echo, the read is the walk's prefix; the phase after the view's end is now
-  bounded and carried as `ObjectRead.dropped` (per measurement, `min(p, 2)` with `p = gamma (a + |c|) int |G_perp| dt +
-  gamma a |g1| int |gate| dt + gamma int |G_z| sqrt(z2 + 2 D t) dt` over the dropped span: the radius, not the diameter, for
-  the transverse part, the free axial walk's rms along the axis), summed by `pool` and `compose_voxel` (`bound`,
-  `bound_by_measurement`), and refused above the rung's own error cap as `reuse_rung_too_short`, naming the rung's time
-  and the echo. The rung's walk is its header's. A gradient after the view's end, which the band check used to refuse
-  outright, is served with this bound; a gradient that is zero after the end, or an echo at the walk's end, states exactly
-  0 and reads as before. `read_lumens` takes `T2`, `T1`, `rho2`, `rho1` of the lumen water (none by default) and completes
-  them on the full gate.
+- **A lumen read on a rung that ends before the echo bounds its error** (`reuse.read_lumens`). For a view whose
+  walk ends before the echo, the phase contribution to `ObjectRead.dropped` is `min(p, 2)` per measurement, with
+  `p = gamma (a + |c|) int |G_perp| dt + gamma a |g1| int |gate| dt + gamma int |G_z| sqrt(z2 + 2 D t) dt` over the
+  omitted span. The transverse bound uses the lumen radius and the axial rms includes the spread from the start
+  of the walk. The bound applies to the read's mean. The omitted-gradient contribution is zero when the gradient
+  is off over that span, and the total omitted error is zero when the view covers the echo.
+  `read_lumens` completes bulk relaxation (`T2`, `T1`) and wall contact (`rho2`, `rho1`) over the full gate.
+  Wall contact adds `2 (1 - exp(-x))` to the bound, where `x` is the mean contact exponent over the missing span.
+  This allowance covers correlation between phase and contact. `pool` and `compose_voxel` propagate the bound.
+  The reader serves an echo beyond the scaled walk when its omitted-tail bound meets the rung's cap. Above the cap,
+  `reuse_rung_too_short` reports the scaled walk duration and the echo time. A sheath with an active gradient or
+  field gate beyond its scaled surface window is refused as `surface_window`.
 - **An echo beyond the walk is refused by name, on every route that takes one.** `echo_beyond_walk` names the echo
   time and the walk's duration, both printed in full so the two times always differ. It is enforced by `replay`,
   `replay_bloch`, `walker_signals`, `walker_phases`, `field_term_active`, `plan` and `waveform_band`, and so by

@@ -23,6 +23,7 @@ from dmipy_replay.replay.container import read_safetensors, write_safetensors
 DATA = Path(__file__).parent / "data"
 CYL = DATA / "cylinder.rpk"                        # r = 2 um, T = 40 ms, D = 2e-9, err_max 2.03e-3
 OFF = ru.FieldSetting(7.0, (1.0, 0.0, 0.0), 0.0, 0.0)
+CYL_SHA256 = "c7370ac806261324db3601d6e4622eb87b78a7761f5581ae50446a344f4508a4"
 CHI_COLS = np.array([1.2e-7, 2.5e-7])
 A, D, TE = 1.6e-6, 2e-9, 0.04                      # at s = 0.8 the view walks 40 ms * 0.64 = 25.6 ms: the prefix of 0.64 TE
 T_VIEW = 0.04 * 0.8 ** 2
@@ -36,6 +37,8 @@ def _ladder(tmp_path, *, cap=3.0, shard=CYL, top=2e-6, lo=1.5e-6):
     """A one-rung ladder of ``shard`` stating the numerical cap ``cap`` (``fidelity.target_floor``)."""
     rungs = tmp_path / "rungs"
     rungs.mkdir(exist_ok=True)
+    if shard == CYL:
+        assert sr.file_sha256(shard) == CYL_SHA256
     arrays, header = read_safetensors(shard)
     meta = json.loads(header["rpk"])
     meta["fidelity"]["target_floor"] = cap
@@ -101,6 +104,10 @@ def test_the_axial_bound_is_the_rms_of_the_free_walk_not_the_radius():
     assert got > 5 * GAMMA * A * 0.01 * 0.008                                    # the radius' formula is not this
     z2 = ru.dropped_phase_bound(seq, T_VIEW, a=A, centre_m=[0.0, 0.0], D=D, z2=1e-9)[0]
     assert z2 > got                                                              # the stored start positions count
+
+
+def test_the_axial_bound_is_documented_for_the_reads_mean():
+    assert "a bound on the read's mean, not on a single walker" in ru.dropped_phase_bound.__doc__
 
 
 def test_nothing_is_dropped_where_the_walk_covers_the_echo():
@@ -235,7 +242,7 @@ def test_relaxation_is_completed_on_the_full_gate_against_the_closed_form(tmp_pa
 
 def test_contact_is_completed_by_the_walls_mean_rate_over_the_dropped_half(tmp_path):
     """rho2 over the walk's half is the pack's own contact; the other half is completed at the cylinder's mean wall rate
-    2 rho / a, and the factor's distance from 1 is part of the stated bound."""
+    2 rho / a, and twice the factor's distance from 1 is part of the stated bound."""
     lad = _ladder(tmp_path)
     rho = 3e-6
     half = sequences.gre(0.02)                                                  # the echo at the view's end: a full read
@@ -247,7 +254,39 @@ def test_contact_is_completed_by_the_walls_mean_rate_over_the_dropped_half(tmp_p
     r = ru.read_lumens(lad, full, [_lumen(2e-6)], D=4e-9, field=OFF, rho2=rho)[0]
     wall = 2 * rho / 2e-6 * (T_e - T_half)
     assert abs(r.value[0] - ref.value[0] * math.exp(-wall)) < 1e-12 * abs(ref.value[0])
-    assert r.dropped[0] == pytest.approx(1 - math.exp(-wall), rel=1e-9) and 0 < r.dropped[0] < 0.1
+    assert r.dropped[0] == pytest.approx(2 * (1 - math.exp(-wall)), rel=1e-9)
+
+
+def test_concentrated_wall_contact_can_exceed_the_single_factor_error(tmp_path, monkeypatch):
+    """One walker accrues all the missing contact and its prefix phase is opposite to the other walkers'."""
+    lad = _ladder(tmp_path)
+    seq = sequences.gre(TE)
+    radius, rho = 2e-6, 3e-6
+    D_fast = 4e-9
+    view = lad.packs(0)[0][0].at_length_scale(1.0).at_diffusivity(D_fast)
+    t = float(seq.echo_idx) * float(seq.dt) - view.T_window
+    x = 2 * rho * t / radius
+    m = math.exp(-x)
+    contact = np.zeros(20)
+    contact[-1] = contact.size * x
+    phi = np.zeros((contact.size, 1))
+    phi[-1] = math.pi
+
+    def prefix_phases(self, waveform, **kwargs):
+        return np.ones(contact.size), np.ones(contact.size), phi
+
+    monkeypatch.setattr(type(view), "walker_phases", prefix_phases)
+    read = ru.read_lumens(lad, seq, [_lumen(radius)], D=D_fast, field=OFF, rho2=rho)[0]
+    prefix = np.exp(1j * phi[:, 0])
+    full = np.mean(prefix * np.exp(-contact))
+    error = abs(full - read.value[0])
+    assert read.value[0] == pytest.approx(m * prefix.mean())
+    assert error > 1 - m
+    assert error <= read.dropped[0]
+
+    tight = _ladder(tmp_path, cap=error)
+    with _refused("reuse_rung_too_short"):
+        ru.read_lumens(tight, seq, [_lumen(radius)], D=D_fast, field=OFF, rho2=rho)
 
 
 # ---- the rung's length is its header's: an echo at the walk's end ------------------------------------------------------
@@ -256,6 +295,7 @@ def _synthetic_rung(dest, *, T=0.2209, top=1.797e-6, D0=1.99936e-9):
     """The fixture re-headed as a rung of a real ladder's length: walk ``T``, top radius ``top``, header diffusivity ``D0``
     (the walk's header states 0.2209 s though its file name says 221 ms). Only the header and the length scale of the
     arrays change; the tests read what the header says, not the walkers."""
+    assert sr.file_sha256(CYL) == CYL_SHA256
     arrays, header = read_safetensors(CYL)
     meta = json.loads(header["rpk"])
     f = top / 2e-6
