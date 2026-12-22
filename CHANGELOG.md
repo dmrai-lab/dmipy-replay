@@ -109,6 +109,17 @@ the project follows [Semantic Versioning](https://semver.org/).
   treat it as a canonical PGSTE. Only `pgste(...)` carries `'pgste'`. The stimulated-echo structure is unchanged
   (`stimulated_echo`, `TM`, `encoding.ste_flip_angles`). Nothing in this package reads family `'pgste'`.
 
+- **The Bloch route recovers the longitudinal magnetisation toward equilibrium.** `replay_bloch` (numpy and JAX)
+  serves every schedule a finite T1 states, where 0.3.5 decayed `M_z` toward zero: between and during pulses each
+  pool's `M_z` follows `M_z(t+dt) = M0 + (M_z(t) - M0) exp(-dt/T1)`, with `M0` the pool's equilibrium magnetisation
+  (its water weight, as the route already counts it). A walker starts at equilibrium and relaxes with the rate of
+  the pool it is in; the regrown part carries no phase from before and is the same for every walker of a pool. With
+  no finite T1 stated the numbers are bit for bit 0.3.5's. The numbers move exactly where a later pulse tips
+  regrown magnetisation back into the read: stimulated echoes, inversion and saturation recovery, and
+  repeated-excitation trains with a finite T1. One example, a 20-pulse 60-degree train (one pulse every 100 ms,
+  T1 1.0 s, T2 80 ms, read at 1.901 s) on static walkers: 0.3.5 reads `-1.979818315260757e-07j` (its decay-only
+  model), the recovering route reads `-0.12265408440730785j`.
+
 ### Fixed
 
 - **A lumen read on a rung that ends before the echo bounds its error** (`reuse.read_lumens`). For a view whose
@@ -169,12 +180,6 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 - **Refusals by name since 0.3.5, on routes 0.3.5 already served** (a read that 0.3.5 served may now stop with one of
   these, each named first in its message; none of these names exists in 0.3.5):
-  - the RF-aware route (`replay_bloch`): `bloch_longitudinal_recovery` -- with a finite T1 stated, any schedule in
-    which a later pulse can tip regrown longitudinal magnetisation back into the read is refused, whether or not
-    any pulse carries a preparation label (an unlabelled train included); a single excitation stays served, and so
-    do trains whose later pulses are all half turns. The vector route carries longitudinal DECAY only, never
-    regrowth toward equilibrium -- the recovering extended-phase-graph model is a different model, and the two
-    answers differ exactly on the schedules this refusal catches;
   - a partitioned phantom (`replay_weighted_voxels`, `phantom.partition`): `voxel_finer_than_certified`;
   - columnar packs (`ColumnarPack`): `per_pool_read_of_whole_cell`, `columnar_block_digest_mismatch`,
     `columnar_padding_nonzero`, `columnar_column_block_absent`, `columnar_column_codec_unsupported`,
@@ -301,8 +306,8 @@ the project follows [Semantic Versioning](https://semver.org/).
 - **More sequence builders.** `mgre(echo_times, ...)` builds a multi-echo gradient echo -- one excitation, a readout at
   each echo time; a route that reads one value per measurement refuses it by name (`multi_echo_read`), and
   `replay_bloch` reads each echo at its own time. `inversion_recovery(TI, TE=..., dt=...)` and
-  `saturation_recovery(TS, ...)` prepare an inversion or a spoiled saturation and read after a recovery interval
-  (simulating the recovery needs longitudinal regrowth -- see the `bloch_longitudinal_recovery` refusal above).
+  `saturation_recovery(TS, ...)` prepare an inversion or a spoiled saturation and read after a recovery interval,
+  which `replay_bloch` serves with the longitudinal recovery toward equilibrium (see the Changed entry above).
   `vfa_spgr(...)` builds a spoiled GRE train per flip angle, `B1Pulse.gaussian(...)` a sampled Gaussian pulse for
   finite-pulse preparations, and `ogse(..., shape="sine")` the sine OGSE option with its whole-step and grid
   rejection.

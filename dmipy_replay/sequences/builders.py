@@ -554,7 +554,7 @@ def inversion_recovery(TI, *, TE, dt, pulse=None):
     With no ``pulse`` the preparation is an ideal instantaneous 180°, giving
     ``Mz / M0 = 1 - 2 exp(-TI / T1)`` at excitation from equilibrium. Pass a :class:`B1Pulse`,
     such as :meth:`B1Pulse.adiabatic_hs`, to play a sampled inversion envelope instead.
-    Simulating recovery requires a Bloch propagator with longitudinal regrowth.
+    ``replay_bloch`` serves the recovery interval: its longitudinal part recovers toward equilibrium over it.
     """
     return _recovery_readout("inversion", "TI", TI, 180.0, TE=TE, dt=dt, pulse=pulse)
 
@@ -570,7 +570,8 @@ def saturation_recovery(TS, *, TE, dt, crusher_duration, crusher_cycles, pulse=N
     :meth:`B1Pulse.hard` with a 90° flip, to play a sampled saturation envelope instead.
     ``crusher_cycles`` declares the voxel-scale phase winding over ``crusher_duration``.
     For ideal spoiled saturation, ``Mz / M0 = 1 - exp(-TS / T1)`` at excitation from equilibrium.
-    Simulating recovery requires a Bloch propagator with longitudinal regrowth and crusher support.
+    ``replay_bloch`` serves the recovery interval and the crusher, the longitudinal part recovering toward
+    equilibrium over it.
     """
     return _recovery_readout("saturation", "TS", TS, 90.0, TE=TE, dt=dt, pulse=pulse,
                              crusher_parameters=(crusher_duration, crusher_cycles))
@@ -593,13 +594,14 @@ def vfa_spgr(flip_angles_deg, TR, TE, *, dt, n_dummy, crusher_duration, crusher_
     alone leaves transverse coherence that later pulses rephase; ``rf_phase_increment_deg=0`` gives that
     gradient-spoiling-only train. The steady state approaches the closed form below, not equals it: the
     residual is the imperfectly spoiled coherence. The figures below come from the static ensemble of the emitted
-    train, not from replay (replay refuses finite T1): T1 800 ms, TE 3 ms, TR 12 ms, T2 90 ms, 500 dummies and
+    train: T1 800 ms, TE 3 ms, TR 12 ms, T2 90 ms, 500 dummies and
     2 crusher turns. There the error is under 3 % up to 20 degrees and about 12 % at 40 degrees. It grows with
     T1: at T1 = 1.6 s the 20-degree error is -4.16 %, beyond that 3 %, so the 3 % bound holds only at T1 = 800 ms.
 
     Choose a positive ``n_dummy`` for the expected T1 and flip angles. For complete spoiling in
     steady state, signal is proportional to ``sin(alpha) * (1 - E1) / (1 - E1*cos(alpha))``
-    with ``E1 = exp(-TR/T1)``. Finite-T1 replay requires longitudinal regrowth.
+    with ``E1 = exp(-TR/T1)``. With a finite T1, ``replay_bloch`` serves the train, its longitudinal part
+    recovering toward equilibrium over every interval.
     """
     family = "vfa_spgr"
     flip_error = f"{family}: flip_angles_deg must be a nonempty series of angles in (0, 180]"
