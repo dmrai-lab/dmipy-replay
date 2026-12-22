@@ -630,6 +630,9 @@ class ColumnarPack:
 
         K, T = self.K, self.T_window
         G = np.asarray(seq.G_eff, np.float64)
+        if seq.echo_idx < G.shape[1] - 1:
+            G = G.copy()
+            G[:, seq.echo_idx:, :] = 0.0
         D = self.meta["walk_params"].get("diffusivity")
         if D is None:
             raise ValueError("the layout records no diffusivity, so the truncation beyond its stored bands cannot be estimated")
@@ -685,6 +688,9 @@ class ColumnarPack:
         if not self.path_groups:
             raise ValueError("this pair has a field term and the layout stores no field modes (C3 path channel)")
         gate = seq.effective_gate if seq.gate is None else seq.gate
+        if seq.echo_idx < len(gate) - 1:
+            gate = gate.copy()
+            gate[seq.echo_idx:] = 0.0
         var = np.asarray(self.meta["columnar"]["path_mode_variance"], np.float64).sum(axis=0)
         tail = mode_tail(gate, seq.dt, self._planning_windows(), self.path_groups[-1], var, f.B0, abs(f.chi_iso) + abs(f.chi_aniso))
         return fewest(tail, self.path_groups, tol * self.planning_floor(floor)[0])
@@ -748,7 +754,8 @@ class ColumnarPack:
         (:func:`~dmipy_replay.replay.replay.check_acquisition_envelope`); a layout that states no per-voxel floor is
         refused by name (``plan_needs_voxel_floor``) unless the caller states one (``floor=``), recorded as the
         caller's."""
-        from .replay import check_acquisition_envelope, field_envelope_of, field_term
+        from .replay import _assert_single_readout, check_acquisition_envelope, field_envelope_of, field_term
+        _assert_single_readout(seq)
         f = field_term(self.susceptibility_field, tissue, scanner, field_envelope_of(self.meta))
         check_acquisition_envelope(self.meta, seq, field_active=f.active)
         fl, src = self.planning_floor(floor)

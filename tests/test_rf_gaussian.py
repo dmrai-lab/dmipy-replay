@@ -3,7 +3,8 @@ import numpy as np
 import pytest
 
 from dmipy_analytic.constants import GAMMA
-from dmipy_replay.acquisition.rf import B1Pulse, bloch_simulate
+from dmipy_replay.acquisition.rf import B1Pulse, RFEvent, RFSchedule, bloch_simulate
+from dmipy_replay.replay.bloch import replay_bloch
 
 DT = 2e-6
 
@@ -114,3 +115,88 @@ def test_sample_count_and_played_duration_follow_rounding():
     assert p.duration == pytest.approx(500 * DT, rel=1e-12)
     q = B1Pulse.gaussian(0.9993e-3, DT, flip_deg=20.0, sigma=1e-4)   # 499.65 rounds up
     assert q.n == 500 and q.duration == pytest.approx(500 * DT, rel=1e-12)
+
+@pytest.mark.parametrize("flip", [90, 180, 700])
+@pytest.mark.parametrize("zeros", [2, 3])
+@pytest.mark.parametrize("window", ["hamming", None])
+def test_sinc_plays_its_stated_flip(flip, zeros, window):
+    pulse = B1Pulse.windowed_sinc(flip, 1e-3, DT, n_zeros=zeros, window=window)
+    want = np.cos(np.deg2rad(flip))
+    assert pulse.nominal_flip_deg == pytest.approx(flip)
+    assert bloch_simulate(pulse)[1][0] == pytest.approx(want, abs=1e-12)
+
+    event = RFEvent(pulse.duration / 2, flip, envelope=pulse)
+    for nsub in (1, 4, 17, pulse.n):
+        h = pulse.duration / nsub
+        walk = np.zeros((2, nsub + 1, 3))
+        state, _ = replay_bloch(walk, h, walk[:1], h, [event], return_state=True)
+        np.testing.assert_allclose(state[0, 2], want, atol=1e-12, rtol=0)
+
+
+def test_sampled_sinc_refocuses_at_its_signed_area():
+    x = np.linspace(-3, 3, 200)
+    shape = np.sinc(x)
+    axis = 0.63
+    theta = np.pi * shape / shape.sum()
+    pulse = B1Pulse.from_samples(theta * np.exp(1j * axis) / (GAMMA * DT), DT)
+    refocus = RFEvent(0.002, envelope=pulse)
+    assert refocus.flip_deg == pytest.approx(180)
+    assert RFEvent(0.002, 180, envelope=pulse).flip_deg == 180
+    assert RFSchedule([RFEvent(0.0, 90), refocus]).refocusing_times == pytest.approx([0.002])
+    assert pulse.total_nutation_deg > 200
+    with pytest.raises(ValueError, match="flip_deg"):
+        RFEvent(0.002, pulse.total_nutation_deg, envelope=pulse)
+
+    # Independent ordered product in the plane normal to B1.
+    expected = np.array([0.0, 1.0])
+    for angle in theta:
+        c, s = np.cos(angle), np.sin(angle)
+        expected = np.array([[c, -s], [s, c]]) @ expected
+    mxy, mz = bloch_simulate(pulse)
+    np.testing.assert_allclose([np.imag(mxy[0] * np.exp(-1j * axis)), mz[0]], expected, atol=1e-13)
+    for nsub in (1, 3, 7, pulse.n):
+        flips, axes = refocus.flip_split(nsub)
+        assert flips.sum() == pytest.approx(np.pi)
+        np.testing.assert_allclose(axes, axis, atol=1e-14)
+    assert np.any(refocus.flip_split(pulse.n)[0] < 0)
+
+
+def test_phase_tolerance_and_declared_flip():
+    # The strongest sample sets the axis. Rounding is measured from the line in peak units.
+    below = B1Pulse.from_samples([2e-6, -1e-6 + 1.98e-13j], DT)
+    above = B1Pulse.from_samples([2e-6, -1e-6 + 2.02e-13j], DT)
+    assert below.nominal_flip_rad == pytest.approx(GAMMA * 1e-6 * DT)
+    with pytest.raises(ValueError, match="flip_deg.*phase-varying"):
+        RFEvent(0.001, envelope=above)
+    with pytest.raises(ValueError, match="flip_deg.*phase-varying"):
+        _ = above.nominal_flip_rad
+
+    pulse = B1Pulse.from_samples([2e-6, 3e-6j], DT, flip_deg=180)
+    np.testing.assert_array_equal(pulse.b1, [2e-6, 3e-6j])
+    event = RFEvent(0.001, envelope=pulse)
+    assert event.flip_deg == pulse.nominal_flip_deg == 180
+    with pytest.raises(ValueError, match="flip_deg.*disagrees"):
+        RFEvent(0.001, 90, envelope=pulse)
+    flips, axes = event.flip_split(pulse.n)
+    np.testing.assert_allclose(flips, GAMMA * DT * np.array([2e-6, 3e-6]), rtol=1e-14)
+    np.testing.assert_allclose(axes, [0.0, np.pi / 2], atol=1e-14)
+    assert RFEvent.from_dict(event.to_dict()) == event
+
+
+def test_composite_flip_and_cancelling_samples():
+    segments = [(90, 0), (180, 90), (90, 0)]
+    with pytest.raises(ValueError, match="flip_deg.*composite"):
+        B1Pulse.composite(segments, DT, peak_b1=15e-6)
+    pulse = B1Pulse.composite(segments, DT, peak_b1=15e-6, flip_deg=180)
+    assert pulse.nominal_flip_deg == 180
+    assert pulse.total_nutation_deg == pytest.approx(360)
+    cancel = B1Pulse.composite([(90, 30), (90, 210)], DT, peak_b1=15e-6)
+    assert cancel.nominal_flip_deg == pytest.approx(0, abs=1e-12)
+    assert cancel.total_nutation_deg == pytest.approx(180)
+    assert RFEvent(0.001, envelope=cancel).flip_split(1)[0][0] == pytest.approx(0, abs=1e-12)
+
+    negative = RFEvent(0.001, envelope=B1Pulse.hard(-90, 1e-3, DT, phase_deg=30))
+    restored = RFEvent.from_dict(negative.to_dict())
+    assert restored.flip_deg == pytest.approx(-90)
+    for a, b in zip(restored.flip_split(5), negative.flip_split(5)):
+        np.testing.assert_array_equal(a, b)

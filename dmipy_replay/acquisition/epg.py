@@ -36,12 +36,20 @@ def pathway_weight(sequence):
     """
     from dmipy_analytic.epg import Pulse, Schedule, Winding, enumerate_pathways, ste_amplitude
 
-    from .rf import role_of
+    from .rf import RFSchedule, role_of
     if getattr(sequence, "family", None) == "bssfp":
         raise ValueError("a bssfp readout is the steady state of a pulse train, a sum over the pathways of every pulse "
                          "before it, so no single amplitude describes it: use dmipy_replay.acquisition.epg.bssfp_signal")
     rf = getattr(sequence, "rf", None) or ()
-    if getattr(sequence, "stimulated_echo", False):
+    readout = tuple(getattr(sequence, "readout", ()))
+    stimulated = getattr(sequence, "stimulated_echo", False)
+    if readout and hasattr(sequence, "dt"):
+        end = readout[-1] * sequence.dt
+        tol = min(1e-12, 1e-6 * sequence.dt)
+        if rf and rf[-1].t_s > end + tol:
+            rf = RFSchedule(e for e in rf if e.t_s <= end + tol)
+            stimulated = rf.mixing_time[1]
+    if stimulated:
         flips = {}
         for e in rf:
             role = role_of(e)
@@ -59,7 +67,7 @@ def pathway_weight(sequence):
     imperfect = [b for b in refocus if abs(b - 180.0) > 1e-6]
     if not imperfect:
         return tipped                   # no refocusing at all, or every pulse a perfect 180: one pathway, whole
-    n_readout = len(tuple(getattr(sequence, "readout", ()) or ()))
+    n_readout = len(readout)
     if n_readout > 1 or len(refocus) > 1:
         raise ValueError(
             f"this schedule refocuses {len(refocus)} time(s) at {sorted(set(imperfect))} degrees and reads "

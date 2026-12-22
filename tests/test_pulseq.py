@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from dmipy_analytic.constants import GAMMA_BAR
 
+from dmipy_replay.acquisition.rf import bloch_simulate
 from dmipy_replay.replay.bloch import replay_bloch
 from dmipy_replay.sequences.pulseq import from_pulseq, read_seq, decompress_shape
 
@@ -53,12 +54,39 @@ def test_rf_instants_and_roles(name):
 
 @pytest.mark.parametrize("name", [n for n in NAMES if n.startswith("foreign")])
 def test_flips_are_the_files(name):
-    """A foreign file's pulses carry their played B1: the flip is the nutation the file's samples play, pypulseq's
-    sum of ``|signal| dt`` (an event's flip is ``gamma int |B1| dt``; a sinc's net on-resonance rotation is less, and
-    the vector-Bloch route plays the lobes with their signs)."""
+    """The imported envelope keeps the file's samples and plays its stated flip on resonance."""
     s = from_pulseq(seq_path(name))
     assert all(e.envelope is not None for e in s.rf)
-    np.testing.assert_allclose([e.flip_deg for e in s.rf], REF[f"{name}/nutation_pypulseq"], rtol=1e-6)
+    np.testing.assert_allclose([e.envelope.total_nutation_deg for e in s.rf],
+                               REF[f"{name}/nutation_pypulseq"], rtol=1e-6)
+    for event in s.rf:
+        _, mz = bloch_simulate(event.envelope)
+        assert mz[0] == pytest.approx(np.cos(np.deg2rad(event.flip_deg)), abs=1e-9)
+    if name == "foreign_sinc_se":
+        np.testing.assert_allclose([e.flip_deg for e in s.rf], [90, 180], atol=5e-4)
+
+
+def test_phase_varying_pulseq_requires_a_stated_flip():
+    from dataclasses import replace
+    from dmipy_replay.acquisition.rf import B1Pulse
+
+    source = read_seq(seq_path("foreign_sinc_se"))
+    sequence = from_pulseq(source)
+    rid = next(row[1] for row in source.blocks.values() if row[1])
+    phase_shape = source.rf[rid]["phase"]
+    phase = source.shapes[phase_shape]
+    source.shapes[phase_shape] = phase + np.linspace(0.0, 0.1, phase.size)
+    with pytest.raises(ValueError, match="flip_deg.*phase-varying"):
+        from_pulseq(source)
+
+    _, signal = source.rf_signal(rid)
+    pulse = B1Pulse.from_samples(signal / GAMMA_BAR, source.rf_raster, flip_deg=90)
+    excitation = replace(sequence.rf[0], flip_deg=90, envelope=pulse)
+    source.definitions.update(dmipy_rf_events=json.dumps([e.to_dict() for e in (excitation, *sequence.rf[1:])]),
+                              dmipy_echo_idx=sequence.echo_idx, dmipy_n_t=sequence.n_t)
+    imported = from_pulseq(source)
+    assert imported.rf[0].flip_deg == 90
+    np.testing.assert_array_equal(imported.rf[0].envelope.b1, pulse.b1)
 
 
 def test_refocusing_phase_is_the_axis():
@@ -144,3 +172,43 @@ num_samples 4
     walk = np.zeros((1, seq.echo_idx + 1, 3))
     got = replay_bloch(walk, seq.dt, seq.G, seq.dt, seq.rf, T2=t2)
     np.testing.assert_allclose(np.abs(got), want, rtol=2e-6, atol=0)
+
+
+def test_pulseq_single_adc_reads_only_the_second_spin_echo():
+    text = """[VERSION]
+major 1
+minor 5
+revision 0
+[DEFINITIONS]
+BlockDurationRaster 0.00002
+GradientRasterTime 0.00002
+RadiofrequencyRasterTime 0.00002
+[BLOCKS]
+1 800 1 0 0 0 0 0
+2 1600 2 0 0 0 0 0
+3 810 2 0 0 0 0 0
+4 20 0 0 0 0 1 0
+[RF]
+1 312.5 1 2 3 400 0 0 0 0 0 e
+2 625 1 2 3 400 0 0 0 0 0 r
+[ADC]
+1 20 20000 0 0 0 0 0 0
+[SHAPES]
+shape_id 1
+num_samples 2
+1
+1
+shape_id 2
+num_samples 2
+0
+0
+shape_id 3
+num_samples 2
+0
+40
+"""
+    seq = from_pulseq(text)
+    assert seq.echoes == pytest.approx((0.0324, 0.0644))
+    assert seq.readout == (3220,)
+    assert seq.echo_idx * seq.dt == pytest.approx(0.0644)
+    assert seq.rf.n_refocusing == 2

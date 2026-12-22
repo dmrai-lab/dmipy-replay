@@ -240,3 +240,147 @@ def test_a_sequence_ending_at_its_echo_is_bit_for_bit_unchanged():
     w, ew, E = sphere.walker_signals(cases[5][1])
     assert complex(np.asarray(E).ravel()[0]) == 0.9999732718379306 - 0.007311334334041008j
     assert float(np.asarray(ew).ravel()[0]) == 1.0
+
+
+def _twice_refocused(readout, *, g=0.018):
+    dt = 0.00025
+    G = np.zeros((1, 281, 3))
+    for start_ms in (4, 20, 36, 52):
+        start = 4 * start_ms
+        G[0, start:start + 32, 0] = g
+    rf = [RFEvent(0, 90, "excite"), RFEvent(0.016, 180, "refocus"), RFEvent(0.048, 180, "refocus")]
+    return dr.ScannerSequence(G, dt, rf=rf, readout=readout)
+
+
+def test_virtual_phase_references_leave_only_real_echoes():
+    rf = [RFEvent(0, 90, "excite"), *(RFEvent(t, 180, "refocus") for t in (0.0015, 0.002, 0.0025))]
+    G = np.zeros((1, 51, 3))
+    seq = dr.ScannerSequence(G, 0.0001, rf=rf, readout=(40,))
+    assert seq.echoes == pytest.approx((0.004,))
+    assert seq.rf.n_refocusing == 3
+    assert seq.rf.gate_integral(0.004) == pytest.approx(0.0, abs=1e-16)
+    for prevented in (10, 30):
+        with pytest.raises(ValueError, match="readout.*schedule's echoes"):
+            dataclasses.replace(seq, readout=(prevented,))
+    # The next pulse lands on the previous candidate; this is one echo at the next pulse.
+    boundary = dr.ScannerSequence(G, 0.0001, rf=rf[:2] + [RFEvent(0.003, 180, "refocus")], readout=(30,))
+    assert boundary.echoes == pytest.approx((0.003,))
+
+
+def test_stated_echo_subsets_preserve_encoding_and_timing():
+    from dmipy_analytic.constants import GAMMA
+
+    all_echoes = _twice_refocused(None)
+    first, last = _twice_refocused((128,)), _twice_refocused((256,))
+    assert all_echoes.echoes == first.echoes == last.echoes == pytest.approx((0.032, 0.064))
+    assert all_echoes.readout == (128, 256)
+    assert (first.echo_idx, last.echo_idx) == (128, 256)
+    assert first.TM is last.TM is None
+    assert first.rf.mixing_time == last.rf.mixing_time == (None, False)
+    with pytest.raises(ValueError, match="readout.*schedule's echoes"):
+        _twice_refocused((128, 200))
+    train = dr.cpmg(4, 0.004)
+    subset = dataclasses.replace(train, readout=train.readout[1::2])
+    assert subset.readout == train.readout[1::2]
+    assert subset.with_split_readout().readout == train.with_split_readout().readout
+    ste = dr.pgste([[1, 0, 0]], 0.004, 0.02, gradient_strengths=0.0)
+    assert ste.TM == pytest.approx(ste.rf.mixing_time[0])
+    assert ste.rf.mixing_time[1]
+
+    delta, separation, g = 0.008, 0.016, 0.018
+    # b() uses trapezoidal integration of the moments. For each of the two lobes in a pair,
+    # this rule adds (gamma G)^2 * delta * dt^2 / 6 to the continuous integral.
+    one_pair = (GAMMA * g * delta)**2 * (separation - delta / 3)
+    correction = (GAMMA * g)**2 * delta * first.dt**2 / 3
+    assert first.b()[0] == pytest.approx(one_pair + correction)
+    assert last.b()[0] == pytest.approx(2 * (one_pair + correction))
+    np.testing.assert_allclose(np.trace(last.btensor(), axis1=1, axis2=2), last.b())
+
+
+def test_twice_refocused_bloch_matches_free_diffusion_and_refocuses_static_field():
+    from dmipy_analytic.constants import GAMMA
+    from dmipy_replay.replay.bloch import replay_bloch
+
+    seq = _twice_refocused((256,))
+    D, dt, delta, separation = 2e-9, seq.dt, 0.008, 0.016
+    g = float(seq.G[0, 16, 0])
+    exact_b = 2 * (GAMMA * g * delta)**2 * (separation - delta / 3)
+    signed = seq.G[0, :seq.echo_idx, 0].astype(np.float64)
+    signed[64:192] *= -1                     # the two 180s reverse then restore the phase slope
+
+    # For Gaussian free diffusion only the projection of the vector of independent Brownian increments
+    # onto these phase weights is needed. Integrate that standard normal with Gauss-Hermite nodes.
+    phase_weights = GAMMA * dt * (np.cumsum(signed[::-1])[::-1] - signed / 2)
+    nodes, weights = np.polynomial.hermite.hermgauss(16)
+    increments = np.sqrt(4 * D * dt) * nodes[:, None] * phase_weights / np.linalg.norm(phase_weights)
+    paths = np.zeros((nodes.size, seq.n_t, 3))
+    paths[:, 1:seq.echo_idx + 1, 0] = np.cumsum(increments, axis=1)
+    paths[:, seq.echo_idx + 1:, 0] = paths[:, seq.echo_idx:seq.echo_idx + 1, 0]
+    kw = dict(echo_steps=seq.readout, weights=weights / np.sqrt(np.pi))
+    got = replay_bloch(paths, dt, seq.G, dt, seq.rf, **kw).item()
+    # The block-end interpolant omits the within-block Brownian bridge variance.
+    omitted_b = dt**3 * np.sum((GAMMA * signed)**2) / 12
+    assert abs(got) == pytest.approx(np.exp(-D * (exact_b - omitted_b)), abs=1e-12)
+    assert abs(got) == pytest.approx(np.exp(-D * exact_b), abs=1e-5)
+    field = GAMMA * dt * np.linspace(-1e-6, 1e-6, nodes.size)[:, None] * np.ones((1, seq.n_t))
+    shifted = replay_bloch(paths, dt, seq.G, dt, seq.rf, extra_phase_per_step=field, **kw).item()
+    assert shifted == pytest.approx(got, abs=1e-12)
+
+
+def test_one_stated_echo_limits_field_depth_and_every_read():
+    pack = pack_of("field.rpk")
+    pack = pack.at_diffusivity(pack.diffusivity * pack.T_window / 0.070)
+    # Store a per-walker static field using the same pack's cosine channel. Its DC mode is the
+    # field times sqrt(T); the higher modes vanish and the offsets differ across walkers.
+    compression = pack.meta["compression"]
+    channels = compression["channels"]
+    stored = channels["susc_field_basis"]
+    basis = {k: v for k, v in stored.items() if k != "container"}
+    basis["dtype"] = "float64"
+    modes = np.zeros((pack.n_walkers, basis["n_ch"], basis["K"]))
+    modes[:, basis["channels"].index("iso_local"), 0] = np.linspace(-1, 1, pack.n_walkers) * np.sqrt(basis["T"])
+    arrays = {k: v for k, v in pack.arrays.items() if not k.startswith("susc_path_")}
+    arrays["susc_path_dct"] = modes
+    meta = {**pack.meta, "compression": {**compression, "channels": {**channels, "susc_field_basis": basis}}}
+    pack = dr.ReplayPack(arrays, meta)
+    no_field = field_tissue(pack, 0.089)
+    tissue = dataclasses.replace(no_field, chi_iso=-1e-8)
+    first, last = _twice_refocused((128,)), _twice_refocused((256,))
+    assert pack.has_field
+    for seq in (first, last):
+        opts = dict(tissue=tissue, scanner=3.0)
+        scalar = pack.replay(seq, tol=None, estimator="naive", **opts).item()
+        reference = pack.replay(seq, tol=None, estimator="naive", tissue=no_field).item()
+        assert scalar == pytest.approx(reference, abs=2e-12)
+        vector = pack.replay_bloch(seq, **opts).item()
+        assert vector == pytest.approx(pack.replay_bloch(seq, tissue=no_field).item(), abs=2e-12)
+        # Scalar replay projects the continuous bridge. Bloch reads its block-end interpolant (2 ms).
+        assert vector == pytest.approx(scalar, abs=5e-5)
+        assert pack.replay_bloch(seq, off_resonance_T=2e-6, **opts).item() == pytest.approx(vector, abs=2e-12)
+        assert pack.replay_bloch(seq, per_walker=True, **opts).shape == (pack.n_walkers, 1)
+        plan = pack.plan(seq, tol=None, **opts)
+        assert plan.modes > 0
+        w, ew, signal = pack.walker_signals(seq, tol=None, **opts)
+        assert abs(np.dot(ew, signal[:, 0]) / w.sum()) == pytest.approx(scalar, abs=2e-12)
+
+    env = pack.meta["replay_envelope"]
+    pack.meta = {**pack.meta, "replay_envelope": {
+        **env, "acquisition": {**env["acquisition"], "max_refocusing_pulses": 1},
+    }}
+    train = _twice_refocused(None)
+    for route in (pack.replay, pack.plan, pack.walker_phases, pack.walker_signals):
+        route(first, tissue=tissue, scanner=3.0)
+        with pytest.raises(ValueError, match="plays 2 refocusing pulses.*beyond the 1"):
+            route(last, tissue=tissue, scanner=3.0)
+        with pytest.raises(ValueError, match="multi_echo_read"):
+            route(train, tissue=tissue, scanner=3.0)
+
+
+def test_relaxation_reads_the_first_stated_spin_echo():
+    pack = pack_of("field.rpk")
+    pack = pack.at_diffusivity(pack.diffusivity * pack.T_window / 0.040)
+    first = _twice_refocused((128,), g=0.0)
+    tissue = field_tissue(pack, 0.089)
+    expected = np.exp(-0.032 / 0.089)
+    assert pack.replay(first, tissue=tissue).item() == pytest.approx(expected, abs=1e-12)
+    assert pack.replay_bloch(first, tissue=tissue).item() == pytest.approx(expected, abs=1e-12)

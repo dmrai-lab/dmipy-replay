@@ -210,8 +210,7 @@ def _pose_cache_path(pack, cache, P, waveform, method, keep):
     h.update(np.float64(P["dt_wf"]).tobytes())
     h.update(np.ascontiguousarray(P["ew"], np.float64).tobytes())        # the weights with every tissue knob applied
     h.update(np.ascontiguousarray(pack.substrate_frame).tobytes())
-    gate = waveform.effective_gate if waveform.gate is None else waveform.gate   # what the field accrues through
-    h.update(np.ascontiguousarray(gate, np.float32).tobytes())
+    h.update(np.ascontiguousarray(P["read_gate"], np.float32).tobytes())
     h.update(repr((float(P["norm"]), P["B0"], tuple(np.round(np.asarray(P["b0_dir"], float), 12)), P["chi_iso"],
                    P["chi_aniso"], method, None if keep is None else tuple(keep),
                    tuple(np.round(np.asarray(P["voxel"], float), 12)))).encode())
@@ -1618,7 +1617,11 @@ def _background_of(waveform):
     g0[some] = np.einsum("mt,mtc->mc", off[some].astype(np.float64), G[some]) / n_off[some, None]
     if not np.any(g0):
         return None
-    return g0, np.asarray(waveform.effective_gate, np.float64)
+    gate = np.asarray(waveform.effective_gate, np.float64)
+    if waveform.echo_idx < len(gate) - 1:
+        gate = gate.copy()
+        gate[waveform.echo_idx:] = 0.0
+    return g0, gate
 
 
 def _group_waveforms(s, rtol=1e-5):
@@ -1661,7 +1664,7 @@ def _field_factor_inputs(P, waveform):
     pack grid and windows it is read onto. Two acquisitions with equal keys have one field factor."""
     if P["B0"] is None:
         return None
-    gate = waveform.effective_gate if waveform.gate is None else waveform.gate
+    gate = P["read_gate"]
     return (float(P["B0"]), tuple(float(x) for x in np.asarray(P["b0_dir"], np.float64)), float(P["chi_iso"]),
             float(P["chi_aniso"] or 0.0), np.ascontiguousarray(gate, np.float64).tobytes(), float(waveform.dt),
             float(P["dt"]), tuple((float(t0), float(T_s)) for _seg, t0, T_s in P["windows"]))

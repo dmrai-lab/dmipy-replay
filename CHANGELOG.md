@@ -5,6 +5,31 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### RF flip calibration
+
+- `B1Pulse.windowed_sinc` now scales the signed area of the envelope. Negative side lobes undo part of
+  the rotation. In 0.3.x these default-Hamming pulses (1 ms, 1 µs raster) tipped less than requested.
+
+  | Requested flip (°) | Zero crossings per side | 0.3.x rotation (°) | 0.3.x abs(Mxy) | 0.3.x Mz | Corrected rotation (°) |
+  | ---: | ---: | ---: | ---: | ---: | ---: |
+  | 90 | 2 | 79.1 | 0.982 | 0.189 | 90 |
+  | 90 | 3 | 68.9 | 0.933 | 0.360 | 90 |
+  | 180 | 2 | 158.3 | 0.370 | −0.929 | 180 |
+  | 180 | 3 | 137.8 | 0.672 | −0.741 | 180 |
+  | 700 | 3 | 536.0 | 0.071 | −0.997 | 700 |
+
+  Remove any manual increase to the constructor's requested flip and pass the desired rotation directly.
+  The higher peak B1 needed to play that rotation can affect scanner limits. For existing sampled
+  waveforms, keep the samples to retain the played pulse and update any declared flip to its signed area.
+  Phase-varying pulses require a declared design flip. `total_nutation_rad` and `total_nutation_deg`
+  report the integral of the nutation rate.
+
+### Echo readouts
+
+- A refocusing schedule can specify which echoes it reads. With one stated readout, replay and planning
+  use that echo's diffusion encoding, relaxation and field history. Echo times include only rephasings
+  reached before the next pulse. Multiple stated readouts can be read with vector Bloch replay.
+
 ### Breaking
 
 - `pack.study(study)` now uses the same estimator as `pack.replay` for each measurement. Values can change when a pack
