@@ -90,7 +90,7 @@ class _BlochTerms(NamedTuple):
     surf: object                # (n_p, n_w) transverse wall factor over the piece, or None
     E2: np.ndarray              # (n_p, n_w) or (n_p, 1) transverse relaxation factor over the piece
     E1: np.ndarray              # (n_p, n_w) or (n_p, 1) longitudinal relaxation factor over the piece
-    R1: object                  # (n_p, n_w) or (n_p, 1) regrown longitudinal magnetisation over the piece, or None
+    R1: object                  # (n_p, n_w) or (n_p, 1) recovered fraction ``1 - E1`` over the piece, or None
     weights: object             # (n_w,) normalised ensemble weights, or None (plain mean)
     echo_pieces: object         # tuple of piece indices after which the echoes are read, or None
 
@@ -167,7 +167,7 @@ def _bloch_replay_terms(trajectory, h, G, dt_wf, rf_events, *, T2, T1, comp_traj
     and ``bound_frac`` ``(n_w, n_p)``: each the average over the piece of its pool's occupancy, so the rate over a piece is
     the sum over the pools of occupancy times rate (RPK.md 5.3, 9.5.7); an MT ``bound_frac`` adds the bound pool's
     relaxation and its off-resonance precession by occupancy. Every walker recovers toward 1
-    (``R1 = 1 - E1`` per piece), whatever its pool.
+    (by the fraction ``R1 = 1 - E1`` per piece), whatever its pool.
     """
     G = np.asarray(G, np.float64)
     n_w, n_t, _ = trajectory.shape
@@ -230,14 +230,15 @@ def _bloch_replay_terms(trajectory, h, G, dt_wf, rf_events, *, T2, T1, comp_traj
         add(bf * (2.0 * np.pi * float(off_resonance_bound) * ell)[:, None])
     E2 = np.exp(-ell[:, None] * invT2)                                        # (n_p, n_w | 1)
     E1 = np.exp(-ell[:, None] * invT1)
-    # the regrown longitudinal magnetisation over each piece, ``1 - E1``: every walker recovers toward 1 whatever
-    # its pool (a pool's water weight is counted once, in the spin weights), the rate blended by the occupancies.
-    # Absent altogether when no
-    # finite T1 is stated anywhere -- then E1 is 1 and the propagators run the decay-only arithmetic bit for bit.
+    # the recovered fraction over each piece, ``1 - E1``: every walker recovers toward 1 whatever its pool (a pool's
+    # water weight is counted once, in the spin weights), the rate blended by the occupancies. Its own ``expm1``, and
+    # the step ``Mz + (1 - Mz) R1``: in single precision ``E1`` of a piece short against T1 rounds to near 1 and its
+    # error grows with the number of pieces. Absent altogether when no finite T1 is stated anywhere -- then E1 is 1
+    # and the propagators run the decay-only arithmetic bit for bit.
     stated = (T1, T1_per_comp, T1_bound if bound_frac is not None else None)
     R1 = None
     if any(v is not None and bool(np.any(np.isfinite(np.asarray(v, np.float64)))) for v in stated):
-        R1 = 1.0 - E1
+        R1 = -np.expm1(-ell[:, None] * invT1)
 
     if extra_phase_per_step is not None:
         x = np.asarray(extra_phase_per_step, np.float64).T / dt                  # (n_t, n_w): the sampled rate
@@ -396,9 +397,7 @@ def replay_bloch(trajectory, h, G, dt_wf, rf_events, *,
             My = s_ * M[0] + c * M[1]
             if tm.surf is not None:
                 Mx, My = Mx * tm.surf[p], My * tm.surf[p]
-            Mz = M[2] * tm.E1[p]
-            if tm.R1 is not None:
-                Mz = Mz + tm.R1[p]                     # the regrown part: no phase, same for every walker of a pool
+            Mz = M[2] * tm.E1[p] if tm.R1 is None else M[2] + (1.0 - M[2]) * tm.R1[p]
             M = np.stack([Mx * tm.E2[p], My * tm.E2[p], Mz])
             if echo_set is not None and p in echo_set:
                 mxy = M[0] + 1j * M[1]

@@ -109,9 +109,7 @@ def _bloch_scan_batch():
                 c, s = jnp.cos(dphi_t), jnp.sin(dphi_t)
                 Mx = (c * M[0] - s * M[1]) * sf * e2
                 My = (s * M[0] + c * M[1]) * sf * e2
-                Mz = M[2] * e1
-                if recover:
-                    Mz = Mz + r1                     # the regrown part: no phase, same for every walker of a pool
+                Mz = M[2] + (1 - M[2]) * r1 if recover else M[2] * e1
                 M = jnp.stack([Mx, My, Mz])
                 return M, readout(M)
             M_last, out_t = jax.lax.scan(step, M0.astype(r_lo.dtype), (flips, axes, dphi, E2, E1, surf, R1))

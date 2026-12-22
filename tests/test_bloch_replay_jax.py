@@ -142,3 +142,12 @@ def test_the_longitudinal_model_is_the_references_recovery_toward_equilibrium():
     expected = 1.0 + (0.3 - 1.0) * np.exp(-T / 0.8)
     np.testing.assert_allclose(np.asarray(Mn)[0, 2], expected, rtol=1e-12)
     np.testing.assert_allclose(np.asarray(Mj)[0, 2], expected, rtol=1e-6)
+
+
+def test_a_long_recovery_in_short_pieces_keeps_its_digits_in_single_precision():
+    """100,000 pieces of 10 us against T1 = 1 s, from zero: the fraction recovered per piece is added to what is there,
+    so single precision holds the closed curve; ``Mz E1 + (1 - E1)`` drifts by 3e-4."""
+    n_t, h, T1 = 100_001, 1e-5, 1.0
+    M, _ = replay_bloch_jax(np.zeros((1, n_t, 3), np.float32), h, np.zeros((1, n_t, 3), np.float32), h, [],
+                            T1=T1, T2=0.1, M_init=np.zeros((1, 3, 1)), return_state=True)
+    assert abs(M[0, 2, 0] - (1.0 - np.exp(-(n_t - 1) * h / T1))) < 5e-6
