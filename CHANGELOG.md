@@ -43,6 +43,13 @@ the project follows [Semantic Versioning](https://semver.org/).
   method: dmipy-fit's `ModelSubstrate` does not state it yet, and its phantom models are refused until it does (a change in
   dmipy-fit, not in this one).
 
+- **`compression.occupancy_at` requires `event_clock_offset`.** Its third argument is followed by the keyword-only
+  `event_clock_offset` (s), which has no default: a call without it raises `TypeError`. Released dmipy-sim 3.0.1 calls it
+  without (`replay.continuation.end_state`).
+- **A relaxation read of a standalone window needs the window's `index`.** A pack whose `provenance.window` record states
+  no `index` (the prefix packs of released dmipy-sim 3.0.1 carry such a record) stops a read that mixes stored event times
+  with the acquisition clock with `KeyError: 'index'`, not a named refusal.
+
 ### Changed
 
 - Replay results show the per-measurement `.cutoff_error` estimate beside `.se`. It uses half the projected
