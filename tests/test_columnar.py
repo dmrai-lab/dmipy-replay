@@ -89,7 +89,8 @@ def test_stated_error_is_compared_to_this_reads_noise(stated_error_layout):
     assert cell.stated_floor == layout.stated_floor == 0.148182
     assert "stated systematic error=0.045" in str(layout)
     assert "stated floor=0.148182" in repr(cell)
-    assert "is larger than this value's statistical error" in str(result)
+    assert "is larger than the statistical error of 3 of 3 values" in str(result)
+    assert "is larger than this value's statistical error" in repr(result[:1])
     assert "Other sequences may do better or worse." in str(result)
     assert "is larger" not in str(one_voxel)
 
@@ -99,7 +100,7 @@ def test_stated_error_sentence_quotes_the_error_not_the_floor(stated_error_layou
     layout.fidelity.update(err_max=0.045, sequence={"family": "PGSE", "settings": {"pulse duration": "0.6 ms"}})
     result = layout.view().replay(SEQS["pgse_short"], estimator="naive")
     expected = ("The systematic error stated for this pack (4.5e-2, measured at PGSE (pulse duration = 0.6 ms)) "
-                "is larger than this value's statistical error (3.39e-2).")
+                "is larger than the statistical error of 3 of 3 values (smallest: 3.39e-2).")
     assert expected in str(result)
     assert expected in repr(pickle.loads(pickle.dumps(result)))
 

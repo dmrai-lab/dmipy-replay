@@ -65,16 +65,17 @@ def _certificate_sequence(fidelity, error):
                 if isinstance(row, dict) and row.get("err_max") == error]
     if not families:
         return None
-    battery = fidelity.get("battery") or {}
-    labels = {"bvals": "tested b-values (s/m²)", "dirs": "tested gradient directions"}
-    if "PGSE" in families:
-        labels.update(delta_frac="pulse duration / window", Delta_frac="pulse separation / window")
-    if "SHORTD" in families:
-        labels.update(shortd_b="short-pulse b-value (s/m²)", shortd_deltas_frac="short-pulse durations / window")
-    settings = [f"{label} = {battery[key]}" for key, label in labels.items() if key in battery]
-    family = " or ".join(f"OGSE with {name[4:]} oscillation(s)" if name.startswith("OGSE") and name[4:].isdigit()
-                         else name for name in families)
-    return f"{family} ({', '.join(settings)})" if settings else family
+    words = " or ".join(_family_in_words(name) for name in families)
+    bvalues = (fidelity.get("battery") or {}).get("bvals")
+    return f"{words}, up to b = {max(bvalues) / 1e9:g} ms/µm²" if bvalues else words
+
+
+def _family_in_words(name):
+    if name == "SHORTD":
+        return "PGSE with short pulses"
+    if name.startswith("OGSE") and name[4:].isdigit():
+        return f"OGSE with {name[4:]} oscillation{'' if name[4:] == '1' else 's'}"
+    return name
 
 
 def _error_context(fidelity, error):
@@ -121,7 +122,10 @@ def _no_certification(error, fidelity):
 
 
 def stated_error_message(error, se, fidelity, *, voxel_shape=None):
-    """Compare the pack's stated error with the statistical error of the returned values."""
+    """Compare the pack's stated error with the statistical error of the returned values.
+
+    A value without any statistical error is exact by its definition (the signal at b = 0, by which all are divided),
+    so the stated error says nothing about it."""
     if error is None:
         return ""
     if error >= 1:
@@ -129,12 +133,15 @@ def stated_error_message(error, se, fidelity, *, voxel_shape=None):
     if se is None:
         return ""
     se = np.asarray(se, dtype=float)
-    affected = np.isfinite(se) & (error > se)
+    affected = np.isfinite(se) & (se > 0) & (error > se)
     if not affected.any():
         return ""
     prefix = f"The systematic error stated for this pack ({_error_number(error)}, {_error_context(fidelity, error)})"
     if voxel_shape is None:
-        message = f"{prefix} is larger than this value's statistical error ({_error_number(se[affected].min())})."
+        smallest = _error_number(se[affected].min())
+        message = (f"{prefix} is larger than this value's statistical error ({smallest})." if se.size == 1 else
+                   f"{prefix} is larger than the statistical error of {np.count_nonzero(affected)} of {se.size} values "
+                   f"(smallest: {smallest}).")
     else:
         n_voxels = int(np.prod(voxel_shape))
         count = np.count_nonzero(affected.reshape(-1, n_voxels, se.shape[-1]).any(axis=(0, 2)))

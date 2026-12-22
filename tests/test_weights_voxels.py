@@ -102,7 +102,7 @@ def test_weighted_results_report_against_their_own_statistical_errors(seq, monke
     assert result.stated_error == per_voxel.stated_error == stated
     np.testing.assert_array_equal(result.se, se_of(result.plans))
     np.testing.assert_array_equal(per_voxel.se, [se_of(row) for row in per_voxel.plans])
-    assert "is larger than this value's statistical error" in str(result)
+    assert "is larger than the statistical error of 1 of 2 values" in str(result)
     assert (per_voxel.se > stated).all()
     assert "is larger" not in str(per_voxel)
 

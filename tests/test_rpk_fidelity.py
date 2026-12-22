@@ -88,6 +88,22 @@ def test_missing_voxel_statistical_error_is_left_out():
     assert stated_error_message(1.1e-3, [1.1e-3], {}) == ""
 
 
+def test_a_value_that_is_exact_by_definition_is_left_out():
+    """The signal at b = 0 has no statistical error, so any stated error exceeds it; that is not worth a word."""
+    assert stated_error_message(1.1e-3, [0.0, 4e-3], {}) == ""
+    message = stated_error_message(1.1e-3, [0.0, 4e-3, 2.3e-4, 5e-4], {})
+    assert "statistical error of 2 of 4 values (smallest: 2.3e-4)" in message
+
+
+def test_the_sequence_is_named_in_words():
+    """A reader sees a sequence and its range, never the header's keys and lists."""
+    battery = dict(bvals=[0.0, 1e9, 3e9], dirs=[[0, 0, 1]], shortd_b=1e9, shortd_deltas_frac=[0.2, 0.1])
+    for family, words in (("SHORTD", "PGSE with short pulses"), ("PGSE", "PGSE"), ("OGSE1", "OGSE with 1 oscillation")):
+        fidelity = dict(per_family={family: dict(err_max=1.1e-3), "other": dict(err_max=1e-4)}, battery=battery)
+        message = stated_error_message(1.1e-3, [2.3e-4], fidelity)
+        assert message.startswith(f"The systematic error stated for this pack (1.1e-3, measured at {words}, up to b = 3 ms/µm²) is")
+
+
 def _certify(meta):
     meta["fidelity"]["per_voxel"] = dict(grid=GRID.to_meta(), floor_median=0.1)
 
@@ -160,11 +176,11 @@ def test_remote_replay_names_the_certificates_sequence(certified, tmp_path, monk
     )
     _Hub(certified, tmp_path, monkeypatch)
     pack = dr.ReplayPack.open(URI)
-    seq = dr.set_b(_pgse(), np.zeros(2))
-    result = pack.replay(seq, estimator="naive")
+    result = pack.replay(_pgse(), estimator="naive")
     assert result.stated_error == pack.stated_error == 0.0120239
+    result.se = np.full(result.shape, 1e-3)                     # less noise than this small pack has
     assert "stated floor=0.0873872" in str(pack)
-    assert "measured at OGSE with 5 oscillation" in str(result)
+    assert "measured at OGSE with 5 oscillations)" in str(result)
 
 
 @pytest.fixture
