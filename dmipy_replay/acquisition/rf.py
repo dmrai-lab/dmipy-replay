@@ -61,8 +61,7 @@ class B1Pulse:
     b1: np.ndarray
     dt: float
     label: str = ""
-    flip_deg: float = None          # design/intended net flip (deg); None if unknown.
-                                    # the on-resonance Bloch flip is used if this is None.
+    flip_deg: float | None = None   # design flip (deg), required when a varying-phase pulse is scheduled
 
     def __post_init__(self):
         self.b1 = np.asarray(self.b1, dtype=np.complex128)
@@ -110,15 +109,43 @@ class B1Pulse:
         """Integral of |B1|^2 dt (T^2 s) -- proportional to deposited RF energy / SAR."""
         return float(np.sum(np.abs(self.b1) ** 2) * self.dt)
 
+    def _linear_envelope(self) -> tuple[np.ndarray, float] | None:
+        """Project onto the strongest sample's axis, allowing either sign along it.
+
+        The perpendicular residual must be at most 1e-7 of the peak B1 at every
+        dwell. This allows rounding of complex samples and phase shapes, including
+        near zero crossings. A design flip may choose the orientation of the axis.
+        """
+        peak = self.peak_b1
+        if peak == 0.0:
+            return self.b1.real, 0.0
+        axis = self.b1[np.argmax(self.magnitude)] / peak
+        aligned = self.b1 * np.conj(axis)
+        if np.max(np.abs(aligned.imag)) > 1e-7 * peak:
+            return None
+        envelope = aligned.real
+        if self.flip_deg is not None and self.flip_deg * envelope.sum() < 0.0:
+            envelope, axis = -envelope, -axis
+        return envelope, float(np.angle(axis))
+
+    @property
+    def total_nutation_rad(self):
+        """Gamma times the integral of |B1|, in radians."""
+        return float(GAMMA * self.magnitude.sum() * self.dt)
+
+    @property
+    def total_nutation_deg(self):
+        return np.degrees(self.total_nutation_rad)
+
     @property
     def nominal_flip_rad(self):
-        """Integrated nutation gamma * integral |B1| dt (rad).
-
-        The on-resonance, phase-coherent flip "area" of the pulse.  For a real
-        envelope (constant phase) this is the actual on-resonance flip; for a
-        genuinely complex pulse it is the total nutation magnitude (a label, not
-        the off-resonance flip -- use bloch_simulate for that)."""
-        return float(GAMMA * np.sum(np.abs(self.b1)) * self.dt)
+        """Signed area for a constant-phase axis, or the declared design flip."""
+        linear = self._linear_envelope()
+        if linear is not None:
+            return float(GAMMA * linear[0].sum() * self.dt)
+        if self.flip_deg is None or not np.isfinite(self.flip_deg):
+            raise ValueError("flip_deg is required for a phase-varying B1Pulse")
+        return float(np.deg2rad(self.flip_deg))
 
     @property
     def nominal_flip_deg(self):
@@ -133,16 +160,16 @@ class B1Pulse:
 
     # ── constructors ─────────────────────────────────────────────────────────
     @classmethod
-    def from_samples(cls, b1, dt, label=""):
+    def from_samples(cls, b1, dt, label="", *, flip_deg=None):
         """Wrap an explicit complex (or real) B1(t) array in Tesla."""
-        return cls(b1=np.asarray(b1, dtype=np.complex128), dt=dt, label=label)
+        return cls(b1=b1, dt=dt, label=label, flip_deg=flip_deg)
 
     @classmethod
-    def from_magnitude_phase(cls, mag_T, phase_rad, dt, label=""):
+    def from_magnitude_phase(cls, mag_T, phase_rad, dt, label="", *, flip_deg=None):
         """Build B1(t) from magnitude (Tesla) and phase (rad) arrays."""
         mag = np.asarray(mag_T, float)
         ph = np.zeros_like(mag) if phase_rad is None else np.asarray(phase_rad, float)
-        return cls(b1=mag * np.exp(1j * ph), dt=dt, label=label)
+        return cls(b1=mag * np.exp(1j * ph), dt=dt, label=label, flip_deg=flip_deg)
 
     @classmethod
     def hard(cls, flip_deg, duration, dt, phase_deg=0.0, label="hard"):
@@ -162,8 +189,8 @@ class B1Pulse:
         """Apodised sinc envelope (the standard slice-selective excitation/refocus shape).
 
         ``time_bw`` is the time-bandwidth product (number of side-lobe zero crossings
-        sets the slice sharpness).  The amplitude is scaled so the integrated nutation
-        equals ``flip_deg`` (small-tip / linear-phase convention)."""
+        sets the slice sharpness).  The amplitude is scaled so the signed area
+        gives ``flip_deg`` on resonance."""
         n = max(3, int(round(float(duration) / float(dt))))
         nz = float(n_zeros) if n_zeros is not None else float(time_bw) / 2.0
         x = np.linspace(-nz, nz, n)
@@ -175,8 +202,10 @@ class B1Pulse:
         else:
             raise ValueError(f"unknown window {window!r}")
         flip = np.deg2rad(float(flip_deg))
-        area = GAMMA * np.sum(np.abs(env)) * float(dt)        # nutation per unit amplitude
-        amp = flip / area if area > 0 else 0.0
+        area = GAMMA * np.sum(env) * float(dt)
+        if area == 0.0:
+            raise ValueError("windowed_sinc: signed B1 area is zero")
+        amp = flip / area
         b1 = (env * amp).astype(np.complex128) * np.exp(1j * np.deg2rad(phase_deg))
         return cls(b1=b1, dt=dt, label=label, flip_deg=float(flip_deg))
 
@@ -287,17 +316,21 @@ class B1Pulse:
         return cls(b1=b1.astype(np.complex128), dt=dt, label=label, flip_deg=float(flip_deg))
 
     @classmethod
-    def composite(cls, segments, dt, *, peak_b1, label="composite"):
+    def composite(cls, segments, dt, *, peak_b1, label="composite", flip_deg=None):
         """Composite pulse: a sequence of constant-amplitude hard sub-pulses.
 
         ``segments`` is a list of ``(flip_deg, phase_deg)``; each is a hard pulse at ``peak_b1``
         with duration ``|flip| / (γ·peak_b1)``, concatenated.  Robustness comes from the phase
-        pattern (e.g. Levitt's ``[(90, 0), (180, 90), (90, 0)]`` inversion)."""
+        pattern (e.g. Levitt's ``[(90, 0), (180, 90), (90, 0)]`` inversion).
+        Supply the net design ``flip_deg`` when the segment axes are not collinear."""
         parts = []
-        for flip_deg, phase_deg in segments:
-            dur = abs(np.deg2rad(float(flip_deg))) / (GAMMA * float(peak_b1))
-            parts.append(cls.hard(flip_deg, dur, dt, phase_deg=phase_deg).b1)
-        return cls(b1=np.concatenate(parts).astype(np.complex128), dt=dt, label=label)
+        for tip, phase_deg in segments:
+            dur = abs(np.deg2rad(float(tip))) / (GAMMA * float(peak_b1))
+            parts.append(cls.hard(tip, dur, dt, phase_deg=phase_deg).b1)
+        pulse = cls.from_samples(np.concatenate(parts), dt, label=label, flip_deg=flip_deg)
+        if pulse._linear_envelope() is None and (flip_deg is None or not np.isfinite(flip_deg)):
+            raise ValueError("flip_deg is required for a phase-varying composite pulse")
+        return pulse
 
     # ── deliverability (read limits from scanner_constants) ───────────────────
     def deliverability(self, model, *, coil="body", tol=1.02):
@@ -324,6 +357,7 @@ class B1Pulse:
             "sar_proxy_T2s": self.sar_proxy,
             "duration_s": self.duration,
             "nominal_flip_deg": self.nominal_flip_deg,
+            "total_nutation_deg": self.total_nutation_deg,
         }
         rep["deliverable"] = bool(rep["peak_b1_ok"] and rep["raster_ok"])
         return rep
@@ -460,7 +494,8 @@ class RFEvent:
     a stimulated echo, ``'refocus'``), ``axis_deg`` the B1 phase (0 = x, 90 = y), ``duration_s`` the pulse
     length (0 is the instantaneous hard pulse), ``offset_hz`` the carrier offset. ``envelope`` is the played
     ``B1(t)`` as a :class:`B1Pulse`; when given it IS the shape: ``duration_s`` is its length, ``flip_deg``
-    is ``gamma * int |B1| dt``, and a declared value that disagrees with either raises -- the rule
+    is derived from its signed area for a constant-phase axis. A varying-phase pulse requires a design
+    flip on the event or the envelope. Stated values must agree with the corresponding envelope values.
     ``chi_perp`` follows on the ``ScannerSequence`` that carries the schedule.
 
     :meth:`flip_split` is the one place a pulse becomes what a grid does with it; both rasterisers
@@ -500,14 +535,15 @@ class RFEvent:
             if dur > 0.0 and abs(dur - env.duration) > 1e-9 * max(dur, env.duration):
                 raise ValueError(f"duration_s = {dur:.6g} s disagrees with the envelope's {env.duration:.6g} s")
             dur = env.duration
-            nominal = env.nominal_flip_deg
-            if self.flip_deg is None:
-                _set("flip_deg", float(nominal))
-            elif abs(float(self.flip_deg) - nominal) > 1e-6 * max(abs(nominal), 1.0):
-                raise ValueError(f"flip_deg = {float(self.flip_deg):.6g} disagrees with the envelope's "
-                                 f"gamma * int |B1| dt = {nominal:.6g} deg")
-        if self.flip_deg is None:
-            raise ValueError("an RFEvent needs flip_deg, or an envelope to derive it from")
+            if env._linear_envelope() is not None or env.flip_deg is not None or self.flip_deg is None:
+                nominal = env.nominal_flip_deg
+                if self.flip_deg is None:
+                    _set("flip_deg", float(nominal))
+                elif not np.isclose(self.flip_deg, nominal, rtol=1e-6, atol=1e-6):
+                    raise ValueError(f"flip_deg = {self.flip_deg:.6g} disagrees with the envelope's "
+                                     f"nominal flip = {nominal:.6g} deg")
+        if self.flip_deg is None or not np.isfinite(self.flip_deg):
+            raise ValueError("an RFEvent needs a finite flip_deg, or an envelope to derive it from")
         _set("flip_deg", float(self.flip_deg)); _set("duration_s", dur)
 
     @property
@@ -522,23 +558,28 @@ class RFEvent:
     def flip_split(self, nsub):
         """``(dflips_rad, axes_rad)`` of the ``nsub`` sub-rotations that make up this pulse, in time order.
 
-        Without an envelope the flip splits evenly about the one axis. With one it splits as ``int |B1| dt``
-        over ``nsub`` equal sub-windows -- the total is exactly ``flip_deg`` at any ``nsub`` -- and each
-        sub-rotation's axis is ``axis_deg`` plus the phase of ``int B1 dt`` over its window (exact for a
-        constant-phase pulse, the mean phase otherwise).
+        Without an envelope the flip splits evenly about one axis. A collinear envelope contributes
+        its signed area in each window about its common axis. With varying phase each window contributes
+        its played nutation about the phase of its complex area. The latter is a raster approximation
+        and converges to the played rotations as the windows resolve the envelope.
         """
         nsub = max(1, int(nsub))
         total, ax0 = np.deg2rad(self.flip_deg), np.deg2rad(self.axis_deg)
-        if self.envelope is None or nsub == 1:
+        env = self.envelope
+        if env is None:
             return np.full(nsub, total / nsub), np.full(nsub, ax0)
-        b1 = self.envelope.b1
-        grid = np.arange(b1.shape[0] + 1, dtype=np.float64)
-        edges = np.linspace(0.0, b1.shape[0], nsub + 1)
-        cum = lambda x: np.diff(np.interp(edges, grid, np.concatenate([[0.0], np.cumsum(x)])))
-        mag = cum(np.abs(b1)); re_, im_ = cum(b1.real), cum(b1.imag)
-        dflips = total * mag / (mag.sum() + 1e-300)
-        axes = ax0 + np.where(mag > 0.0, np.angle(re_ + 1j * im_), 0.0)
-        return dflips, axes
+        grid = np.arange(env.n + 1, dtype=np.float64)
+        edges = np.linspace(0.0, env.n, nsub + 1)
+
+        def integral(samples):
+            return env.dt * np.diff(np.interp(edges, grid, np.r_[0.0, np.cumsum(samples)]))
+
+        linear = env._linear_envelope()
+        if linear is not None:
+            samples, phase = linear
+            return GAMMA * integral(samples), np.full(nsub, ax0 + phase)
+        area = integral(env.b1)
+        return GAMMA * integral(env.magnitude), ax0 + np.angle(area)
 
     def to_dict(self):
         """The event as plain data (the envelope as its samples): what a ``.seq`` definition or a JSON holds."""
@@ -561,7 +602,8 @@ class RFEvent:
             raise ValueError(f"not an RFEvent.to_dict record: unknown keys {sorted(unknown)}")
         env = d.get("envelope")
         if env is not None:
-            env = B1Pulse(np.asarray(env["b1_re"], float) + 1j * np.asarray(env["b1_im"], float), float(env["dt"]))
+            env = B1Pulse(np.asarray(env["b1_re"], float) + 1j * np.asarray(env["b1_im"], float), float(env["dt"]),
+                          flip_deg=d.get("flip_deg"))
         return cls(t_s=d["t_s"], flip_deg=d.get("flip_deg"), label=d.get("label", ""), axis_deg=d.get("axis_deg", 0.0),
                    duration_s=d.get("duration_s", 0.0), offset_hz=d.get("offset_hz", 0.0), envelope=env)
 
@@ -633,7 +675,7 @@ class RFSchedule(tuple):
     @property
     def refocus_time(self):
         """The instant of the first refocusing pulse (the one a spin-echo gate flips at), or ``None``: a pulse
-        labelled ``refocus`` whatever its flip (an adiabatic passage's integrated nutation is far from 180), or
+        labelled ``refocus`` whatever its flip (including an adiabatic passage), or
         an unlabelled 180."""
         for e in self:
             if role_of(e) == "refocus" or (not e.label and int(round(e.flip_deg)) == 180):
