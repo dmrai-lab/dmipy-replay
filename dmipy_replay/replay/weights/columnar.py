@@ -688,7 +688,7 @@ class ColumnarWeights:
                                v_w=out.get("v_w"), n_tr=out["n_tr"], source=out["source"], voxel=out["voxel"])
 
 
-def open_weights(uri, *, revision="main", workers=8):
+def open_weights(uri, *, revision=None, workers=8):
     """The :class:`ColumnarWeights` of the layout at ``uri`` (a directory, or ``hf://owner/name/prefix``), read by range."""
     from ..columnar import ColumnSource
     return ColumnarWeights(ColumnSource(uri, revision=revision, workers=workers))
