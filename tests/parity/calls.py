@@ -433,7 +433,8 @@ def g09_study(api):
         out[f"{name}/primitives/w"], out[f"{name}/primitives/ew"], out[f"{name}/primitives/E"] = w, ew, E
         st = api.Study(api.StudyProtocol([acq, api.Acquisition(_pgse(api, pk.T_window, b=5e8))]),
                        tissues=(None, tissue), scanners=(scanner,))
-        out[f"{name}/study"] = pk.study(st)
+        direct = {"estimator": "naive"} if "estimator" in inspect.signature(pk.study).parameters else {}
+        out[f"{name}/study"] = pk.study(st, **direct)
         out[f"{name}/study/meta"] = json.dumps(st.to_meta(), sort_keys=True, default=str)
     return out
 

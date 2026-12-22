@@ -161,6 +161,37 @@ def test_one_row_that_allows_no_average_takes_it_from_no_other_row():
     assert dataclasses.replace(plan_other, estimator_note=None) == alone.plan
 
 
+@pytest.mark.parametrize("estimator", ["auto", "naive", "axial-orbit"])
+def test_study_matches_each_pair_replay_including_standard_error(estimator):
+    pack = pack_of("cylinder.rpk")
+    seq = pgse(oblique(3), np.array([1e9, 2e9, 3e9]))
+    t2 = {p["name"]: 0.07 for p in pack.meta["substrate"]["pools"]}
+    tissue = dr.Tissue(T2=t2)
+    acquisition = dr.Acquisition(seq, orientation=[0, 1, 0])
+    study = dr.Study([acquisition, seq.select([1])], tissues=[None, lambda scanner: tissue], scanners=[None, 3.0],
+                     pairs=[(1, 1), (0, 0), (1, 1)])
+    got = pack.study(study) if estimator == "auto" else pack.study(study, estimator=estimator)
+    for k in range(len(study)):
+        t, scanner = study.resolved(k)
+        for i, (a, sl) in enumerate(zip(study.protocol, study.protocol.slices)):
+            want = pack.replay(a.waveform, tissue=t, scanner=scanner, orientation=a.orientation, estimator=estimator)
+            np.testing.assert_array_equal(got[k, sl], want)
+            np.testing.assert_array_equal(got[k, sl].se, want.se)
+            assert got.estimator[k][i] == want.estimator
+
+
+def test_study_chooses_the_estimator_per_row_of_an_acquisition():
+    pack = pack_of("sphere.rpk")
+    seq = wobbled(pgse(oblique(3), np.array([1e9, 2e9, 3e9])), 1)
+    got = pack.study([seq])
+    for rows, name in (([0, 2], "full-orbit"), ([1], "naive")):
+        want = pack.replay(seq.select(rows))
+        assert want.estimator == name
+        np.testing.assert_array_equal(got[0, rows], want)
+        np.testing.assert_array_equal(got.se[0, rows], want.se)
+    assert got.estimator == ((("full-orbit", "naive", "full-orbit"),),)
+
+
 def test_the_odf_route_averages_its_collinear_rows_and_leaves_the_others_to_the_pose_expansion():
     pytest.importorskip("scipy")                              # the pose expansion is the pose extra's
     pack = pack_of("cylinder.rpk")
