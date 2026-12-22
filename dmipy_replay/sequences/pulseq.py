@@ -278,9 +278,10 @@ def _rf_center(t, sig):
 
 def _pulse_events(f, t_ref):
     """Every RF pulse of ``f`` as ``(RFEvent, use)`` on the clock anchored at ``t_ref``: the played B1(t) as the
-    envelope (``signal / GAMMA_BAR`` tesla on the RF raster), its phase offset as the B1 axis, its frequency offset
-    as the carrier; the event's instant the middle of its shape (so the envelope spans exactly the samples the
-    file plays)."""
+    envelope (``signal / GAMMA_BAR`` tesla on the RF raster), its phase offset as the starting B1 axis, and its
+    frequency offset as the carrier. Pulseq's RF section uses phase ``phase_off + 2*pi*freq_off*t`` with ``t``
+    measured from the RF start, so both offsets pass through with their signs. The event's instant is the middle
+    of its shape (so the envelope spans exactly the samples the file plays)."""
     starts = f.block_starts()
     out = []
     for bid, (_dur, rid, *_rest) in f.blocks.items():
@@ -354,7 +355,8 @@ def from_pulseq(src, *, dt=None, readout_s=None):
     :class:`~dmipy_replay.acquisition.scanner_sequence.ScannerSequence` of one measurement.
 
     The grid is uniform at ``dt`` (the file's ``dmipy_dt``, else its gradient raster) from the first excitation's
-    centre (the file's ``t = 0`` when it excites nothing) to the file's end; the gradient on it is the file's own
+    centre (the file's ``t = 0`` when it excites nothing) to the file's end. For native RF, the grid starts earlier
+    when necessary to include the start of an offset pulse. The gradient on it is the file's own
     piecewise-linear function, zero between events. Every RF pulse is an event carrying the B1(t) it plays; a file
     dmipy wrote carries its exact schedule in ``dmipy_rf_events``, which is preferred (the blocks are its raster).
     The readout is the ADC's centre (``dmipy_echo_idx`` when stated). ``readout_s`` declares the span ``(t0, t1)``,
@@ -365,11 +367,17 @@ def from_pulseq(src, *, dt=None, readout_s=None):
     dt = float(dt if dt is not None else defs.get("dmipy_dt", f.grad_raster))
     t_exc = _excitation_time(f)
     t0 = 0.0 if t_exc is None else float(t_exc)
+    starts = f.block_starts()
+    meta_events = _decode_rf_events(defs.get("dmipy_rf_events"))
+    if not meta_events and "dmipy_n_t" not in defs:
+        # Preserve the whole frequency-selective pulse and its slice gradient on the walk.
+        for bid, (_dur, rid, *_rest) in f.blocks.items():
+            if rid and f.rf[rid]["freq"] != 0.0:
+                t0 = min(t0, starts[bid] + f.rf[rid]["delay"])
     n_t = int(defs["dmipy_n_t"]) if "dmipy_n_t" in defs else max(2, int(round((f.duration - t0) / dt)) + 1)
     tq = np.arange(n_t) * dt + t0
 
     G = np.zeros((n_t, 3), np.float64)
-    starts = f.block_starts()
     for j in range(3):
         pts, live = [], np.zeros(n_t, bool)
         for bid, row in f.blocks.items():
@@ -388,7 +396,6 @@ def from_pulseq(src, *, dt=None, readout_s=None):
             G[:, j] = np.where(live, np.interp(tq, tt, vv, left=0.0, right=0.0), 0.0)
     G = (G / GAMMA_BAR).astype(np.float32)
 
-    meta_events = _decode_rf_events(defs.get("dmipy_rf_events"))
     blk = _pulse_events(f, t0)
     blk_events = _labelled(blk) if blk else None
     native = bool(blk_events) and not (meta_events and len(meta_events) > len(blk_events))
@@ -422,7 +429,8 @@ def from_pulseq(src, *, dt=None, readout_s=None):
     if defs.get("dmipy_readout_window"):
         readout_window = tuple(json.loads(_text(defs["dmipy_readout_window"])))
     elif readout_s is not None:
-        readout_window = (float(readout_s[0]), float(readout_s[1]))
+        shift = float(t_exc) - t0 if t_exc is not None else -t0
+        readout_window = (float(readout_s[0]) + shift, float(readout_s[1]) + shift)
     return ScannerSequence(G=G[None], dt=dt, rf=rf_events, readout=(echo_idx,), timing=timing, family="pulseq",
                            prescription=prescription, readout_window=readout_window)
 

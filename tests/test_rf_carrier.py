@@ -1,0 +1,305 @@
+"""Independent water-frame oracles for the finite RF carrier."""
+from dataclasses import replace
+from hashlib import sha256
+from pathlib import Path
+
+import numpy as np
+import pytest
+from dmipy_analytic.constants import GAMMA
+
+from dmipy_replay import ScannerSequence, read_rpk
+from dmipy_replay.acquisition.rf import B1Pulse, RFEvent
+from dmipy_replay.replay.bloch import _bloch_timeline, replay_bloch
+from dmipy_replay.replay.bloch_jax import replay_bloch_jax
+from dmipy_replay.sequences.pulseq import from_pulseq
+
+DT = 20e-6
+FLOAT32_ATOL = 3e-5   # roundoff in the JAX scan over hundreds of pieces
+
+
+@pytest.fixture(params=[replay_bloch, replay_bloch_jax], ids=['numpy', 'jax'])
+def engine(request):
+    if request.param is replay_bloch_jax:
+        pytest.importorskip('jax')
+    return request.param
+
+
+def _pulse(start, length, flip, offset, axis=23.0):
+    return RFEvent((start + length / 2) * DT, flip, axis_deg=axis, duration_s=length * DT, offset_hz=offset)
+
+
+def _replay(engine, events, steps, *, fields=(0.0,), start=None, z=None, G=None, **kw):
+    fields = np.asarray(fields)
+    walk = np.zeros((fields.size, steps + 1, 3))
+    if z is not None:
+        walk[..., 2] = np.asarray(z)[:, None]
+    if G is None:
+        G = np.zeros((1, steps + 1, 3))
+    extra = np.broadcast_to(2 * np.pi * DT * fields[:, None], walk.shape[:2])
+    t0 = None if start is None else start * DT
+    return engine(walk, DT, G, DT, events, t0=t0, extra_phase_per_step=extra, return_state=True, **kw)
+
+
+def _water_oracle(events, steps, fields, T1=np.inf, T2=np.inf):
+    """Integrate dM/dt = omega(t) cross M - diag(1/T2, 1/T2, 1/T1) M.
+
+    At fixed field, each midpoint generator is exponentiated on a grid four times
+    finer than replay's. The B1 vector turns directly in the water frame.
+    """
+    expm = pytest.importorskip('scipy.linalg').expm
+    h = DT / 4
+    times = (np.arange(steps * 4) + 0.5) * h
+    rf = np.zeros(times.size, dtype=complex)
+    for event in events:
+        start = event.t_s - event.duration_s / 2
+        local = times - start
+        active = (local >= 0.0) & (local < event.duration_s)
+        axis = np.deg2rad(event.axis_deg) + 2 * np.pi * event.offset_hz * local[active]
+        rf[active] += np.deg2rad(event.flip_deg) / event.duration_s * np.exp(1j * axis)
+    generator = np.zeros((times.size, 3, 3))
+    generator[:, 0, 2], generator[:, 2, 0] = rf.imag, -rf.imag
+    generator[:, 1, 2], generator[:, 2, 1] = -rf.real, rf.real
+    generator[:, range(3), range(3)] = [-1 / T2, -1 / T2, -1 / T1]
+    out = []
+    for field in fields:
+        generator[:, 0, 1], generator[:, 1, 0] = -2 * np.pi * field, 2 * np.pi * field
+        state = np.array([0.0, 0.0, 1.0])
+        for evolution in expm(h * generator):
+            state = evolution @ state
+        out.append(state)
+    return np.array(out).T
+
+
+def _splitting_tolerance(events, fields, T1=np.inf, T2=np.inf):
+    # The midpoint rotation splits precession and RF. Bound the double commutator
+    # terms by the RF area times dt**2 * (rate**2 + 2*rate*nutation) / 12 per pulse.
+    error = FLOAT32_ATOL
+    for event in events:
+        flip = abs(np.deg2rad(event.flip_deg))
+        rate = 2 * np.pi * max(abs(f - event.offset_hz) for f in fields) + 1 / T1 + 1 / T2
+        error += flip * DT**2 * rate * (rate + 2 * flip / event.duration_s) / 12
+    return error
+
+
+@pytest.mark.parametrize('count,offset,length,period,ordinary', [
+    (2, 500.0, 100, 200, False),   # whole cycles over the pulse and the period
+    (2, 500.0, 75, 200, False),    # fractional pulse, whole period
+    (3, 500.0, 100, 207, True),    # whole pulse, fractional period, ordinary pulse after offset
+    (4, 750.0, 75, 207, True),     # fractional pulse and period
+])
+@pytest.mark.parametrize('flip', [30.0, 60.0, 105.0])
+@pytest.mark.parametrize('relax', [False, True])
+def test_carrier_train_against_water_frame(engine, count, offset, length, period, ordinary, flip, relax):
+    events = [_pulse(10 + i * period, length, flip, 0.0 if ordinary and i == 1 else offset, 23 + 31 * i)
+              for i in range(count)]
+    steps = 20 + (count - 1) * period + length
+    fields = [0.0] if count == 2 else [113.0, -113.0]
+    T1, T2 = (0.09, 0.025) if relax else (np.inf, np.inf)
+    expected = _water_oracle(events, steps, fields, T1, T2)
+    actual, _ = _replay(engine, events, steps, fields=fields, T1=T1, T2=T2)
+    np.testing.assert_allclose(actual[0], expected, atol=_splitting_tolerance(events, fields, T1, T2), rtol=0)
+
+
+def test_returns_to_water_frame_at_pulse_end_across_windows(engine):
+    pulse = _pulse(10, 75, 72.0, 500.0)
+    next_pulse = _pulse(192, 60, 53.0, 0.0, 71.0)
+    events = [pulse, next_pulse]
+    fields = [113.0, -113.0]
+    state, _ = _replay(engine, events, 48, start=0, fields=fields)
+    # End the second window at the first pulse's end. It alone owns the return.
+    state, _ = _replay(engine, events, 37, start=48, fields=fields, M_init=state)
+    expected = _water_oracle([pulse], 85, fields)
+    np.testing.assert_allclose(state[0], expected, atol=_splitting_tolerance([pulse], fields), rtol=0)
+    state, _ = _replay(engine, events, 175, start=85, fields=fields, M_init=state)
+    whole, _ = _replay(engine, events, 260, fields=fields)
+    np.testing.assert_allclose(state, whole, atol=FLOAT32_ATOL, rtol=0)
+
+
+def test_the_carrier_step_and_piece_use_the_same_unclipped_clock():
+    from dmipy_replay.acquisition.rf import rf_carrier_phase
+
+    edges = [0.0, 0.0015, 0.002, 0.0025, 0.003]
+    expected = 2 * np.pi * 500 * np.asarray([-0.0005, -0.0005, 0.001, 0.0])
+    steps = [rf_carrier_phase(500.0, 0.001, 0.0025, a, b) for a, b in zip(edges, edges[1:])]
+    pieces = rf_carrier_phase(500.0, 0.001, 0.0025, edges[:-1], edges[1:])
+    np.testing.assert_array_equal(steps, pieces)
+    np.testing.assert_allclose(pieces, expected, atol=1e-14, rtol=0)
+
+
+def test_a_packed_walk_carries_the_carrier_across_its_window(engine):
+    path = Path(__file__).parent / 'data' / 'windows.rpk'
+    assert sha256(path.read_bytes()).hexdigest() == '402adfa5b655c6da2ec488874e734414074343ff02b9874e9e238402a591df6b'
+    pack = read_rpk(path, allow_uncertified=True).walkers(0, 2)
+    mid = pack.T_window
+    duration = 20 * pack.dt
+    frequency, phase = 36.0, 23.0
+    end = mid + 15 * pack.dt
+    pulse = RFEvent(mid, 90.0, axis_deg=phase, duration_s=duration, offset_hz=frequency)
+    seq = ScannerSequence(G=np.zeros((1, int(round(end / pack.dt)) + 1, 3)), dt=pack.dt, rf=[pulse])
+    backend = 'numpy' if engine is replay_bloch else 'jax'
+    resonant, opposite = pack.replay_bloch(seq, backend=backend, complex_signal=True, per_walker=True,
+                                         off_resonance_T=(2 * np.pi * frequency / GAMMA) * np.array([1.0, -1.0]))[:, 0]
+    # On resonance the pulse tips about its starting axis, while the water phase
+    # advances throughout the interval from the beginning of the pulse to readout.
+    expected = -1j * np.exp(1j * (np.deg2rad(phase) + 2 * np.pi * frequency * (end - (mid - duration / 2))))
+    assert resonant == pytest.approx(expected, abs=FLOAT32_ATOL)
+    assert abs(opposite) < 0.35
+
+
+@pytest.mark.parametrize('field_source', ['water', 'bound'])
+def test_positive_offset_matches_positive_field_and_turning_envelope(engine, field_source):
+    fields = [500.0, -500.0] if field_source == 'water' else [500.0, 0.0]
+    pulse = _pulse(20, 173, 90.0, 500.0)
+    stops = 221
+    opts = dict(fields=fields)
+    if field_source == 'bound':
+        edges, _, _ = _bloch_timeline([pulse], stops + 1, DT)
+        bound = np.broadcast_to([[1.0], [0.0]], (2, edges.size - 1))
+        opts = dict(fields=[0.0, 0.0], bound_frac=bound, off_resonance_bound=500.0, T1_bound=np.inf, T2_bound=np.inf)
+    times = (np.arange(173) + 0.5) * DT
+    amp = (np.pi / 2) / (GAMMA * pulse.duration_s)
+    envelope = B1Pulse(amp * np.exp(2j * np.pi * pulse.offset_hz * times), DT)
+    turning = replace(pulse, offset_hz=0.0, envelope=envelope)
+    actual, _ = _replay(engine, [pulse], stops, **opts)
+    explicit, _ = _replay(engine, [turning], stops, **opts)
+    np.testing.assert_allclose(actual, explicit, atol=FLOAT32_ATOL, rtol=0)
+    np.testing.assert_allclose(actual[0], _water_oracle([pulse], stops, fields),
+                               atol=_splitting_tolerance([pulse], fields), rtol=0)
+    assert abs(actual[0, 2, 0]) < 0.001
+    assert actual[0, 2, 1] > 0.9
+
+
+def test_phase_conversions_and_abutting_pulses(engine):
+    start, length, f = 13, 74, 713.0
+    phase_at_centre = 47.0
+    pulse = _pulse(start, length, 110.0, f, phase_at_centre - 180 * f * length * DT)
+    ref_phase = phase_at_centre - 360 * f * (start + length / 2) * DT
+    def continuous_axis(step):
+        return ref_phase + 360 * f * step * DT
+
+    next_pulse = _pulse(167, 46, 63.0, f, continuous_axis(167))
+    folded = [_pulse(start, length // 2, 55.0, f, pulse.axis_deg),
+              _pulse(start + length // 2, length // 2, 55.0, f, pulse.axis_deg + 180 * f * length * DT),
+              next_pulse]
+    # Write both carriers directly on the envelope raster, using centre and global time.
+    explicit = []
+    for event, axes in ((pulse, phase_at_centre + 360 * f * (np.arange(length) + 0.5 - length / 2) * DT),
+                        (next_pulse, continuous_axis(167 + np.arange(46) + 0.5))):
+        b1 = np.deg2rad(event.flip_deg) / (GAMMA * event.duration_s) * np.exp(1j * np.deg2rad(axes))
+        explicit.append(replace(event, axis_deg=0.0, offset_hz=0.0, envelope=B1Pulse(b1, DT)))
+    fields = [200.0, -200.0]
+    actual, _ = _replay(engine, [pulse, next_pulse], 240, fields=fields)
+    for schedule in (folded, explicit):
+        other, _ = _replay(engine, schedule, 240, fields=fields)
+        np.testing.assert_allclose(actual, other, atol=FLOAT32_ATOL, rtol=0)
+
+    # Combine a complex envelope with a carrier on the same event. Its phase
+    # must add to both the starting axis and the carrier advance at each sample.
+    sample = np.arange(length) + 0.5
+    shape_phase = 0.6 * np.sin(2 * np.pi * sample / length) + 0.35
+    amp = np.deg2rad(pulse.flip_deg) / (GAMMA * pulse.duration_s)
+    shaped = replace(pulse, envelope=B1Pulse(amp * np.exp(1j * shape_phase), DT))
+    played_phase = np.deg2rad(pulse.axis_deg) + 2 * np.pi * f * sample * DT + shape_phase
+    played = replace(pulse, axis_deg=0.0, offset_hz=0.0, envelope=B1Pulse(amp * np.exp(1j * played_phase), DT))
+    actual, _ = _replay(engine, [shaped, next_pulse], 240, fields=fields)
+    expected, _ = _replay(engine, [played, next_pulse], 240, fields=fields)
+    np.testing.assert_allclose(actual, expected, atol=FLOAT32_ATOL, rtol=0)
+
+
+def test_zero_offset_instantaneous_pulses_and_single_pulse_magnitude(engine):
+    atol = 2e-14 if engine is replay_bloch else FLOAT32_ATOL
+    pulse = _pulse(10, 75, 60.0, 0.0)
+    hard = replace(pulse, duration_s=0.0)
+    hard_state, _ = _replay(engine, [hard], 100)
+    offset_hard, _ = _replay(engine, [replace(hard, offset_hz=500.0)], 100)
+    np.testing.assert_array_equal(hard_state, offset_hard)
+    finite, _ = _replay(engine, [pulse], 100)
+    np.testing.assert_allclose(finite, hard_state, atol=atol, rtol=0)
+    assert np.linalg.norm(finite[0, :2, 0]) == pytest.approx(np.sqrt(3) / 2, abs=atol)
+    # Released on-resonance-water values for a single finite 60 degree pulse.
+    for offset in (500.0, -500.0):
+        state, _ = _replay(engine, [replace(pulse, offset_hz=offset)], 100)
+        magnitude = np.linalg.norm(state[0, :2, 0])
+        assert magnitude == pytest.approx(0.2856878393934987, abs=atol)
+        assert state[0, 2, 0] == pytest.approx(0.9583227318720342, abs=atol)
+
+
+@pytest.mark.parametrize('gradient_route', ['slice_offsets', 'waveform'])
+def test_off_centre_slice_translates_profile(engine, gradient_route):
+    start, length, steps = 25, 150, 210
+    grad, z0 = 0.01, 0.01
+    f = GAMMA / (2 * np.pi) * grad * z0
+    x = (np.arange(length) + 0.5) / length - 0.5
+    shape = np.sinc(6 * x) * (0.5 + 0.5 * np.cos(2 * np.pi * x))
+    b1 = shape * (np.pi / 2) / (GAMMA * DT * shape.sum())
+    pulse = replace(_pulse(start, length, 90.0, f), flip_deg=None, envelope=B1Pulse(b1, DT))
+    explicit = replace(pulse, offset_hz=0.0, envelope=B1Pulse(b1 * np.exp(2j * np.pi * f * (np.arange(length) + 0.5) * DT), DT))
+    delta = z0 * np.arange(-8, 3) / 4   # includes -z0 and +z0 after translation
+
+    def profile(event, positions):
+        if gradient_route == 'slice_offsets':
+            opts = dict(slice_offsets=positions, slice_gradient=grad)
+        else:
+            G = np.zeros((1, steps + 1, 3))
+            G[0, start:start + length, 2] = grad
+            opts = dict(z=positions, G=G)
+        state, _ = _replay(engine, [event], steps, fields=np.zeros(positions.size), **opts)
+        return state[0]
+
+    shifted = profile(pulse, delta + z0)
+    centred = profile(replace(pulse, offset_hz=0.0), delta)
+    np.testing.assert_allclose(shifted, profile(explicit, delta + z0), atol=FLOAT32_ATOL, rtol=0)
+    np.testing.assert_allclose(np.linalg.norm(shifted[:2], axis=0), np.linalg.norm(centred[:2], axis=0),
+                               atol=FLOAT32_ATOL, rtol=0)
+    assert abs(shifted[2, 0]) > 0.99      # -z0
+    assert abs(shifted[2, 8]) < 0.001     # +z0
+
+
+@pytest.mark.parametrize('slice_select', [False, True], ids=['negative-saturation', 'positive-slice'])
+def test_pulseq_rf_offsets_keep_the_file_sign_and_start_phase(engine, slice_select, tmp_path):
+    # A 4 ms block pulse, with the time shape explicitly giving both edges.
+    frequency = 521 if slice_select else -521
+    use = 'e' if slice_select else 's'
+    gz = 1 if slice_select else 0
+    text = f"""[VERSION]
+major 1
+minor 5
+revision 0
+[DEFINITIONS]
+BlockDurationRaster 0.00002
+GradientRasterTime 0.00002
+RadiofrequencyRasterTime 0.00002
+[BLOCKS]
+1 230 1 0 0 {gz} 0 0
+[RF]
+1 62.5 1 2 3 2000 200 0 0 {frequency} 0.37 {use}
+[TRAP]
+1 52100 200 4000 200 0
+[SHAPES]
+shape_id 1
+num_samples 2
+1
+1
+shape_id 2
+num_samples 2
+0
+0
+shape_id 3
+num_samples 2
+0
+200
+"""
+    seq_file = tmp_path / 'block.seq'
+    seq_file.write_text(text)
+    seq = from_pulseq(seq_file)
+    pulse, = seq.rf
+    assert pulse.offset_hz == frequency
+    assert np.deg2rad(pulse.axis_deg) == pytest.approx(0.37)
+    fields = [0.0, 0.0] if slice_select else [-521.0, 521.0]
+    z = [0.01, -0.01] if slice_select else None
+    state, _ = _replay(engine, seq.rf, seq.n_t - 1, fields=fields, z=z, G=seq.G)
+    assert abs(state[0, 2, 0]) < 0.001
+    assert state[0, 2, 1] > 0.99
+    if not slice_select:
+        expected = _water_oracle([pulse], seq.n_t - 1, fields)
+        np.testing.assert_allclose(state[0], expected, atol=_splitting_tolerance([pulse], fields), rtol=0)
