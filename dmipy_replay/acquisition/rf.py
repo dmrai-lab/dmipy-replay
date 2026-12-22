@@ -436,6 +436,21 @@ def slice_profile(pulse, slice_gradient, positions_m, df_hz=0.0, b1_scale=1.0,
 
 
 # ── the RF schedule: one event dialect ────────────────────────────────────────────────────────────
+def rf_carrier_phase(offset_hz, pulse_start, pulse_end, left, right, *, atol=0.0):
+    """Carrier contribution in radians to free precession over ``(left, right]``.
+
+    All times are in seconds on the same clock, with the original, unclipped pulse
+    endpoints. Pass scalars for a step or arrays for pieces. During the pulse the
+    rotating frame subtracts ``2*pi*offset_hz`` from the physical precession rate.
+    At its end the accumulated carrier phase is added back by the piece that owns
+    that endpoint. Adjacent pieces use the same phase at their shared edge, even
+    across replay windows. ``atol`` is the caller's time-grid rounding tolerance.
+    """
+    times = np.stack(np.broadcast_arrays(left, right))
+    elapsed = np.where(times < pulse_end - atol, np.maximum(times - pulse_start, 0.0), 0.0)
+    return -2.0 * np.pi * offset_hz * (elapsed[1] - elapsed[0])
+
+
 @dataclass(frozen=True, eq=False)
 class RFEvent:
     """One pulse of a sequence's RF schedule: the one dialect every builder emits and every reader reads.
@@ -452,6 +467,16 @@ class RFEvent:
     (dmipy-sim's ``engine.bloch._build_rf_schedule``, dmipy-sim's ``replay.trajectories._bloch_timeline``)
     read it, so a hard pulse, a finite hard pulse and a shaped pulse are the same object at three settings.
     A sequence's pulses live in an :class:`RFSchedule`.
+
+    ``axis_deg`` is the B1 phase at the start of the pulse, ``offset_hz`` advances it
+    during the pulse, and replay returns to the original frame at the pulse's end.
+    For a symmetric pulse of length ``T`` and centre phase ``phase`` in degrees, use
+    ``axis_deg = phase - 180*f*T``. For a carrier running continuously from reference
+    time ``t_ref`` with phase ``phase_ref``, use ``axis_deg = phase_ref + 360*f*(t_start - t_ref)``
+    at each pulse's start ``t_start`` (``f = offset_hz``).
+
+    Version note. The sign of ``offset_hz`` changes. Remove any compensation for the
+    former sign. A positive offset is resonant with a positive field offset.
     """
     t_s: float
     flip_deg: float = None

@@ -1,5 +1,4 @@
-"""A study: a protocol replayed on some tissues on some scanners, the rows read once and the bands contracted once per
-acquisition, every (tissue, scanner) pair elementwise (dmipy-sim#297).
+"""A study: a protocol replayed for each selected (tissue, scanner) pair.
 
 The knobs of a replay touch the contraction at different depths. For a walker with bridge coefficients ``C`` an
 acquisition contributes a gradient phase ``phi = C . W(sequence, orientation)``, the matmul over the bands, a
@@ -12,7 +11,7 @@ set of walker primitives, :class:`Primitives`, and every tissue and scanner is a
     acq = Acquisition(sequences.pgse(...))                        # a sequence in a pose (orientation=None: the pack's frame)
     protocol = StudyProtocol([acq, ...])                          # ordered; its measurements side by side
     study = Study(protocol, tissues=[wm], scanners=[3.0, 7.0])     # the cross product by default, pairs= to pick
-    S = pack.study(study)                                          # (pairs, measurements) for one pack
+    S = pack.study(study)                                          # signal and S.se, both (pairs, measurements)
     S, floor, plan = ReplayPack.open(uri).image(study)             # (pairs, *grid, measurements): one pass over the rows
 
 The tissue is the sample and the scanner the machine; they are not merged. A tissue may be given as a callable
@@ -44,7 +43,7 @@ class Acquisition:
 
     @property
     def n_meas(self):
-        return int(np.asarray(self.waveform.G_eff).shape[0])
+        return self.waveform.n_meas
 
 
 class StudyProtocol:
@@ -194,14 +193,24 @@ def walker_primitives(pack, acquisition, *, tol=PLAN_TOL, K=None, modes=None, _b
                       susceptibility_field=pack.susceptibility_field, plan=P["plan"])
 
 
-def study_signals(pack, study):
-    """``(pairs, n_meas)``: the ensemble signal of ``pack`` for every pair of ``study``, the primitives of each
-    acquisition formed once."""
+def study_signals(pack, study, *, estimator="auto"):
+    """Replay the acquisitions for every pair, in pair and acquisition order."""
     study = study if isinstance(study, Study) else Study(study)
-    S = np.zeros((len(study), study.protocol.n_meas))
-    for a, sl in zip(study.protocol, study.protocol.slices):
-        prim = walker_primitives(pack, a)
-        prim.refuse_bound_pool([study.resolved(k)[0] for k in range(len(study))], "study")
-        for k in range(len(study)):
-            S[k, sl] = prim.signal(*study.resolved(k))
-    return S
+    pairs = [study.resolved(k) for k in range(len(study))]
+    if len(study.protocol):
+        channels = (pack.meta.get("compression") or {}).get("channels") or {}
+        pack._bound_pool(channels, None, None, None, bloch=False, route="study",
+                         reads_relaxation=any(t is not None and (t.T2 is not None or t.T1 is not None)
+                                              for t, _ in pairs))
+    signal = np.empty((len(study), study.protocol.n_meas))
+    se = np.empty_like(signal)
+    cutoff_error = np.empty_like(signal)
+    plans, estimators = [], []
+    for k, (tissue, scanner) in enumerate(pairs):
+        parts = [pack.replay(a.waveform, tissue=tissue, scanner=scanner, orientation=a.orientation,
+                             estimator=estimator) for a in study.protocol]
+        for sl, part in zip(study.protocol.slices, parts):
+            signal[k, sl], se[k, sl], cutoff_error[k, sl] = part, part.se, part.cutoff_error
+        plans.append(tuple(part.plan for part in parts))
+        estimators.append(tuple(part.estimator for part in parts))
+    return planned(signal, tuple(plans), estimator=tuple(estimators), se=se, cutoff_error=cutoff_error)
