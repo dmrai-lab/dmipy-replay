@@ -24,6 +24,12 @@ the project follows [Semantic Versioning](https://semver.org/).
   Phase-varying pulses require a declared design flip. `total_nutation_rad` and `total_nutation_deg`
   report the integral of the nutation rate.
 
+### Echo readouts
+
+- A refocusing schedule can specify which echoes it reads. With one stated readout, replay and planning
+  use that echo's diffusion encoding, relaxation and field history. Echo times include only rephasings
+  reached before the next pulse. Multiple stated readouts can be read with vector Bloch replay.
+
 ### Breaking
 
 - `pack.study(study)` now uses the same estimator as `pack.replay` for each measurement. Values can change when a pack

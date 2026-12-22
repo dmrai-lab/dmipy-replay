@@ -732,7 +732,7 @@ class RFSchedule(tuple):
         stores = 0
         echoes = []
         roles = []
-        for e in self:
+        for i, e in enumerate(self):
             if e.label in _LONGITUDINAL_PREPARATIONS:
                 continue
             t = e.t_s
@@ -747,8 +747,11 @@ class RFSchedule(tuple):
                 transverse = True
                 if role == "recall" and stored_from is not None:
                     TM += t - stored_from
+                    # Recall reverses the phase slope after the interval spent in storage.
+                    t_ref = t + (stored_from - t_ref) if t_ref is not None else t
                     stored_from = None
-                t_ref = t
+                else:
+                    t_ref = t
                 roles.append((e, role))
             elif role == "store" and transverse:
                 transverse = False
@@ -756,8 +759,12 @@ class RFSchedule(tuple):
                 stores += 1
                 roles.append((e, "store"))
             elif role == "refocus" and transverse and t_ref is not None:
-                echoes.append(2.0 * t - t_ref)
-                t_ref = echoes[-1]
+                # Always carry the new zero-phase reference, even if it is virtual.
+                t_ref = 2.0 * t - t_ref
+                next_t = self[i + 1].t_s if i + 1 < len(self) else np.inf
+                atol = 8.0 * np.finfo(float).eps * max(abs(t), abs(t_ref))
+                if t - atol <= t_ref < next_t - atol:
+                    echoes.append(max(t, t_ref))
                 roles.append((e, "refocus"))
         return roles, TM, stores, echoes
 
@@ -811,7 +818,8 @@ class RFSchedule(tuple):
         longitudinal-storage time (``None`` when there is none), whether the readout is a stimulated echo (a
         store / recall pair), and the echo times of the refocusing pulses. Magnetisation starts along B0; a 90
         excites it, a 90 while transverse stores it along B0, the next 90 recalls it; a 180 while transverse
-        refocuses, forming an echo at ``2 t_180 - t_ref`` where ``t_ref`` is the previous echo or excitation.
+        refocuses. The new zero-phase reference is ``2 t_180 - t_ref`` even if it lies outside the interval
+        from this pulse to the next. An echo only forms when that reference lies in the interval.
         A labelled pulse plays the role its label says whatever its flip (a stimulated echo's store may be 60
         degrees); an unlabelled one is inferred from its flip, and other flips are not tracked. Each transition
         happens at the pulse's instant ``t_s``.

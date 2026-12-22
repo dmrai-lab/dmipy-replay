@@ -172,3 +172,43 @@ num_samples 4
     walk = np.zeros((1, seq.echo_idx + 1, 3))
     got = replay_bloch(walk, seq.dt, seq.G, seq.dt, seq.rf, T2=t2)
     np.testing.assert_allclose(np.abs(got), want, rtol=2e-6, atol=0)
+
+
+def test_pulseq_single_adc_reads_only_the_second_spin_echo():
+    text = """[VERSION]
+major 1
+minor 5
+revision 0
+[DEFINITIONS]
+BlockDurationRaster 0.00002
+GradientRasterTime 0.00002
+RadiofrequencyRasterTime 0.00002
+[BLOCKS]
+1 800 1 0 0 0 0 0
+2 1600 2 0 0 0 0 0
+3 810 2 0 0 0 0 0
+4 20 0 0 0 0 1 0
+[RF]
+1 312.5 1 2 3 400 0 0 0 0 0 e
+2 625 1 2 3 400 0 0 0 0 0 r
+[ADC]
+1 20 20000 0 0 0 0 0 0
+[SHAPES]
+shape_id 1
+num_samples 2
+1
+1
+shape_id 2
+num_samples 2
+0
+0
+shape_id 3
+num_samples 2
+0
+40
+"""
+    seq = from_pulseq(text)
+    assert seq.echoes == pytest.approx((0.0324, 0.0644))
+    assert seq.readout == (3220,)
+    assert seq.echo_idx * seq.dt == pytest.approx(0.0644)
+    assert seq.rf.n_refocusing == 2

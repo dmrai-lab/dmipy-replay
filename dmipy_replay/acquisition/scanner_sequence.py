@@ -13,7 +13,7 @@ three containers is one field or one derivation here:
 * ``rf`` -- the :class:`~dmipy_replay.acquisition.rf.RFSchedule`. :attr:`chi_perp`, :attr:`TM`,
   :attr:`stimulated_echo`, :attr:`echoes` and :attr:`refocus_gap` are derived from it and ``G``.
 * ``readout`` -- the sample indices read; :attr:`echo_idx` is the last. Defaults to the grid's last sample (the
-  grid ends at the readout), or to every echo of a multi-echo train; it must agree with where the schedule forms its echo.
+  grid ends at the readout), or to every echo of a multi-echo train. A stated readout can select those echoes.
 * ``timing`` -- the :class:`~dmipy_replay.acquisition.timing.SequenceTiming` budget, when built to one.
 * ``encoding`` -- the per-measurement :class:`Encoding` an analytical layer reads (b, directions, delta, ...).
 * ``crusher`` -- a DECLARED voxel-scale winding over windows, for a spoiler the waveform does not play in ``G``
@@ -248,7 +248,8 @@ class ScannerSequence:
         n_t = G.shape[1]
         chi, TM, ste, echo_times = self.rf.coherence(n_t, self.dt)
         transverse = self.rf.transverse_gate(n_t, self.dt)
-        idx = tuple(int(i) for i in np.clip(np.rint(np.asarray(echo_times) / self.dt).astype(int), 0, n_t - 1)) if echo_times else ()
+        echo_samples = np.rint(np.asarray(echo_times) / self.dt).astype(int)
+        idx = tuple(int(i) for i in np.clip(echo_samples, 0, n_t - 1))
         if self.readout is None:                       # the grid ends at the readout; a train reads every echo
             ro = idx if len(idx) >= 2 else (n_t - 1,)
         else:
@@ -265,9 +266,12 @@ class ScannerSequence:
             if max(abs(m - i) for m, i in zip(mids, idx[1:])) > ECHO_TOL:
                 raise ValueError(f"the split pairs are centred at {mids} but the schedule forms its echoes "
                                  f"at {list(idx[1:])}: each pair must straddle its own echo")
-        elif len(idx) >= 2 and (len(ro) != len(idx) or max(abs(a - b) for a, b in zip(ro, idx)) > ECHO_TOL):
-            raise ValueError(f"readout {list(ro)} disagrees with the schedule's echoes {list(idx)}")
-        if not self.split_echo and len(idx) == 1 and abs(ro[-1] - idx[0]) > ECHO_TOL:
+        elif self.readout is not None and (idx or self.rf.n_refocusing):
+            # Match in acquisition order, using each real echo at most once.
+            candidates = iter(echo_samples)
+            if not all(any(abs(r - i) <= ECHO_TOL for i in candidates) for r in ro):
+                raise ValueError(f"readout {list(ro)} disagrees with the schedule's echoes {echo_samples.tolist()}")
+        elif len(idx) == 1 and abs(ro[-1] - idx[0]) > ECHO_TOL:
             raise ValueError(f"the readout is at sample {ro[-1]} but the RF schedule forms its echo at sample {idx[0]}")
         _set("readout", ro)
         _set("_schedule_echo_idx", idx)
@@ -381,14 +385,14 @@ class ScannerSequence:
         return float(min(gaps))
 
     def b(self):
-        """The b-value of each measurement (s/m^2), of the effective gradient."""
+        """The b-value of each measurement (s/m^2) at the last stated readout."""
         from .waveforms import b_from_gradient                  # the integrals live beside the builders
-        return b_from_gradient(self.G_eff, self.dt)
+        return b_from_gradient(self.G_eff[:, :self.echo_idx + 1], self.dt)
 
     def btensor(self):
-        """b-tensor ``B_ij = gamma^2 int q_i q_j dt`` per measurement, ``(n_meas, 3, 3)``, of the effective gradient."""
+        """b-tensor per measurement, ``(n_meas, 3, 3)``, at the last stated readout."""
         from .waveforms import btensor_from_gradient
-        return btensor_from_gradient(self.G_eff, self.dt)
+        return btensor_from_gradient(self.G_eff[:, :self.echo_idx + 1], self.dt)
 
     def _moment_at_readout(self, G):
         """``(q_echo, qmax)`` of an effective gradient ``G`` ``(n_meas, n_t, 3)``: the net moment at the readout,
