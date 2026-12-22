@@ -311,6 +311,25 @@ def _axial_average(phase, radius, *, j0=None):
     return np.exp(1j * phase) * j0(radius)
 
 
+#: Walkers per block of the averaged axial read: its temporaries (the modulation radius, the argument, J0, the phase factor)
+#: are held for one block of this many walkers, not for the whole pack, so the read's peak memory is its phases and its
+#: result, as the plain read's is, plus a block.
+AXIAL_BLOCK = 8192
+
+
+def _axial_average_blocked(phase, cosine, sine, field, *, j0, block=None):
+    """``_axial_average(phase (+ field), hypot(cosine, sine))`` ``(n_w, n_meas)`` complex, formed ``block`` walkers at a
+    time. Each element is the same operations as the whole-array form, so the result is bit for bit that one's.
+    ``field`` is ``None`` or broadcasts against ``phase`` (``(n_w, 1)``)."""
+    block = AXIAL_BLOCK if block is None else int(block)
+    out = np.empty(phase.shape, np.complex128)
+    for a in range(0, phase.shape[0], block):
+        sl = slice(a, a + block)
+        arg = phase[sl] if field is None else phase[sl] + field[sl]
+        out[sl] = _axial_average(arg, np.hypot(cosine[sl], sine[sl]), j0=j0)
+    return out
+
+
 # The 32 midpoints of a quarter circle represent 128 equally spaced points on the full orbit by reflection.
 _J0_NODES = np.cos((np.arange(32) + 0.5) * (np.pi / 64))
 

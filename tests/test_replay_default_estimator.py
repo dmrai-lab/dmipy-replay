@@ -293,3 +293,23 @@ def test_the_default_axial_read_uses_the_j0_that_default_j0_names(monkeypatch):
     got = pack.replay(seq, complex_signal=True, K=pack.K)
     assert got.estimator == "axial-orbit" and len(calls) == 1
     assert calls[0] == (pack.n_walkers, 3)
+
+
+def test_the_averaged_axial_read_holds_a_block_of_temporaries_and_equals_the_whole_array_form():
+    import tracemalloc
+    rng = np.random.default_rng(2)
+    n, m = 5000, 64
+    phase, cosine, sine = (rng.normal(size=(n, m)) for _ in range(3))
+    field = rng.normal(size=(n, 1))
+    whole = orbit._axial_average(phase + field, np.hypot(cosine, sine), j0=orbit._numpy_j0)
+    for block in (1, 7, 4096, 10000):
+        np.testing.assert_array_equal(
+            orbit._axial_average_blocked(phase, cosine, sine, field, j0=orbit._numpy_j0, block=block), whole)
+    np.testing.assert_array_equal(
+        orbit._axial_average_blocked(phase, cosine, sine, None, j0=orbit._numpy_j0),
+        orbit._axial_average(phase, np.hypot(cosine, sine), j0=orbit._numpy_j0))
+    tracemalloc.start()
+    orbit._axial_average_blocked(phase, cosine, sine, field, j0=orbit._numpy_j0, block=250)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 1.5 * n * m * 16                            # the result (complex128) plus a block; the whole-array form holds ~4 such arrays
