@@ -24,12 +24,15 @@ with the recovery added (T1 1 s, T2 80 ms, relative to the read):
   2e-7 where the recovering one holds 0.123.
 
 The omission is not small on every read, so a schedule that makes it the curve itself is REFUSED by name
-(:class:`BlochRefusal`, ``bloch_longitudinal_recovery``) rather than replayed silently wrong: one whose
-preparation pulse (inversion, saturation, or a VFA spoiled excitation) is followed inside the replayed window
-by a recovery interval before the next pulse while the tissue states a finite T1. An inversion recovery reads
-``-exp(-TI / T1)`` under this model where the true curve is ``1 - 2 exp(-TI / T1)``. A schedule without a
-preparation, a preparation with no interval after it, and a tissue stating no finite T1 are served: on them the
-decay-only answer is exact. Longitudinal regrowth itself is a separate change.
+(:class:`BlochRefusal`, ``bloch_longitudinal_recovery``) rather than replayed silently wrong: one where a pulse
+is followed inside the replayed window by a positive interval and then by a later pulse that can tip the
+regrown longitudinal magnetisation back into the transverse read, while the tissue states a finite T1 --
+whether or not any pulse carries a preparation label. An inversion recovery reads ``-exp(-TI / T1)`` under this
+model where the true curve is ``1 - 2 exp(-TI / T1)``. Served because the decay-only answer is exact on them: a
+schedule with a single pulse (a single excitation), one whose later pulses are all half turns (an ideal 90-180
+spin echo: the 180 never tips ``M_z`` into the transverse plane), a preparation followed at once by the next
+pulse (TI = 0: no interval, nothing regrows), and a tissue stating no finite T1. Longitudinal regrowth itself
+is a separate change.
 
 The recovering propagator of a single pulse is :func:`~dmipy_replay.acquisition.rf.bloch_simulate`.
 """
@@ -40,15 +43,15 @@ import numpy as np
 
 from dmipy_analytic.constants import GAMMA
 
-from ..acquisition.rf import RFSchedule, _LONGITUDINAL_PREPARATIONS, rf_carrier_phase
+from ..acquisition.rf import RFSchedule, rf_carrier_phase
 
 from ._replay_kernel import piece_phase_weights
 
 #: The vector-Bloch replay's refusals by name, each with its one-line reason.
 REFUSALS = {
     "bloch_longitudinal_recovery": "the propagator carries longitudinal decay only, not the regrowth toward "
-                                   "equilibrium a finite T1 gives, so a preparation followed by a recovery "
-                                   "interval reads a wrong T1 curve",
+                                   "equilibrium a finite T1 gives, so a later pulse that tips the regrown "
+                                   "longitudinal magnetisation back into the read sees a wrong T1 curve",
 }
 
 
@@ -186,35 +189,48 @@ def _refuse_longitudinal_recovery(rf_events, start, end, dt, *, T1, T1_per_comp,
 
     Over each piece the propagator multiplies ``M_z`` by ``exp(-ell / T1)`` and never adds the regrown
     ``(1 - exp(-ell / T1))`` of equilibrium (the module docstring states what that omits), so it is exact only
-    while no magnetisation away from equilibrium waits out a positive interval. Three cases are served because
-    the decay-only answer is exact on them: a schedule with no preparation pulse; a preparation followed at
-    once by the next pulse, with no recovery interval between (an inversion with TI = 0 reads the same under
-    both models); and a tissue that states no finite T1 (``None`` or ``inf``: ``E1`` is 1 and nothing decays
-    or regrows).
+    while no regrown longitudinal magnetisation is tipped back into the transverse read. Three cases are served
+    because the decay-only answer is exact on them: a schedule with a single pulse (nothing later can tip the
+    regrown ``M_z`` in -- a single excitation reads the same under both models); a schedule whose later pulses
+    are all half turns (a 180 keeps ``M_z`` longitudinal, so an ideal 90-180 spin echo never tips the regrown
+    part into the read); and a tissue that states no finite T1 (``None`` or ``inf``: ``E1`` is 1 and nothing
+    decays or regrows).
 
-    The refusal fires when an inversion, saturation, or spoiled VFA preparation pulse is followed inside the replayed window
-    ``[start, end]`` by a recovery interval before the next pulse (or the window's end) while any stated T1
-    is finite. Over that interval the inverted or saturated ``M_z`` regrows toward equilibrium and a later
-    pulse tips it into the read: an inversion recovery reads ``-exp(-TI / T1)`` here where the true curve is
-    ``1 - 2 exp(-TI / T1)``. The interval runs from the end of the preparation pulse to the start of the next
-    event, clipped to the window, and must exceed the grid rule's own rounding slack (``1e-6`` of a step), so
-    an interval of whole steps reads as its whole number. Longitudinal regrowth itself is a separate change.
+    The refusal fires whenever a pulse is followed inside the replayed window ``[start, end]`` by a positive
+    interval and then by a LATER pulse that can bring longitudinal magnetisation back into the transverse plane
+    -- any flip that is not a whole number of half turns -- while any stated T1 is finite. Over that interval
+    the longitudinal magnetisation regrows toward equilibrium and the later pulse tips the regrown part into
+    the read: an inversion recovery reads ``-exp(-TI / T1)`` here where the true curve is
+    ``1 - 2 exp(-TI / T1)``, and a store-and-recall train reads the decay of what it stored where the true
+    curve regrows. The label of the pulses does not matter: an unlabelled train is refused by the same name.
+    The interval runs from the end of the earlier pulse to the start of the later one, clipped to the window,
+    and must exceed the grid rule's own rounding slack (``1e-6`` of a step), so an interval of whole steps
+    reads as its whole number and a preparation followed at once by the next pulse (TI = 0) is served.
+    Longitudinal regrowth itself is a separate change.
     """
     stated = (T1, T1_per_comp, T1_bound)
     if not any(v is not None and bool(np.any(np.isfinite(np.asarray(v, np.float64)))) for v in stated):
         return                                                         # no finite T1: E1 is 1, nothing regrows
     events = RFSchedule(rf_events)
     tol = 1e-6 * float(dt)                                             # the grid rule's slack, in seconds
+
+    def tips_transverse(event):
+        """Whether the pulse can tip longitudinal magnetisation into the transverse plane: any flip that is
+        not a whole number of half turns (a half turn maps ``M_z`` to ``-M_z`` and stays longitudinal)."""
+        return abs(np.sin(np.deg2rad(float(event.flip_deg)))) > 1e-9
+
     for i, e in enumerate(events):
-        if e.label not in _LONGITUDINAL_PREPARATIONS:
-            continue
-        nxt = events[i + 1].window[0] if i + 1 < len(events) else end
-        lo, hi = max(e.window[1], start), min(nxt, end)
-        if hi - lo > tol:
-            raise BlochRefusal(
-                "bloch_longitudinal_recovery",
-                f"the schedule plays a preparation labelled {e.label!r} ending at t = {e.window[1]:.6g} s, followed "
-                f"by a {hi - lo:.6g} s recovery interval before the next pulse, and the tissue states a finite T1")
+        for f in events[i + 1:]:
+            if not tips_transverse(f):
+                continue
+            lo, hi = max(e.window[1], start), min(f.window[0], end)
+            if hi - lo > tol:
+                raise BlochRefusal(
+                    "bloch_longitudinal_recovery",
+                    f"the schedule plays a {e.flip_deg:g} degree pulse ending at t = {e.window[1]:.6g} s, followed "
+                    f"by a {hi - lo:.6g} s interval before a later {f.flip_deg:g} degree pulse at "
+                    f"t = {f.window[0]:.6g} s that tips longitudinal magnetisation back into the read, and the "
+                    f"tissue states a finite T1")
 
 
 def _bloch_replay_terms(trajectory, h, G, dt_wf, rf_events, *, T2, T1, comp_traj,
@@ -342,7 +358,11 @@ def _bloch_replay_terms(trajectory, h, G, dt_wf, rf_events, *, T2, T1, comp_traj
     echo_pieces = None
     if echo_steps is not None:
         ends = edges[1:]
-        echo_pieces = tuple(int(np.argmin(np.abs(ends - (start + int(e) * dt)))) for e in echo_steps)
+        # The piece an echo is read after: the LAST piece ending at the echo instant, so that a pulse
+        # acting exactly at the walk's end (it opens the empty terminal piece the timeline appends) has
+        # acted before the read -- the state after the pulse, as the walk leaves it, not before it.
+        echo_pieces = tuple(int(ends.size - 1 - np.argmin(np.abs(ends - (start + int(e) * dt))[::-1]))
+                            for e in echo_steps)
     return _BlochTerms(k, w_lo, w_hi, flips, axes, b1, dphi_extra, surf, E2, E1, wn, echo_pieces)
 
 def _bloch_replay_output(sig_last, M_last, echo_out, echo_steps, return_walker_signals):
@@ -380,9 +400,9 @@ def replay_bloch(trajectory, h, G, dt_wf, rf_events, *,
     The longitudinal magnetisation decays by ``exp(-dt / T1)`` per piece and does not recover toward equilibrium (the
     module docstring states the size of the omitted recovery on the reads it was measured on: none on an ideal 90-180
     spin echo, up to 1e-2 on a stimulated echo, the whole signal on a repeated excitation train); a walker starts at
-    equilibrium unless ``M_init`` says otherwise. A schedule whose preparation pulse is followed by a recovery
-    interval while the tissue states a finite T1 is refused by name (:class:`BlochRefusal`): on it the omitted
-    regrowth is the T1 curve itself, not a small correction.
+    equilibrium unless ``M_init`` says otherwise. A schedule where a later pulse can tip the regrown longitudinal
+    magnetisation back into the read, after a positive interval, while the tissue states a finite T1 is refused by
+    name (:class:`BlochRefusal`): on it the omitted regrowth is the T1 curve itself, not a small correction.
 
     Parameters
     ----------

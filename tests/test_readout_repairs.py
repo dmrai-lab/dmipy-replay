@@ -1,0 +1,242 @@
+"""The readout repairs of the 0.4.0 review, each pinned at an exact value.
+
+* Relaxation and phase end at the stated readout (``_duration`` is the echo time, and a tail the grid plays
+  past the echo is truncated before any gate, gradient or field term reads it): a dead time after an in-walk
+  echo no longer counts, a tail never demands a window the pack does not hold, and a multi-echo acquisition is
+  refused by name (``multi_echo_read``) on a route that reads one value, while the vector-Bloch route reads
+  each echo at its own time.
+* An echo at the walk's end with a pulse at the same instant reads the state AFTER the pulse (the review's
+  case gave the pre-kick 0; the post-kick state is -i), as an in-walk echo after a pulse does.
+* An imported Pulseq file's clock begins at its first pulse, whatever its frequency offset: a zero-offset
+  preparation before the excitation starts the walk instead of lying outside it.
+
+The packs are sha256-checked; the values below were computed on this head and, where a sequence ends at its
+echo, are bit-for-bit the base's (see ``test_a_sequence_ending_at_its_echo_is_bit_for_bit_unchanged``).
+"""
+import dataclasses
+import hashlib
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import dmipy_replay as dr
+from dmipy_replay.acquisition.rf import RFEvent
+
+DATA = Path(__file__).parent / "data"
+SHA256 = {
+    "field.rpk": "929970ee7cddc9ffb7f8fbc03baefbc31671640f35dc75f20af025d54c8c054b",
+    "windows.rpk": "402adfa5b655c6da2ec488874e734414074343ff02b9874e9e238402a591df6b",
+    "sphere.rpk": "1cd01944856a595d8d06f0129db1cfd701261200286dd0467b562abb1fd50d72",
+}
+
+
+def pack_of(name):
+    path = DATA / name
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert digest == SHA256[name], f"{name}: sha256 {digest} != pinned {SHA256[name]}"
+    return dr.read_rpk(path, allow_uncertified=True)
+
+
+def field_tissue(pack, T2):
+    return dr.Tissue(T2={p["name"]: T2 for p in pack.meta["substrate"]["pools"]})
+
+
+# ── repair 1: nothing after the echo counts ───────────────────────────────────────────────────────────────────
+
+def test_relaxation_stops_at_the_echo_and_not_at_the_grid_end():
+    """A 5 ms echo on a 7 ms grid with T2 = 31 ms reads exp(-5/31) exactly: the 2 ms of dead time the grid
+    plays past the echo no longer relaxes, and the scalar route agrees with the vector-Bloch route and with
+    the same sequence truncated at its echo, bit for bit."""
+    pack = pack_of("field.rpk")
+    tissue = field_tissue(pack, 0.031)
+    seq = dr.ScannerSequence(np.zeros((1, 36, 3)), 0.0002, rf=[RFEvent(0, 90)], readout=(25,))
+    truncated = dataclasses.replace(seq, G=seq.G[:, :26])          # the grid ends at the echo
+    scalar = pack.replay(seq, tissue=tissue).item()
+    assert scalar == pack.replay(truncated, tissue=tissue).item()   # bit for bit
+    assert abs(scalar - 0.8510449576692257) <= 1e-15                # the pinned value
+    assert abs(scalar - float(np.exp(-0.005 / 0.031))) <= 1e-15     # the closed form
+    vector = pack.replay_bloch(seq, tissue=tissue).item()
+    assert abs(vector - scalar) <= 1e-15
+
+
+def test_a_tail_after_the_echo_never_demands_an_unloaded_window():
+    """On a pack holding only the first of its two windows, an echo at the window's end with a zero tail
+    past it is served and reads exactly what the same sequence truncated at its echo reads; at the base the
+    tail's grid span demanded the second window and the read was refused."""
+    pack = pack_of("windows.rpk")
+    pack.meta = dict(pack.meta, windows_present=1)                  # what load(windows=range(1)) fetches
+    k = round(pack.T_window / pack.dt)
+    assert k * pack.dt == pytest.approx(pack.T_window)
+    tail = dr.ScannerSequence(np.zeros((1, k + 5, 3)), pack.dt, rf=[RFEvent(0, 90)], readout=(k,))
+    exact = dr.ScannerSequence(np.zeros((1, k + 1, 3)), pack.dt, rf=tail.rf)   # readout at the last sample
+    for route in ("replay", "replay_bloch"):
+        a = np.asarray(getattr(pack, route)(exact)).ravel()
+        b = np.asarray(getattr(pack, route)(tail)).ravel()
+        assert np.array_equal(a, b)
+        assert np.allclose(a, 1.0, rtol=0, atol=1e-12)
+    _, _, E_exact = pack.walker_signals(exact)
+    _, _, E_tail = pack.walker_signals(tail)
+    assert np.array_equal(np.asarray(E_exact), np.asarray(E_tail))
+
+
+def test_no_gradient_phase_accrues_past_the_echo():
+    """Gradient lobes the grid plays after the readout contribute nothing: the read is bit-for-bit the read
+    of the same sequence with the tail zeroed."""
+    pack = pack_of("field.rpk")
+    G = np.zeros((1, 36, 3), np.float32)
+    G[0, 5:10, 0], G[0, 10:15, 0] = 0.01, -0.01
+    G[0, 25:30, 0], G[0, 30:35, 0] = 0.02, -0.02                  # lobes past the echo at sample 20
+    with_tail = dr.ScannerSequence(G, pack.dt, rf=[RFEvent(0, 90)], readout=(20,))
+    G_zeroed = G.copy()
+    G_zeroed[0, 25:35, 0] = 0.0
+    without_tail = dr.ScannerSequence(G_zeroed, pack.dt, rf=[RFEvent(0, 90)], readout=(20,))
+    a = pack.replay(with_tail, complex_signal=True).item()
+    b = pack.replay(without_tail, complex_signal=True).item()
+    assert a == b
+    assert abs(a - (0.9999996194379138 + 2.277576868675626e-05j)) <= 1e-15
+
+
+def test_a_multi_echo_acquisition_is_refused_by_name_where_a_route_reads_one_value():
+    """A route that forms one value per measurement refuses a multi-echo acquisition by name
+    (``multi_echo_read``); the vector-Bloch route reads each echo at its own time -- under a finite T2 the
+    two echoes differ by exactly the decay between them."""
+    pack = pack_of("field.rpk")
+    seq = dr.mgre((2e-3, 4e-3), n_t=41, gradient_directions=[[1.0, 0.0, 0.0]], bvalues=[1e5],
+                  delta=5e-4, Delta=1e-3)
+    for route in ("replay", "walker_signals", "walker_phases", "plan"):
+        with pytest.raises(ValueError, match="^multi_echo_read: "):
+            getattr(pack, route)(seq)
+    tissue = field_tissue(pack, 0.031)
+    out = np.asarray(pack.replay_bloch(seq, tissue=tissue, complex_signal=True)).ravel()
+    assert out.shape == (2,)
+    assert out[0] != out[1]                                       # each echo at its own time
+    assert abs(abs(out[0]) - 0.9374758193751211) <= 1e-12         # pinned: exp(-2/31) up to the encoding
+    assert abs(abs(out[1]) - 0.8789032609382126) <= 1e-12         # pinned: exp(-4/31) up to the encoding
+
+
+# ── repair 2: an echo at the walk's end with a pulse at the same instant ──────────────────────────────────────
+
+def test_an_echo_at_the_walks_end_with_a_pulse_at_the_same_instant_reads_the_post_pulse_state():
+    """A hard 90° pulse and the echo both at the walk's end: the read is the state AFTER the pulse, -i, as
+    an in-walk echo after a pulse reads; the review's case gave the pre-kick 0. Mid-walk, an echo at a
+    pulse's instant still reads the pre-kick state, unchanged."""
+    pack = pack_of("field.rpk")
+    k = pack.n_t - 1
+    at_end = dr.ScannerSequence(np.zeros((1, k + 3, 3)), pack.dt, rf=[RFEvent(k * pack.dt, 90)], readout=(k,))
+    got = pack.replay_bloch(at_end, complex_signal=True).item()
+    assert abs(got - (-1j)) <= 1e-12
+    m = k // 2
+    mid = dr.ScannerSequence(np.zeros((1, k + 1, 3)), pack.dt, rf=[RFEvent(m * pack.dt, 90)], readout=(m,))
+    assert abs(pack.replay_bloch(mid, complex_signal=True).item() - 0j) <= 1e-12
+
+
+# ── repair 3: an imported file's clock begins at its first pulse ──────────────────────────────────────────────
+
+def _pulseq_text(preparation, frequency=0.0):
+    """A file whose first block plays an inversion (use 'i', zero offset) before the excitation, then a
+    refocusing pulse and an ADC; without ``preparation`` the first block is empty and the excitation starts
+    the file's events."""
+    prep = "1 80 2 0 0 0 0 0" if preparation else "1 80 0 0 0 0 0 0"
+    return f"""[VERSION]
+major 1
+minor 5
+revision 0
+[DEFINITIONS]
+BlockDurationRaster 0.00002
+GradientRasterTime 0.00002
+RadiofrequencyRasterTime 0.00002
+[BLOCKS]
+{prep}
+2 90 1 0 0 0 0 0
+3 180 0 0 0 0 0 0
+4 20 0 0 0 0 1 0
+[RF]
+1 312.5 1 2 3 400 240 0 0 {frequency} 0 e
+2 625 1 2 3 400 0 0 0 0 0 i
+[TRAP]
+1 630000 20 780 20 240
+[ADC]
+1 20 20000 0 0 0 0 0 0
+[SHAPES]
+shape_id 1
+num_samples 2
+1
+1
+shape_id 2
+num_samples 2
+0
+0
+shape_id 3
+num_samples 2
+0
+40
+"""
+
+
+def test_the_imported_clock_begins_at_the_first_pulse_whatever_its_offset(tmp_path):
+    """A zero-offset inversion played before the excitation starts the clock: its window opens at 0 (at the
+    base it lay before the clock's start, outside the walk), the echo index moves to the longer grid, and
+    the file replays. Without the preparation the clock is unchanged (echo index 268), and a nonzero offset
+    on the preparation changes nothing."""
+    from dmipy_replay.replay.bloch import replay_bloch
+    from dmipy_replay.sequences.pulseq import from_pulseq
+
+    def build(text):
+        path = tmp_path / "case.seq"
+        path.write_text(text)
+        return from_pulseq(path)
+
+    plain = build(_pulseq_text(preparation=False))
+    assert plain.echo_idx == 268                                   # unchanged from the base
+    prep = build(_pulseq_text(preparation=True))
+    assert prep.rf[0].window[0] == 0.0                             # the inversion starts the clock
+    assert prep.echo_idx == 360
+    walk = np.zeros((1, prep.echo_idx + 1, 3))
+    out = np.asarray(replay_bloch(walk, prep.dt, prep.G[:, :prep.echo_idx + 1], prep.dt, prep.rf))
+    assert np.all(np.isfinite(out))
+    offset = build(_pulseq_text(preparation=True, frequency=477.0))
+    assert offset.rf[0].window[0] == 0.0
+    assert offset.echo_idx == 360
+
+
+# ── repair 1, bit for bit: a sequence that ends at its echo is unchanged ──────────────────────────────────────
+
+def test_a_sequence_ending_at_its_echo_is_bit_for_bit_unchanged():
+    """Every value below was computed on the base (base/reader-040b) and is reproduced exactly on this head:
+    a sequence whose grid ends at its readout is read bit for bit as before, on the scalar route, the
+    vector-Bloch route and the per-walker route. (The full battery -- these six sequences through replay,
+    replay_bloch and walker_signals, 24 readouts -- was diffed between the two trees and is identical.)"""
+    pack = pack_of("field.rpk")
+    tissue = field_tissue(pack, 0.031)
+    sphere = pack_of("sphere.rpk")
+    rf_echo = dr.ScannerSequence(np.zeros((1, 251, 3)), 0.00002,
+                                 rf=[RFEvent(0.0, 90), RFEvent(0.0025, 180)], readout=(250,))
+    cases = [
+        (pack, dr.gre(0.005, n_t=251), dict(tissue=tissue),
+         0.8510449576692257 + 0j, -0.851044957669225j),
+        (pack, dr.gre(0.004, n_t=401, gradient_directions=[[1.0, 0.0, 0.0]], bvalues=[1e6],
+                      delta=1e-3, Delta=2e-3), dict(tissue=tissue),
+         0.878831300920042 + 0j, 0.002558466775862823 - 0.8785166151123568j),
+        (pack, dr.gre(0.006, n_t=301), dict(tissue=tissue),
+         0.8240299628128848 + 0j, -0.8240299628128834j),
+        (pack, rf_echo, dict(tissue=tissue),
+         0.8510449576692257 + 0j, 0.851044957669225j),
+        (sphere, dr.gre(0.006, n_t=301), {},
+         1 + 0j, -0.9999999999999993j),
+        (sphere, dr.gre(0.006, n_t=601, gradient_directions=[[0.0, 0.0, 1.0]], bvalues=[1e6],
+                        delta=2e-3, Delta=3e-3), {},
+         0.9999879381476543 + 0j, -3.713933903880988e-05 - 0.9991256204670672j),
+    ]
+    for p, seq, kw, want_scalar, want_vector in cases:
+        assert tuple(seq.readout) == (seq.n_t - 1,)          # the grid ends at its echo
+        assert complex(np.asarray(p.replay(seq, **kw)).ravel()[0]) == want_scalar
+        kwb = dict(kw, complex_signal=True)
+        assert complex(np.asarray(p.replay_bloch(seq, **kwb)).ravel()[0]) == want_vector
+    # the per-walker route, first walker, on the two weighted cases (base literals)
+    w, ew, E = pack.walker_signals(cases[1][1], tissue=tissue)
+    assert complex(np.asarray(E).ravel()[0]) == 0.9999529774466704 - 0.009697571631011988j
+    assert float(np.asarray(ew).ravel()[0]) == 0.8789456120040122
+    w, ew, E = sphere.walker_signals(cases[5][1])
+    assert complex(np.asarray(E).ravel()[0]) == 0.9999732718379306 - 0.007311334334041008j
+    assert float(np.asarray(ew).ravel()[0]) == 1.0

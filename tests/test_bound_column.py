@@ -27,7 +27,7 @@ import pytest
 import dmipy_replay as dr
 from dmipy_replay import Tissue
 from dmipy_replay.acquisition.rf import RFEvent
-from dmipy_replay.replay.bloch import replay_bloch
+from dmipy_replay.replay.bloch import BlochRefusal, replay_bloch
 from dmipy_replay.replay.compression import (
     CumulativeGate, occupancy_at, occupancy_events, occupancy_pieces, relaxation_logweight_runs,
 )
@@ -159,13 +159,21 @@ def test_the_oracle_reproduces_the_stated_values():
 def test_the_bloch_route_reads_the_exact_runs_of_each_piece(case, bound, backend):
     """Cases C (FID; the events inside blocks 1 and 2), A (three pulses, none inside a block) and B (the block that a
     pulse splits: each side of the split reads the runs on its side). Two walkers: the one with the run and one that stays
-    in geometric pool 0."""
+    in geometric pool 0. A and B play three 90-degree pulses, so at a finite T1 a later pulse tips the regrown
+    longitudinal magnetisation back into the read: the decay-only model cannot serve those trains and the route
+    refuses them by name (``bloch_longitudinal_recovery``); the oracle below still states the exact runs they
+    would read, which is what the refusal protects."""
     pulses, T, value = CASES[case]
     run = (COMP0, BOUND_RUN) if bound else (COMP_RUN, [(0.0, 0)])
     walkers = [run, (COMP0, [(0.0, 0)])]
-    per, mean = _client(walkers, pulses, T, bound=bound, backend=backend)
     exact = [oracle(pulses, T, *w)[0] for w in ([COMP0, BOUND_RUN], [COMP0, [(0.0, 0)]])]
     assert exact[0] == pytest.approx(value, abs=1e-9)
+    if len(pulses) > 1:
+        with pytest.raises(BlochRefusal, match=r"^bloch_longitudinal_recovery: ") as exc:
+            _client(walkers, pulses, T, bound=bound, backend=backend)
+        assert exc.value.name == "bloch_longitudinal_recovery"
+        return
+    per, mean = _client(walkers, pulses, T, bound=bound, backend=backend)
     rel = 1e-12 if backend == "numpy" else 1e-5
     assert np.allclose(per, exact, rtol=rel, atol=0.0), (per, exact)
     assert mean == pytest.approx(np.mean(exact), rel=rel)

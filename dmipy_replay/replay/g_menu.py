@@ -567,7 +567,7 @@ def lead_attenuation(pack, P, waveform, coef, u0):
     mult_base[0] = coef[1]
     mult_lead = mult_base.copy()
     mult_lead[1 + n_sk:] = coef[2:]
-    gate = waveform.effective_gate if waveform.gate is None else waveform.gate
+    gate = P["read_gate"]                                                   # the prepared read's gate, truncated at its echo
     gate = np.asarray(gate, np.float64).reshape(-1)[:-1]
     out = np.ones(2)
     for j, (_, t0, T_s) in enumerate(P["windows"]):
@@ -664,7 +664,7 @@ def replay_g_menu_voxels(pack, waveform, voxel, *, n_voxels, request, tissue, sc
 
     def prepare(seq):
         P = pack._prepare(seq, tissue=tissue, scanner=scanner, orientation=orientation, compartment=None,
-                          read=dict(tol=None, K=None, modes=None))
+                          read=dict(tol=None, K=None, modes=None), echoes="each")
         if P["B0"] is None:
             _refuse("g_read_no_field", "this tissue and scanner give no field term, so no g-ratio is read")
         return P

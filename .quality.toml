@@ -37,4 +37,5 @@ assertions = [
   "tests/test_decode_band_harness.py::test_the_child_view_follows_the_forced_environment:517af9c627 the same host-derived skip as before, now naming the forced Nehalem core",
   "tests/test_decode_cross_setting_band.py::_cases:2145353e08 the host-derived skip marks are what the coverage tests read, and the session contract now fails a band that ran under two comparisons",
   "tests/test_decode_cross_setting_band.py::test_the_decode_moves_within_the_stated_band:08aff2acc7 skips by name (decode_band_default_core) a forced core equal to the host's own OpenBLAS default, which only the unset child can report",
+  "tests/test_bloch_longitudinal.py::test_a_pulse_that_tips_regrown_magnetisation_back_is_outside_the_model:524e89631f replaced by test_a_pulse_that_tips_regrown_magnetisation_back_is_refused_by_name: the readout repair refuses the schedule by name (bloch_longitudinal_recovery) instead of serving its decay-only value; the omitted recovery is still asserted against the recovering closed form",
 ]

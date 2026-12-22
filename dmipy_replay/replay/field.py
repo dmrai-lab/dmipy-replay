@@ -272,39 +272,42 @@ def susc_path_decode(arrays, meta, *, n_t, n_w=None, n_cut=None, start=0, edges=
     return C @ D, names
 
 
-def path_field_integral(arrays, meta, waveform, T, *, t0=None, n_w=None, modes=None, projections=None):
+def path_field_integral(arrays, meta, waveform, T, *, t0=None, n_w=None, modes=None, projections=None, gate=None):
     """The gated path integral of every field channel per walker, ``(Psi (n_w, n_ch), names)``: ``Psi = gamma int
     gate(t) b(t) dt = gamma sum_k g_k c_k`` with ``g_k`` the gate's cosine projection on the window ``[t0, t0 + T]``
     (:func:`~dmipy_replay.replay.compression.cosine_projection`; Parseval, RPK.md 9.5.4) and ``c_k`` the stored modes.
     The names are in the canonical order, what dmipy-sim's ``fields.hollow_cylinder.field_terms`` reads. ``modes``
     sums the lowest ``modes`` field modes only (the plan's, :meth:`~dmipy_replay.replay.replay.ReplayPack.plan`).
     ``projections`` (a read's own dict, or None) holds the gate's projection for the rest of the read
-    (:func:`gate_projection`)."""
+    (:func:`gate_projection`). ``gate`` overrides the waveform's own gate -- the prepared read's, truncated at
+    its readout, so no field phase accrues past the echo."""
     from dmipy_analytic.constants import GAMMA
     Cs, names = susc_path_coeffs(arrays, meta, modes)
     if tuple(names) not in (tuple(CHANNEL_NAMES), tuple(ISO_CHANNEL_NAMES)):
         raise ValueError(f"the path channels are stored as {names}, not in the canonical order {tuple(CHANNEL_NAMES)}")
     if n_w is not None:
         Cs = Cs[:n_w]
-    g = gate_projection(projections, waveform, T, Cs.shape[2], t0=t0)
+    g = gate_projection(projections, waveform, T, Cs.shape[2], t0=t0, gate=gate)
     return GAMMA * np.einsum("k,wck->wc", g, Cs), names
 
 
-def gate_projection(projections, waveform, T, K, *, t0=None):
+def gate_projection(projections, waveform, T, K, *, t0=None, gate=None):
     """:func:`path_gate_projection`, computed once per read: held in ``projections`` (the read's own dict; None holds
     nothing) under the window and mode count, so that the read's contraction and its dither's attenuation read one
     projection."""
     if projections is None:
-        return path_gate_projection(waveform, T, K, t0=t0)
+        return path_gate_projection(waveform, T, K, t0=t0, gate=gate)
     key = ("gate", float(T), int(K), None if t0 is None else float(t0))
     if key not in projections:
-        projections[key] = path_gate_projection(waveform, T, K, t0=t0)
+        projections[key] = path_gate_projection(waveform, T, K, t0=t0, gate=gate)
     return projections[key]
 
 
-def path_gate_projection(waveform, T, K, *, t0=None):
+def path_gate_projection(waveform, T, K, *, t0=None, gate=None):
     """``(K,)``: the cosine projection (s^1/2) of a waveform's gate on the lowest ``K`` field modes of the window ``[t0,
-    t0 + T]``, what :func:`path_field_integral` contracts the stored modes with."""
-    gate = waveform.effective_gate if waveform.gate is None else waveform.gate
+    t0 + T]``, what :func:`path_field_integral` contracts the stored modes with. ``gate`` overrides the waveform's
+    own gate (the prepared read's, truncated at its readout)."""
+    if gate is None:
+        gate = waveform.effective_gate if waveform.gate is None else waveform.gate
     gate = np.asarray(gate, np.float64).reshape(-1)[:-1]                       # the readout sample is held over nothing (#225)
     return _cx.cosine_projection(gate.reshape(1, -1, 1), float(waveform.dt), float(T), int(K), t0=t0)[0, :, 0]

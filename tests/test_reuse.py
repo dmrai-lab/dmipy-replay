@@ -290,17 +290,36 @@ def test_a_surface_rung_of_another_digest_is_refused(tmp_path):
             sr.SurfaceRung.load(tmp_path / "pack.npz", tmp_path / "meta.json", **kw)
 
 
-def test_a_sheath_is_its_lamellae_weighted_by_their_water(tmp_path):
-    """A sheath of one rung in a weak field (its own n = 2 and the neighbours' n <= 2): its value is
-    sum_k w_k mean_m exp(i phi_km) / sum_k w_k with w_k = 2 pi r_k d_w, and its SE the walkers' complex SE of the
-    per-walker sum over its lamellae."""
+@pytest.fixture
+def surface_ladder(tmp_path):
     rung, *_ = _surface(r=1.4e-6, order=16, rate=(1e3,) * 16)
     np.savez(tmp_path / "pack.npz", **rung.arrays)
     (tmp_path / "meta.json").write_text(json.dumps(rung.meta))
     doc = dict(format="surface_ladder/1", basis=dict(N_b=16), rungs=[dict(
         rung=0, r_lo_m=1.0e-6, r_top_m=1.4e-6, walk_r_m=1.4e-6, T_s=0.02, path="pack.npz",
         sha256=sr.file_sha256(tmp_path / "pack.npz"), meta_sha256=sr.file_sha256(tmp_path / "meta.json"))])
-    lad = ru.SurfaceLadder(doc, tmp_path, "synthetic")
+    return ru.SurfaceLadder(doc, tmp_path, "synthetic"), rung
+
+
+def test_a_sheath_refuses_an_active_field_past_the_scaled_surface_window(surface_ladder):
+    lad, rung = surface_ladder
+    sh = dict(a=1.19e-6, b=1.21e-6, d_s=2e-8, d_w=3e-9, s=np.zeros(17, complex),
+              rest17=np.zeros(2), rotation=np.eye(2), chi=CHI_COLS)
+    field = ru.FieldSetting(7.0, (1.0, 0.0, 0.0), 0.0, -2e-8)
+    D = 2e-9
+    T_view = rung.T * (1.2e-6 / rung.radius) ** 2 * rung.D0 / D
+    short, long = sequences.gre(0.010, n_t=201), sequences.gre(0.018, n_t=201)
+    assert float(short.echo_idx) * float(short.dt) < T_view < float(long.echo_idx) * float(long.dt) < rung.T
+    assert np.array_equal(ru.read_sheaths(lad, short, [sh], D=D, field=field)[0].dropped, np.zeros(1))
+    with _refused("surface_window"):
+        ru.read_sheaths(lad, long, [sh], D=D, field=field)
+
+
+def test_a_sheath_is_its_lamellae_weighted_by_their_water(surface_ladder):
+    """A sheath of one rung in a weak field (its own n = 2 and the neighbours' n <= 2): its value is
+    sum_k w_k mean_m exp(i phi_km) / sum_k w_k with w_k = 2 pi r_k d_w, and its SE the walkers' complex SE of the
+    per-walker sum over its lamellae."""
+    lad, rung = surface_ladder
     a, b, d_s, d_w = 1.05e-6, 1.35e-6, 7.5e-9, 3e-9
     seq = sequences.gre(0.01, n_t=201)
     field = ru.FieldSetting(7.0, (1.0, 0.0, 0.0), 0.0, -2e-8)
@@ -353,11 +372,11 @@ def test_a_lamellas_field_is_its_sheaths_own_and_its_neighbours_in_the_reference
 # ---- the voxel and the host -----------------------------------------------------------------------------------------
 
 def test_a_voxel_composes_its_parts_by_their_geometric_shares():
-    lum = ru.pool([ru.ObjectRead(np.array([0.5 + 0.1j]), *(np.array([x]) for x in (1e-3, 2e-3, 3e-3)), 2.0, 1e-4, 2e-4),
-                   ru.ObjectRead(np.array([0.7 + 0.0j]), *(np.array([x]) for x in (1e-3, 1e-3, 1e-3)), 1.0, 4e-4, 0.0)])
+    lum = ru.pool([ru.ObjectRead(np.array([0.5 + 0.1j]), *(np.array([x]) for x in (1e-3, 2e-3, 3e-3)), 2.0, 1e-4, 2e-4, np.zeros(1)),
+                   ru.ObjectRead(np.array([0.7 + 0.0j]), *(np.array([x]) for x in (1e-3, 1e-3, 1e-3)), 1.0, 4e-4, 0.0, np.zeros(1))])
     assert np.allclose(lum.value, (2 * (0.5 + 0.1j) + 0.7) / 3) and np.allclose(lum.se, (2 * 3e-3 + 1e-3) / 3)
     assert lum.weight == 3.0 and np.isclose(lum.err_max, 2e-4) and np.isclose(lum.rest, 4e-4 / 3)
-    mw = ru.pool([ru.ObjectRead(np.array([0.2 - 0.3j]), *(np.array([x]) for x in (1e-3, 1e-3, 5e-3)), 1.0, 1e-3, 1e-3)])
+    mw = ru.pool([ru.ObjectRead(np.array([0.2 - 0.3j]), *(np.array([x]) for x in (1e-3, 1e-3, 5e-3)), 1.0, 1e-3, 1e-3, np.zeros(1))])
     v = ru.compose_voxel((np.array([0.9 + 0.0j]), np.array([2e-3])), 6.0, lum, mw)
     assert np.allclose(v.value, (6 * 0.9 + 3 * lum.value + 1 * mw.value) / 10)
     assert np.allclose(v.se, np.sqrt((0.6 * 2e-3) ** 2 + (0.3 * lum.se) ** 2 + (0.1 * 5e-3) ** 2))
