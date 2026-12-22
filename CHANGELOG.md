@@ -7,6 +7,10 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Breaking
 
+- `pack.study(study)` now uses the same estimator as `pack.replay` for each measurement. Values can change when a pack
+  declares a symmetry that allows averaging. Pass `estimator="naive"` to request the direct walker mean. The study
+  result's `.se` gives the standard error for each tissue, scanner and measurement.
+
 - **The default replay is a different estimator.** A plain `pack.replay(waveform)` may now return a different, less noisy
   value than in the last release. It uses the pack's declared symmetry where that keeps the expectation of the read, and
   the plain (weighted) mean where it does not. `result.estimator` names the estimator that ran: one name, or, where the
@@ -79,6 +83,12 @@ the project follows [Semantic Versioning](https://semver.org/).
   (`stimulated_echo`, `TM`, `encoding.ste_flip_angles`). Nothing in this package reads family `'pgste'`.
 
 ### Fixed
+
+- `pack.replay` and `pack.replay_bloch` report the echo time and walk duration when an echo falls beyond the walk.
+  Dead time after an in-range echo can extend past the walk.
+- Imported Pulseq excitations start at the beginning of the RF pulse, including at zero frequency offset. This
+  includes the entire pulse in Bloch replay and shifts the readout index onto the same clock. Signals of imported
+  block pulses were up to 0.7 % too high. Encoding still starts at the excitation centre.
 
 - The sign of `offset_hz` changes: code that compensated for the old sign must stop doing so.
   A positive pulse offset now excites spins at a matching positive field offset. Even a single finite
