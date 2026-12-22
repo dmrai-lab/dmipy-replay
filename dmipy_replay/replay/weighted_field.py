@@ -260,6 +260,8 @@ def _steps(channel, C, K):
 
 def _sketch(weights):
     """The sketch columns of ``weights`` (empty without a sketch), every digest and the rule verified."""
+    from .container import loads_header
+
     if "sketch" not in weights and "sketch_columns" not in weights:
         return ()
     sk = weights.get("sketch")
@@ -270,9 +272,12 @@ def _sketch(weights):
         raise WeightedFieldRefused("weighted_field_sketch_digest",
                                    f"the sketch spec hashes to {digest}, the header states {sk.get('spec_sha256')}")
     try:
-        rule = json.loads(sk["spec"]).get("rule")
-    except (ValueError, AttributeError):
-        rule = None
+        spec = loads_header(sk["spec"])
+    except json.JSONDecodeError:
+        spec = {}
+    if not isinstance(spec, dict):
+        spec = {}
+    rule = spec.get("rule")
     if rule not in _DOMAINS:
         raise WeightedFieldRefused("weighted_field_sketch_rule",
                                    f"the sketch's rule is {rule!r}; this reader decodes {SALTED_RULE!r} and "
@@ -287,8 +292,8 @@ def _sketch(weights):
         canonical = sketch_spec(len(columns), moments)
         what = f"{SALTED_RULE} spec of {len(columns)} buckets in {width} columns"
     else:
-        G_g = json.loads(sk["spec"]).get("G_g")
-        if not _integer(G_g) or G_g < 1 or len(columns) != _N_GROUPS * G_g:
+        G_g = spec.get("G_g")
+        if G_g is None or not _integer(G_g) or G_g < 1 or len(columns) != _N_GROUPS * G_g:
             raise WeightedFieldRefused("weighted_field_layout_spec",
                                        f"the {SALTED_RULE_GROUPED} spec states G_g = {G_g!r} buckets per group for "
                                        f"{len(columns)} sketch columns in {_N_GROUPS} groups")

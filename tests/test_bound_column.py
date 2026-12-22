@@ -14,6 +14,7 @@ Exact cases (one walker, no gradient, no off resonance, ``h = 1e-4`` s, three po
 ``R1 = (1, 5, 20) / s``, the third the bound pool): hard 90 degree pulses about x from ``M = (0, 0, 1)``, ``M_z`` relaxing
 by the propagator's model (it decays by ``exp(-R1 ell)``), the readout ``|M_xy|`` at the end.
 """
+import copy
 import json
 import os
 import platform
@@ -27,7 +28,9 @@ import dmipy_replay as dr
 from dmipy_replay import Tissue
 from dmipy_replay.acquisition.rf import RFEvent
 from dmipy_replay.replay.bloch import replay_bloch
-from dmipy_replay.replay.compression import CumulativeGate, occupancy_events, occupancy_pieces, relaxation_logweight_runs
+from dmipy_replay.replay.compression import (
+    CumulativeGate, occupancy_at, occupancy_events, occupancy_pieces, relaxation_logweight_runs,
+)
 from dmipy_replay.replay.container import read_safetensors
 from dmipy_replay.replay.replay import ReplayPack
 
@@ -125,11 +128,11 @@ def _client(walkers, pulses, T, *, bound, backend="numpy"):
     traj, G = np.zeros((n_w, n_t, 3)), np.zeros((1, n_t, 3))
     rf = [RFEvent(t, 90.0, "x", axis_deg=0.0) for t in pulses]
     if bound:
-        f_comp, f_bound = occupancy_pieces(arrays, COMP, edges, 2, bound_column=BOUND)
+        f_comp, f_bound = occupancy_pieces(arrays, COMP, edges, 2, bound_column=BOUND, event_clock_offset=0.0)
         kw = dict(comp_traj=f_comp, bound_frac=f_bound, T2_bound=T2_B, T1_bound=T1_B,
                   T2_per_comp=[1 / R2[0], 1 / R2[1]], T1_per_comp=[1 / R1[0], 1 / R1[1]])
     else:
-        f_comp, f_bound = occupancy_pieces(arrays, COMP, edges, 2)
+        f_comp, f_bound = occupancy_pieces(arrays, COMP, edges, 2, event_clock_offset=0.0)
         assert f_bound is None
         kw = dict(comp_traj=f_comp, T2_per_comp=[1 / R2[0], 1 / R2[2]], T1_per_comp=[1 / R1[0], 1 / R1[2]])
     if backend == "jax":
@@ -189,7 +192,8 @@ def test_occupancy_pieces_are_the_averages_of_the_pool_occupancies():
     inside is the label itself, one-hot, and no quotient of overlap and length is formed for it."""
     pulses, T, _ = CASES["B"]
     edges = np.array(_edges(pulses, T))
-    f_comp, f_bound = occupancy_pieces(_arrays([(COMP0, BOUND_RUN), (J_COMP, J_BOUND)]), COMP, edges, 2, bound_column=BOUND)
+    f_comp, f_bound = occupancy_pieces(_arrays([(COMP0, BOUND_RUN), (J_COMP, J_BOUND)]), COMP, edges, 2,
+                                       bound_column=BOUND, event_clock_offset=0.0)
     # piece [h, 2h]: bound on [1.25 h, 2 h] -> 3/4; [2h, 2.5h]: 1; [2.5h, 3h]: 1/2 (the run ends at 2.75 h)
     for i, want in ((1, 0.75), (2, 1.0), (3, 0.5)):
         assert f_bound[0, i] == pytest.approx(want, rel=1e-14), i
@@ -199,7 +203,7 @@ def test_occupancy_pieces_are_the_averages_of_the_pool_occupancies():
     assert f_bound[0, 6] == 0.0 and np.array_equal(f_comp[0, 6], [1.0, 0.0])
     # the joint average of the second walker over [0, h]: f_0 = 0, f_1 = 1/2, f_bound = 1/2 (a piece from 0 to h/2 is not cut)
     e2 = np.array([0.0, H])
-    f_c, f_b = occupancy_pieces(_arrays([(J_COMP, J_BOUND)]), COMP, e2, 2, bound_column=BOUND)
+    f_c, f_b = occupancy_pieces(_arrays([(J_COMP, J_BOUND)]), COMP, e2, 2, bound_column=BOUND, event_clock_offset=0.0)
     assert np.allclose(f_c[0, 0], [0.0, 0.5], atol=1e-15) and f_b[0, 0] == pytest.approx(0.5, abs=1e-15)
     assert f_c.sum(axis=2)[0, 0] + f_b[0, 0] == pytest.approx(1.0, abs=1e-15)       # the simplex
 
@@ -231,7 +235,19 @@ def test_a_bound_occupancy_other_than_0_or_1_is_refused():
     gate = CumulativeGate(np.ones(int(round(TE / H)) + 1), H)
     with pytest.raises(ValueError, match="0 or 1"):
         relaxation_logweight_runs(_arrays([(COMP0, [(0.0, 0), (1e-3, 2)])]), COMP, [1 / R2[0], 1 / R2[1]], [np.inf] * 2, gate, gate,
-                                  t0=0.0, t1=TE, bound_column=BOUND, T2_b=T2_B, T1_b=np.inf)
+                                  t0=0.0, t1=TE, bound_column=BOUND, T2_b=T2_B, T1_b=np.inf, event_clock_offset=0.0)
+
+
+def test_c1_event_lookups_require_event_clock_offset():
+    arrays = _arrays([(COMP_RUN, BOUND_RUN)])
+    edges = np.array([0.0, H])
+    gate = CumulativeGate(np.ones(edges.size), H)
+    with pytest.raises(TypeError, match="event_clock_offset"):
+        occupancy_at(arrays, COMP, edges)
+    with pytest.raises(TypeError, match="event_clock_offset"):
+        occupancy_pieces(arrays, COMP, edges, 2)
+    with pytest.raises(TypeError, match="event_clock_offset"):
+        relaxation_logweight_runs(arrays, COMP, [np.inf] * 2, [np.inf] * 2, gate, gate, t1=H)
 
 
 def test_the_scalar_runs_weigh_the_joint_occupancy():
@@ -246,7 +262,7 @@ def test_the_scalar_runs_weigh_the_joint_occupancy():
     arrays = _arrays(walkers)
     gate = CumulativeGate(np.ones(int(round(TE / H)) + 1), H)
     got = relaxation_logweight_runs(arrays, COMP, [1 / R2[0], 1 / R2[1]], [np.inf, np.inf], gate, gate, t0=0.0, t1=TE,
-                                    bound_column=BOUND, T2_b=T2_B, T1_b=np.inf)
+                                    bound_column=BOUND, T2_b=T2_B, T1_b=np.inf, event_clock_offset=0.0)
     want = [-(10 * 0.040 + 1000 * 0.010), -(10 * 0.040 + 1000 * 0.010), -(200 * 0.002 + 1000 * 0.004 + 10 * 0.044)]
     assert np.allclose(got, want, rtol=1e-12, atol=0.0), (got, want)
     hand = [_hand_logw(c, b, R2, R2[2]) for c, b in walkers]
@@ -481,3 +497,38 @@ def test_a_block_end_shaped_comp_traj_is_refused_with_a_scalar_time_too():
     rf = [RFEvent(0.0, 90.0, "x", axis_deg=0.0)]
     with pytest.raises(ValueError, match="PIECE"):
         replay_bloch(traj, H, G, H, rf, T2=0.1, T1=1.0, comp_traj=np.zeros((1, n_t), int))
+
+
+def test_a_pack_cut_from_the_middle_of_a_walk_and_continued_is_refused():
+    # Its first windows keep the longer walk's event clock, its continuation is on the pack's own.
+    pack = dr.read_rpk(DATA / "windows.rpk", allow_uncertified=True)
+    assert pack.n_windows == 2
+    pack.meta["provenance"]["window"] = dict(t0=0.0)              # cut from the start: one clock
+    assert pack.window(1).meta["provenance"]["window"]["index"] == 1
+    pack.meta["provenance"]["window"] = dict(t0=0.00025)
+    with pytest.raises(ValueError, match="window_clocks_mixed"):
+        pack.window(0)
+
+
+@pytest.mark.parametrize("record", [dict(index=1), dict(t0=0.00025)], ids=["index", "opening"])
+def test_a_cut_window_places_its_events_by_its_index_or_its_opening(record):
+    # Every walker changes pool a quarter into the window; the events are on the parent walk's clock.
+    parent = dr.read_rpk(DATA / "host_dither" / "cell_plain.rpk", allow_uncertified=True)
+    window, T = parent.window(1), float(parent.windows["T"])
+    n, T2 = window.n_walkers, (0.2e-3, 0.7e-3)
+    arrays = dict(window.arrays)
+    arrays.update(comp_events_offsets=2 * np.arange(n + 1, dtype=np.int64), comp_events_t=np.tile([T, 1.25 * T], n),
+                  comp_events_label=np.tile(np.array([0, 1], np.int8), n))
+    meta = copy.deepcopy(window.meta)
+    meta["provenance"]["window"] = record
+    n_t = int(round(T / window.dt)) + 1
+    seq = dr.ScannerSequence(G=np.zeros((1, n_t, 3)), dt=window.dt)
+
+    def read(meta):
+        pack = type(window)(arrays, meta, source=window.source)
+        return float(np.ravel(pack.replay(seq, tissue=Tissue(T2=dict(extra=T2[0], intra_sealed=T2[1], myelin=np.inf, intra_exchanging=np.inf)), estimator="naive"))[0])
+
+    assert read(meta) == pytest.approx(np.exp(-0.25 * T / T2[0] - 0.75 * T / T2[1]), rel=1e-6)
+    meta["provenance"]["window"] = dict(parent_id="p")
+    with pytest.raises(ValueError, match="window_opening_missing"):
+        read(meta)

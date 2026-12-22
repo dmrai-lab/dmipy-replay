@@ -71,6 +71,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .container import loads_header
+
 MANIFEST = "manifest.json"
 FORMAT = "time_segments/2"
 TILE = 128                                                            # rows per tile
@@ -82,7 +84,7 @@ _AXES = np.eye(3)
 def read_manifest(path):
     """The manifest of the layout in the directory ``path``; a manifest of another format is refused by name."""
     with open(os.path.join(path, MANIFEST)) as f:
-        manifest = json.load(f)
+        manifest = loads_header(f.read())
     _check_format(manifest, path)
     return manifest
 
@@ -618,7 +620,7 @@ class TimeSegmentLayout:
         sha = hub.revision_of(repo, revision)
         root = hub.fetch_tree(repo, [f"{prefix}/{MANIFEST}"], revision=sha)
         with open(os.path.join(root, prefix, MANIFEST)) as f:
-            manifest = json.load(f)
+            manifest = loads_header(f.read())
         _check_format(manifest, uri)
         hub.fetch_tree(repo, [f"{prefix}/{f}" for f in cls.files(manifest, partitions)], revision=sha, workers=workers)
         return cls(os.path.join(root, prefix))

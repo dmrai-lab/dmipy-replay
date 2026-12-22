@@ -31,7 +31,7 @@ def test_the_default_is_numpy_and_the_closed_form(case):
 
 def test_the_expansion_at_a_pose_is_the_replay_at_it_within_its_misfit(case):
     pk, seq, r = case
-    direct = np.asarray(pk.replay(seq, orientation=R, complex_signal=True, tol=None)).ravel()   # every stored band
+    direct = np.asarray(pk.replay(seq, orientation=R, complex_signal=True, tol=None, estimator="naive")).ravel()   # every stored band
     assert np.all(np.abs(r.at(R) - direct) <= np.asarray(r.misfit) + 1e-12)
 
 
@@ -89,7 +89,7 @@ def test_the_jax_twins_are_the_replay_to_float32_rounding(case):
     pk, seq, _r = case
     W = compile_scheme(np.asarray(seq.G_eff, np.float64), float(seq.dt), pk.K, T=pk.T_window)
     C, w = np.asarray(pk.position_coeffs), np.asarray(pk.spin_weights)
-    ref = np.asarray(pk.replay(seq, complex_signal=True, tol=None)).ravel()
+    ref = np.asarray(pk.replay(seq, complex_signal=True, tol=None, estimator="naive")).ravel()
     np.testing.assert_allclose(np.asarray(replay_signal_jax(C, w, W)), ref, atol=1e-5)
     batch = np.asarray(replay_batch_jax(C, w, np.stack([W, 0.5 * W])))
     np.testing.assert_allclose(batch[0], np.abs(ref), atol=1e-5)

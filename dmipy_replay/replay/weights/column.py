@@ -464,9 +464,10 @@ def _popcount(v):
 
 def load(path):
     """The :class:`Encoded` of :func:`save`."""
-    import json
+    from ..container import loads_header
+
     z = np.load(path, allow_pickle=False)
-    header = json.loads(bytes(z["header"]).decode())
+    header = loads_header(bytes(z["header"]))
     streams = {}
     for k in z.files:
         parts = k.split("/")

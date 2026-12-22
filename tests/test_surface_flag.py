@@ -7,7 +7,7 @@ import shutil
 import pytest
 
 from dmipy_replay import ReplayPack
-from dmipy_replay.replay.replay import _refuse_surface_envelope
+from dmipy_replay.replay.replay import _refuse_predating, _refuse_surface_envelope
 
 
 DATA = Path(__file__).parent / "data" / "surface_flag"
@@ -90,3 +90,23 @@ def test_surface_promise_without_channel_is_refused(positive_surface_manifest, o
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     with pytest.raises(ValueError, match=r"^surface_promise_without_channel:"):
         ReplayPack.open(str(manifest_path.parent), allow_uncertified=True)
+
+
+def test_header_only_check_admits_a_stored_contact_channel(positive_surface_manifest):
+    """Tensor names that were not given are not tensors that are missing."""
+    _, manifest = positive_surface_manifest
+    _refuse_predating(manifest["meta"], "header only")
+    _refuse_predating(manifest["meta"], "names given", tensors=list(manifest["columns"]))
+
+
+def test_header_only_check_refuses_a_channel_declared_absent(positive_surface_manifest):
+    _, manifest = positive_surface_manifest
+    manifest["meta"]["compression"]["channels"]["boundary_local_time"]["declared"] = "absent"
+    with pytest.raises(ValueError, match=r"^surface_promise_without_channel:"):
+        _refuse_predating(manifest["meta"], "header only")
+
+
+def test_an_empty_file_is_not_a_header_only_check(positive_surface_manifest):
+    _, manifest = positive_surface_manifest
+    with pytest.raises(ValueError, match=r"^surface_promise_without_channel:"):
+        _refuse_predating(manifest["meta"], "no tensors", tensors=[])

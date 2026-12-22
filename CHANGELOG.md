@@ -5,7 +5,68 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Fixed
+### Breaking
+
+- **The default replay is a different estimator.** A plain `pack.replay(waveform)` may now return a different, less noisy
+  value than in the last release. It uses the pack's declared symmetry where that keeps the expectation of the read, and
+  the plain (weighted) mean where it does not. `result.estimator` names the estimator that ran: one name, or, where the
+  rows of one sequence were read by different ones, a tuple with one name per measurement in acquisition order (the rows
+  that allow an average take it, the others are read by the fallback, the plain mean or, for an orientation distribution, the
+  pose expansion, each with its own `.se`, `.cutoff_error` and plan;
+  a `Protocol` keeps one entry per sequence). `result.se` is one standard error from that read's walkers. The orbit
+  averages (axial, full, ODF) are used only where
+  - the encoding of a row is collinear at the waveform's own precision (a float32 waveform is judged at a relative
+    residual of `4 eps sqrt(n_t)` of its largest sample, not at a fixed 1e-12, which no oblique float32 row met);
+  - the pack's spin weights are constant within every selected pool: weights that vary within a pool (a position-dependent
+    weight, as a recertified merge writes) are not invariant under the symmetry, the average would estimate another
+    quantity, and the read is the plain weighted mean, with `result.plan.estimator_note` saying why;
+  - the selection is a pool by id (a boolean walker mask is never averaged), the field term is off or uniform over the
+    compartment, and the encoding is balanced.
+
+  Pass `estimator="naive"` to get the previous result for the same waveform and read settings, bit for bit (checked on ten
+  cases: relaxation over two windows, relaxivity, a pose, `tol=None`, and others). An explicit estimator that the read does
+  not allow is refused by name (`axial-orbit: ...`, `full-orbit: ...`, `odf: ...`, `... needs the pose expansion`,
+  `unknown replay estimator`), and so is a `ScannerSequence.select` row outside `range(n_meas)`.
+
+  **What a user sees who upgrades the reader alone**, with dmipy-fit 3.1.0 (its pin is `dmipy-replay>=0.3.1,<0.4`):
+  dmipy-fit's own values stay bit-identical, since its engine reads the plain mean; `pack.replay()` on a pack with a declared
+  symmetry changes within its stated error, by up to 1.0e-2 in the signal on the committed test packs (2.6e-4 to 1.0e-2 on the
+  five comparisons fit 3.1.0's tests make against `pack.replay()`, the largest on a pack of two windows, imaginary parts
+  included), so fit's engine and `pack.replay()` no longer agree to 1e-7 until `estimator="naive"` is passed;
+  `estimator="naive"` returns the 0.3.4 numbers bit for bit; and fit's phantom models on an oriented `ModelSubstrate` are
+  refused (next item) until fit states its angular band, which is a change of its own in dmipy-fit.
+- **A closed-form pose response must state its angular band.** `analytic_pose_response` (and so `ReplayPhantom.replay` with
+  an oriented model substrate) refuses a form that has no `angular_band(seq) -> (L, eps)`, or one past 256 orders, by name.
+  A response sampled at finitely many poses cannot bound its own content between the samples, so a closed form now states
+  its band (within `eps` of a spherical polynomial of degree `L` in the substrate axis); the grid is sized to it, the content
+  up to `L` is computed, and `eps` is carried into the bound. `FreeWater` states `(0, 0.0)`. A dependant's own forms need the
+  method: dmipy-fit's `ModelSubstrate` does not state it yet, and its phantom models are refused until it does (a change in
+  dmipy-fit, not in this one).
+
+- **`compression.occupancy_at` requires `event_clock_offset`.** Its third argument is followed by the keyword-only
+  `event_clock_offset` (s), which has no default: a call without it raises `TypeError`. Released dmipy-sim 3.0.1 calls it
+  without (`replay.continuation.end_state`).
+- **A window cut from a longer walk states where it opens.** A read that mixes stored event times with the acquisition
+  clock places them by `provenance.window`: its `index`, or its `t0` (s), which the prefix packs of released dmipy-sim
+  3.0.1 state. A record with neither is refused as `window_opening_missing`.
+
+### Changed
+
+- Replay results show the per-measurement `.cutoff_error` estimate beside `.se`. It uses half the projected
+  phase variance of omitted stored bands and modes, assuming independent contributions. A restricted-cylinder replay
+  exceeded the estimate by roughly a tenth. Use `tol=None` without explicit count limits for a full stored read
+  with zero cutoff error, including when comparing with an exact solution.
+- Opening a pack now checks its surface-relaxivity promise. Two packs are refused by name that the last release
+  opened: one whose envelope allows a positive relaxivity but whose contact channel is not stored
+  (`surface_promise_without_channel`), and one whose `surface_relaxivity` flag contradicts the bound it states
+  (`surface_flag_mismatch`). Such a pack never held what a relaxivity read needs, or says two things about it: walk
+  it again, or build it with an envelope whose relaxivity bound is zero. In the same way a header that contradicts
+  itself or its file is refused: a field flag against the field channel's declaration (`field_flag_mismatch`), or a
+  channel declared absent whose tensors are stored (`channel_storage_mismatch`). A check of the header alone, without the
+  tensor names, judges only what the header declares.
+
+- The Miller recurrence for the spherical Bessel functions is written once (`so3.miller_step`, `so3.miller_normalise`,
+  generic over the array namespace); the host, JAX and torch kernels call it.
 
 - The decode-band test no longer forces `OPENBLAS_CORETYPE=Haswell`, which crashed (SIGSEGV) on AVX-512 AMD hosts. It forces
   `Nehalem` and `Sandybridge` instead (kernel paths other than the host's, within the same stated band), each refused by
@@ -17,15 +78,101 @@ the project follows [Semantic Versioning](https://semver.org/).
   treat it as a canonical PGSTE. Only `pgste(...)` carries `'pgste'`. The stimulated-echo structure is unchanged
   (`stimulated_echo`, `TM`, `encoding.ste_flip_angles`). Nothing in this package reads family `'pgste'`.
 
+### Fixed
+
+- A relaxation read of a later window taken on its own (`pack.window(i)` with `i > 0`, or a pack that dmipy-sim cut from a
+  longer walk at `t0 > 0`) applied no T1 or T2 to walkers whose pool is stored as events: it returned 1 where, for example,
+  0.56 is exact. The whole pack and its first window were read correctly.
+- The default axial read's J0 is a table on numpy alone, exact to 1e-14 for arguments up to 10,000; `orbit.axial_orbit` no longer
+  needs the `pose` extra. The default read of 100,000 walkers in 64 directions takes about 1.5 times as long as the plain mean.
+- A pack that was cut from the middle of a longer walk and then continued is refused when its windows are read
+  (`window_clocks_mixed`): the event times of its parts are on two clocks. A pack cut from the start of a walk is not affected.
+
+- The analytic pose projection (`analytic_pose_response`) no longer reports a bound a kernel can exceed: a response
+  sampled at finitely many poses cannot bound its own content between the samples, so the declared angular band and its `eps`
+  are carried into the bound. (Forms that state no band are refused: see Breaking.)
+- Watson zonal ratios keep full accuracy at every concentration: the series (positive weights, a window of
+  `14 sqrt(kappa)` terms around its peak, no gamma-function cancellation) is used up to `kappa = 1e10`, where the
+  leading asymptote is below `1e-13` for every order to 64; the first-order asymptote that took over at `kappa = 700`
+  was off by `4e-3` at order 16. Equal-concentration Bingham distributions take the same evaluation.
+- `ScannerSequence.select` slices every row-indexed concomitant record the accessors read (an ndarray phase, a
+  flat phase, an array of positions), not only tuples and lists.
+
 ### Added
 
+- **Refusals by name since 0.3.4, on routes 0.3.4 already served** (a read that 0.3.4 served may now stop with one of
+  these, each named first in its message):
+  - the RF-aware route (`replay_bloch`): `bloch_longitudinal_recovery` (a labelled preparation followed by a recovery
+    interval, with a finite T1);
+  - a partitioned phantom (`replay_weighted_voxels`, `phantom.partition`): `voxel_finer_than_certified`;
+  - columnar packs (`ColumnarPack`): `per_pool_read_of_whole_cell`, `columnar_block_digest_mismatch`,
+    `columnar_padding_nonzero`, `columnar_column_block_absent`, `columnar_column_codec_unsupported`,
+    `columnar_column_layout_unsupported`, `columnar_bands_mismatch`;
+  - a pack stored with subtractive host dither, read by `walker_phases`, `replay` and the field and position decodes:
+    `host_dither_route`, `host_dither_record_unknown`, `host_dither_runs_invalid`, `host_coding_field_absent`;
+  - the header columns a hub or remote pack references: `header_column_wrong_version`, `header_column_inline`,
+    `header_column_missing`, `header_column_descriptor`, `header_column_sha256_mismatch`, `header_column_payload`;
+  - the weights column of a seeded design: `design_mask_mismatch`, `design_table_mismatch`.
+  The pack-opening refusals of surface relaxivity, a duplicate header key and a header against its file are named under
+  Changed and Added below.
+- Refusal names on routes new since 0.3.4 only (`dither_*`, `linked_channel_invalid`, `g_*`, `reuse_*` with
+  `pore_outside_ladder`, `lamella_outside_ladder`, `sheath_*` and `pore_rotation_seed`, `surface_*` except the two on pack
+  opening, `weighted_field_*`): see the module of each route (`dither`, `columnar_origins`, `g_pools`, `g_menu`, `reuse`,
+  `surface_read`, `weighted_field`).
+
+- Pack headers and metadata are parsed by ONE function, `dmipy_replay.replay.container.loads_header`, which refuses a repeated key by
+  name (`header_duplicate_key: <path>`), an escaped spelling of a key included; a plain `json.loads` kept the last of two equal keys.
+
+- Field scope for the orientation-average reads (`dmipy_replay.replay.orbit`). `field_scopes(pack)` declares each compartment
+  `off`, `uniform` or `varying` from the pack's whole declared field structure: only the lumen of ONE isolated hollow cylinder (a
+  source with one centre, one inner and one outer radius, summation `none` as the writer records a field without images, no cell side and no periodic axis, accepted as a STRICT schema of exactly the writer's record: the key set equals the writer's — an extra key such as `n_images`, `lattice_rows` or `series_order`, and a missing key, are both refused — and every value has its exact type, checked without NumPy coercion: a boolean is not a number, the centre is exactly two real numbers, `channels` is the writer's own channel list, `mean_subtracted` exactly false, `L` null, `periodic` three false booleans; matched by the walls' centres and radii, the
+  wall impermeable and non-binding, the sheath the only magnetic pool) is `uniform`; a lattice, a strand superposition or any
+  incomplete record is `varying`. `check_field_scope` refuses a field-active read of a `varying` compartment by name. A short spin
+  echo is not field-free by itself: under the default `tol=` the resolved plan drops its field modes (0 of 16 on the committed
+  short spin echo, zero residual) and the read is served, while `tol=None` keeps all 16 modes and the residual (0.00633306 rad) —
+  the read is then field-active and refused on a varying field. What the default plan drops is a property of each read, not of
+  spin echoes: a PGSE of 0.5 ms pulses 4 ms apart at b = 1e5 s/m^2, 3 T and chi_iso = -1e-6 keeps 9 of 128 modes (peak residual
+  0.29 rad) and is refused on a varying field; `field_term_active` answers for the read as it resolves. The isolated-source schema
+  takes exactly a finite Python `float` for the centre and radii (the writer's type: no int, NumPy scalar, `Fraction` or
+  `Decimal`; refused by type before any arithmetic), and `ensemble` refuses non-floating input dtypes and values beyond the
+  documented domain instead of clipping them (the bound is computed on the values the mean is).
+  `phase_split(pack, build, bvalues, **read)` returns `(w, ew, M, Phi)`: the gradient-only phase vectors and the per-walker field
+  phases, where the scope allows. **`phase_vectors` keeps its `(w, ew, M)` return and still refuses every field-active read**;
+  the four-tuple is the new function's. `axial_read`, `full_read` and `ensemble` give the averaged reads with their standard
+  error and an optional empirical-Bernstein bound (one-sided Theorem 4 at delta / 4 per tail; refused unless the returned value is
+  the plain mean of the selected walkers, which it then is exactly: zero-weight rows of an unselected pool take no part, and equal
+  weights normalised by their sum are averaged as the plain mean; `symmetry(pack, compartment)` judges only the pools the read starts in). The axis of an axial read is the declared axis in the frame of the phase vectors (`read_axis`: the stored
+  frame, or the lab frame under `orientation=`); an arbitrary boolean walker mask or caller weights are refused, and a
+  substrate declares a symmetry only where its walkers cannot reach the domain box (a reflecting or periodic square box has
+  quarter-turn symmetry only, so free diffusion in a box declares none).
+
+- `dmipy_replay.replay.odf_read`: the orientation-distribution read of a pack -- each walker's axially averaged
+  kernel (:func:`dmipy_replay.replay.orbit.axial_orbit`, as a function of the cosine between the encoding
+  direction and the fibre axis) convolved with any orientation distribution in spherical harmonics by
+  Funk--Hecke, `odf_read(pack, build, bvalues, directions, fod, *, axis, trunc_tol=1e-9, eb_conf=None, **read)`.
+  The ODF is a `dmipy_replay.replay.fod.FOD` (Watson, Bingham -- new `FOD.bingham(frame, kappa, lmax)` -- a
+  measured FOD, or the isotropic powder), whose coefficients come from dmipy-analytic's own forms; a bare
+  coefficient array is refused. The convolution sum's `l_max` is adaptive: the read chooses the smallest even
+  order whose proved truncation bound -- dropping the orders above `L` moves a walker's read by at most
+  `sum_{l>L} sqrt(4 pi/(2l+1)) |kappa_l| ||p_l||_2` (Cauchy--Schwarz and the addition theorem), the ensemble
+  value by the `|ew|`-weighted mean of those -- meets `trunc_tol`, and returns the bound with the read
+  (`ODFRead.bound`, `ODFRead.walker_bound`, `ODFRead.l_max`) alongside the value, its standard error and the
+  optional empirical-Bernstein bound, all formed by the one shared helper `orbit.ensemble_read(w, ew, values,
+  eb_conf=...)` from the per-walker values (`ODFRead.per_walker`). The kernel's Legendre coefficients are the
+  closed form `kernel_coeffs(M, axis, lmax)` = `(2l+1) i^l j_l(|M|) P_l(axis . M/|M|)`, numpy alone. An axis
+  density is antipodally symmetric, so only the kernel's even orders enter. The phases come from
+  `orbit.phase_vectors` (the one band contraction), which refuses by name a read carrying a
+  susceptibility-field term; `orbit.ensemble_read` is now also the error bar of the orbit reads' tests.
+  Oracles: `kappa = 0` reproduces `full_orbit` exactly, `kappa -> infinity` approaches the undispersed
+  `axial_orbit` read within the proved bound, and a measured FOD, an intermediate-`kappa` Watson and a
+  Bingham match dense orientation quadrature per walker (`tests/test_odf_read.py`).
 - `dmipy_replay.replay.orbit`: the closed-form symmetry-orbit average of each walker's phase read, `axial_orbit(M, polar_angle, *, axis)`
   (`exp(i cos(theta) M_a) J0(sin(theta) |M_perp|)`, a cylinder) and `full_orbit(M)` (`sin|M| / |M|`, a sphere), for the
   walkers' phase vectors `M`, which `phase_vectors(pack, build, bvalues)` forms from `ReplayPack.walker_phases` (the one
   band contraction) at the three coordinate directions. The mean over walkers of the average has the expectation of the
   mean over walkers of `exp(i n . M)` at one direction, with less variance. `tools/measure_orbit_variance.py` measures
-  the saving on an isolated sphere and cylinder; `tools/make_orbit_packs.py` walks them. The J0 form needs scipy (the
-  `pose` extra); the sinc form needs numpy alone. `phase_vectors` serves the gradient term only: a read that carries a
+  the saving on an isolated sphere and cylinder; `tools/make_orbit_packs.py` walks them. Both forms need numpy
+  alone. `phase_vectors` serves the gradient term only: a read that carries a
   susceptibility-field term (`ReplayPack.field_term_active`, e.g. an unrefocused gradient echo with a tissue chi and a
   scanner B0) is refused by name, because that term is the same for every direction and `n . M` would count it `sum(n)` times.
 - `mde(directions, delta, Delta, mixing_times, *, G=None, bvalues=None, dt, slew_rate=np.inf, timing=None, TE=None)`:

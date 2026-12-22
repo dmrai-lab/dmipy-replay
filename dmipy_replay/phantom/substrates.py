@@ -27,11 +27,16 @@ class AnalyticSubstrate(Protocol):
     one value per measurement of ``seq``; the phantom composes poses, the form never disperses itself.
 
     ``oriented`` says whether the form has a pose at all: ``False`` for an isotropic form (free water), whose
-    ``response`` ignores ``pose``; ``True`` for a form with an axis (a stick, a cylinder), whose ``response`` at
-    ``pose`` -- a 3x3 rotation of the canonical frame, the axis along its third column -- is what the phantom
-    expands over SO(3) and contracts with a voxel's orientation distribution, exactly as a pack's (RPH.md 6).
+    ``response`` ignores ``pose``; ``True`` for a form with an axis (a stick, a cylinder). The phantom evaluates
+    the response at a peak or frame directly, using a 3x3 rotation with the axis along the third column.
+    For dispersed orientations, it integrates the angular response against the voxel's distribution (RPH.md 6).
     An oriented form takes an orientation field in :meth:`Phantom.compose` like a pack and is refused without
-    one. ``model`` names the form for the file: sim's own (``free_water``) or a namespaced one,
+    one. A form may set ``axially_symmetric_about_gradient = True`` to permit a one-dimensional rule on rows
+    with collinear effective gradients (within the projection's numerical tolerance). This declares that the
+    row's response depends on the pose only through ``u · ĝ``, where ``u`` is the substrate axis and ``ĝ`` is
+    the unit direction of the strongest effective gradient sample (the z axis for a zero gradient).
+    Without this declaration the projection uses a spherical rule. The angular band is required either way.
+    ``model`` names the form for the file: sim's own (``free_water``) or a namespaced one,
     ``"<package>:<Name>"``, read back by ``<package>.phantom.analytic_substrate(meta)`` (RPH.md 3.1).
 
     A closed form is **full-tier**: every knob a pack takes has an exact value for it. A form with no
@@ -42,6 +47,13 @@ class AnalyticSubstrate(Protocol):
     oriented: bool
 
     def response(self, seq, pose=None) -> np.ndarray: ...
+
+    # An oriented form that is expanded for dispersed orientations
+    # (:func:`~dmipy_replay.replay.pose.analytic_pose_response`) also states the angular band its response is
+    # computed within, ``angular_band(seq) -> (L, eps)``: for every pose, the response as a function of the
+    # substrate axis is within ``eps`` (sup norm) of a spherical polynomial of degree at most ``L`` (``L`` one
+    # integer or one per measurement; ``eps = 0`` for an exact polynomial). It cannot be read from samples of
+    # ``response``, so a form that does not state it is refused by name where an expansion is needed.
 
     def to_meta(self) -> dict: ...
 
@@ -192,6 +204,7 @@ class FreeWater(_Declared):
     kind = "analytic"
     model = "free_water"
     oriented = False
+    axially_symmetric_about_gradient = True
 
     def __init__(self, *, m0, tissue, name="csf/free-water"):
         from dmipy_replay.spec.tissue import Tissue
@@ -209,6 +222,10 @@ class FreeWater(_Declared):
             if v is not None and float(v) <= 0:
                 raise ValueError(f"{k} is a relaxation time in seconds and must be positive: {v}")
         self.tissue = tissue
+
+    def angular_band(self, seq):
+        """``(0, 0.0)``: the response ignores the pose, a polynomial of degree zero in the axis."""
+        return 0, 0.0
 
     def response(self, seq, pose=None):
         """``exp(-b D)`` per measurement (the sequence's declared b, else the integral of its effective gradient),

@@ -85,10 +85,27 @@ class FOD:
 
     @classmethod
     def watson(cls, kappa, mu=(0.0, 0.0, 1.0), lmax=8):
-        """A Watson distribution about ``mu`` (exact coefficients, :func:`dmipy_analytic.orientation.watson_sh`)."""
-        from dmipy_analytic.orientation import watson_sh
-        mu = np.asarray(mu, np.float64); mu = mu / np.linalg.norm(mu)
-        return cls.native(watson_sh(mu, float(kappa), l_max=lmax), source=f"Watson kappa={kappa:g}")
+        """A Watson distribution about ``mu`` (exact coefficients, :func:`dmipy_replay.replay.so3.watson_sh` --
+        this package's one stable Watson evaluation, which normalizes ``mu`` itself)."""
+        from .so3 import watson_sh
+        return cls.native(watson_sh(mu, kappa, lmax), source=f"Watson kappa={kappa:g}")
+
+    @classmethod
+    def bingham(cls, frame, kappa, lmax=8):
+        """A Bingham distribution in a declared ``frame`` (exact coefficients,
+        :func:`dmipy_replay.replay.so3.bingham_sh_coeffs`): the axis fans anisotropically, with the
+        concentrations ``kappa = (k1, k2)`` about the frame's first two columns (larger is tighter; equal
+        concentrations are the Watson of that concentration) and the frame's third column the mean
+        direction. The frame must be a rotation and the concentrations non-negative (a girdle is not
+        here), each refused by name."""
+        from .so3 import bingham_sh_coeffs
+        F = np.asarray(frame, np.float64).reshape(3, 3)
+        if not np.all(np.isfinite(F)) or np.max(np.abs(F.T @ F - np.eye(3))) > 1e-9:
+            raise ValueError(f"the Bingham frame is a finite rotation (orthonormal columns), got {frame!r}")
+        k = (float(kappa[0]), float(kappa[1])) if np.ndim(kappa) else (float(kappa), float(kappa))
+        if k[0] < 0.0 or k[1] < 0.0:
+            raise ValueError(f"the Bingham concentrations are non-negative, got {k}")
+        return cls.native(bingham_sh_coeffs(F, k, lmax), source=f"Bingham kappa={k}")
 
     @classmethod
     def isotropic(cls, lmax=8):

@@ -24,7 +24,7 @@ import numpy as np
 
 from . import hub
 from . import codec as _codec
-from .container import DTYPES, parse_header, tensor_of
+from .container import DTYPES, loads_header, parse_header, tensor_of
 from .hub import _coalesce, parse_uri
 from .planning import PLAN_TOL, planned
 from .replay import ReplayPack, _stored_channel
@@ -85,7 +85,7 @@ class RemotePack:
         _, header = parse_header(self._range(0, 8 + n - 1))
         self._base = 8 + n
         self.bytes_fetched = 8 + n + 8
-        self.meta = json.loads((header.pop("__metadata__", None) or {}).get("rpk") or "{}")
+        self.meta = loads_header((header.pop("__metadata__", None) or {}).get("rpk") or "{}")
         from .features import refuse_unsupported_features
         from .header_columns import references, resolve
         from .replay import _admit_fidelity, _refuse_predating, refuse_class_route
@@ -283,7 +283,7 @@ class RemotePack:
         self._views.clear()                                      # a wider view supersedes the narrower ones (and their decoded bands)
         self._fetch(names)
         arrays = {n: self._held[n] for n in names}
-        meta = json.loads(json.dumps(self.meta))
+        meta = loads_header(json.dumps(self.meta))
         cx = meta["compression"]
         cx["K"] = K_read
         if cx.get("container"):
@@ -364,7 +364,7 @@ class RemotePack:
         return names, K_read, M_read
 
     def replay(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None, complex_signal=False,
-               tol=PLAN_TOL, K=None, modes=None):
+               tol=PLAN_TOL, K=None, modes=None, estimator="auto"):
         """:meth:`ReplayPack.replay` on the tensors the plan reads, fetched by byte range: the same signal, bit for bit, as the
         pack downloaded whole and read at the same ``K`` and ``modes``. The array returned carries the plan
         (``S.plan``), of the whole pack; :attr:`bytes_fetched` is what the file cost so far."""
@@ -377,8 +377,8 @@ class RemotePack:
         field = plan.modes_stored > 0 and self._field_active(tissue, scanner)
         view = self._replay_view(waveform, plan, contact=contact, field=field)
         S = view.replay(waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
-                        complex_signal=complex_signal, K=plan.K, modes=(plan.modes if field else None))
-        return planned(S, plan)
+                        complex_signal=complex_signal, K=plan.K, modes=(plan.modes if field else None), estimator=estimator)
+        return planned(S, plan, estimator=S.estimator, se=S.se)
 
     # ---- the weight column
     @property

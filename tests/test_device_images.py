@@ -1,4 +1,4 @@
-"""The study and the device images on the committed fixtures: a study on a pack is the replay of each pair, a columnar
+"""The study and the device images on the committed fixtures: a study on a pack is the naive replay of each pair, a columnar
 layout's study image is the per-pair image, and JAX and torch image a layout as numpy does, to the float32 rounding
 of the phases. NumPy is the default everywhere; JAX and torch run where they are stated."""
 from pathlib import Path
@@ -28,7 +28,7 @@ def test_a_study_on_a_pack_is_the_replay_of_every_pair():
     tissue = dr.Tissue(T2={p["name"]: 0.07 for p in pk.meta["substrate"]["pools"]})
     S = pk.study(Study(StudyProtocol([Acquisition(a), Acquisition(b)]), tissues=(None, tissue)))
     for k, t in enumerate((None, tissue)):
-        ref = np.concatenate([np.ravel(pk.replay(s, tissue=t)) for s in (a, b)])          # both at the plan's bands
+        ref = np.concatenate([np.ravel(pk.replay(s, tissue=t, estimator="naive")) for s in (a, b)])
         np.testing.assert_allclose(S[k], ref, rtol=0, atol=1e-12)
 
 

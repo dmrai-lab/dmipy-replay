@@ -8,19 +8,19 @@ on a pack, :meth:`~dmipy_replay.replay.remote.RemotePack.plan` on a pack on the 
 :meth:`~dmipy_replay.replay.columnar.ColumnarPack.plan` on the columnar layout):
 
 * the bands beyond ``K'`` carry the phase variance ``gamma^2 sum_{k>K'} sum_d var_{k,d} W_{m,k,d}^2`` under the
-  waveform's projection ``W``; a dropped independent phase under-attenuates the signal by half of it, and the plan's
-  band error is the largest of that half over the measurements;
+  waveform's projection ``W`` in the planner's independent-phase model. The plan's band error estimate is
+  the largest half-variance over the measurements;
 * the field modes beyond ``M`` carry ``(gamma B0 (|chi_iso| + |chi_aniso|))^2 sum_{k>M} gate_k^2 sum_ch var_{ch,k}``,
   halved, the channel sum being the worst case over field directions;
-* the plan is the fewest bands and the fewest modes whose error is at most ``tol`` times the pack's Monte-Carlo
+* the plan is the fewest bands and the fewest modes whose estimated error is at most ``tol`` times the pack's Monte-Carlo
   floor.
 
 The variances come from a stated source, named in the plan. The bands': the header's measured per-band record where the
 pack carries one (a view of the columnar layout does), else the free bridge's ``2 D T^2 / (pi k)^2`` at the pack's
-recorded diffusivity (:func:`~dmipy_replay.replay.compression.band_variances`), the walk-free closed form the pack's
-certificate truncates with (``fidelity.terms.truncation_from``) and a restricted walk's variance never exceeds. The modes':
-the header's record, else measured on a pilot of the pack's walkers (:func:`pilot_size`). A pack with neither is refused by
-name.
+recorded diffusivity (:func:`~dmipy_replay.replay.compression.band_variances`). The modes': the header's record, else
+measured on a pilot of the pack's walkers (:func:`pilot_size`). A pack with neither is refused by name. Restricted
+walks can correlate the kept and dropped phases, leaving a first-order contribution to the signal change that the
+half-variance estimate omits. A transverse PGSE read of restricted cylinders exceeded the estimate by roughly a tenth.
 """
 from dataclasses import dataclass, asdict
 
@@ -93,9 +93,9 @@ def band_variance(meta, K, T, D):
 
 
 def band_tail(G_eff, dt_wf, windows, var):
-    """``(n_meas, K + 1)``: column ``j`` the band error of keeping the lowest ``j`` bands -- half the phase variance of
+    """``(n_meas, K + 1)``: column ``j`` estimates the band error of keeping the lowest ``j`` bands -- half the phase variance of
     bands ``j .. K - 1`` under ``G_eff`` ``(n_meas, n_wf, n_c)`` (on its grid ``dt_wf``), summed over the walk's windows
-    ``[(T, t0), ...]`` (the windows' phases are independent). ``var`` is ``(K, n_c)`` and column ``K`` is 0."""
+    ``[(T, t0), ...]`` under the independent-phase model. ``var`` is ``(K, n_c)`` and column ``K`` is 0."""
     from .compression import band_projection
     G = np.asarray(G_eff, np.float64)
     K, n_c = var.shape[0], G.shape[2]
@@ -108,7 +108,7 @@ def band_tail(G_eff, dt_wf, windows, var):
 
 
 def waveform_band_need(G, dt, T, stored, diffusivity, tolerance, *, windows=None):
-    """Return the fewest bands within tolerance and the per-measurement signal error at the stored count.
+    """Return the fewest bands meeting the target and the per-measurement error estimate at the stored count.
 
     The free bridge's closed-form variance includes the tail to infinity. Search beyond storage for a
     diagnostic count, up to CONTINUOUS_BAND_CAP times the stored count, then report an infinite need.
@@ -139,7 +139,7 @@ def waveform_band_need(G, dt, T, stored, diffusivity, tolerance, *, windows=None
 
 
 def mode_tail(gate, dt_wf, windows, K_f, var, B0, chi):
-    """``(K_f + 1,)``: entry ``j`` the field error of keeping the lowest ``j`` modes -- half the phase variance of modes
+    """``(K_f + 1,)``: entry ``j`` estimates the field error of keeping the lowest ``j`` modes -- half the phase variance of modes
     ``j .. K_f - 1`` for the gate ``gate`` (on its grid ``dt_wf``) at the field ``B0`` and the susceptibility scale
     ``chi = |chi_iso| + |chi_aniso|``. ``var`` is the ``(K_f,)`` variance summed over the channels; windows as in
     :func:`band_tail`."""
@@ -166,13 +166,16 @@ def fewest(err, candidates, limit):
 @dataclass(frozen=True)
 class ReadPlan:
     """What a replay of one acquisition reads of a pack, stated before it reads: ``K`` of the ``K_stored`` position bands
-    and ``modes`` of the ``modes_stored`` field modes, the truncation error each costs (signal units, the largest over
+    and ``modes`` of the ``modes_stored`` field modes, their estimated truncation errors (signal units, the largest over
     the measurements) against ``limit = tol * floor``, where the variances came from, and the stored bytes of the
     position and field tensors read against all of them.
 
     ``bands_chosen`` / ``modes_chosen`` say whether the count is the plan's (``"planned"``) or the caller's
-    (``"explicit"``, ``K=`` / ``modes=``); an explicit count carries the same error. ``modes_stored`` is 0 and ``modes``
-    is 0 when the replay reads no field. Dropped independent phases add, so :attr:`error` is the sum."""
+    (``"explicit"``, ``K=`` / ``modes=``); each count carries its estimate. ``modes_stored`` is 0 and ``modes``
+    is 0 when the replay reads no field. The independent-phase estimates add, so :attr:`error` is the sum and can
+    include an unstored tail. ``cutoff_error`` estimates the effect of omitting stored bands and modes per measurement.
+    A full stored read with ``tol=None`` and no explicit count limits has zero cutoff error, represented by an empty
+    tuple when the plan has no measurement grid."""
     K: int
     K_stored: int
     band_error: float
@@ -190,27 +193,31 @@ class ReadPlan:
     floor_source: str = FLOOR_CERTIFICATE         #: where :attr:`floor` came from (:func:`floor_of`)
 
     uncertified: str | None = None               #: advisory inherited from an admitted pack
+    cutoff_error: tuple[float, ...] = ()
+    estimator_note: str | None = None            #: why an automatic read took the plain mean where an average was possible in form
 
     @property
     def limit(self):
-        """The error the plan allows: ``tol`` times the floor."""
+        """The target for the error estimate: ``tol`` times the floor."""
         return self.tol * self.floor
 
     @property
     def error(self):
-        """The planned truncation error of the read: the band and the mode errors together."""
+        """The truncation error estimate of the read, equal to the sum of the band and mode estimates."""
         return self.band_error + self.mode_error
 
     def as_dict(self):
         out = dict(asdict(self), error=self.error, limit=self.limit)
-        if self.uncertified is None:
-            del out["uncertified"]
+        del out["cutoff_error"]  # Keep the summary schema for consumers of the scalar plan.
+        for key in ("uncertified", "estimator_note"):   # stated only where there is one
+            if out[key] is None:
+                del out[key]
         return out
 
     def __str__(self):
-        s = (f"K = {self.K}/{self.K_stored} bands ({self.bands_chosen}, error {self.band_error:.2e}; variance {self.band_variance})")
+        s = (f"K = {self.K}/{self.K_stored} bands ({self.bands_chosen}, error estimate {self.band_error:.2e}; variance {self.band_variance})")
         if self.modes_stored:
-            s += f"; {self.modes}/{self.modes_stored} modes ({self.modes_chosen}, error {self.mode_error:.2e}; variance {self.mode_variance})"
+            s += f"; {self.modes}/{self.modes_stored} modes ({self.modes_chosen}, error estimate {self.mode_error:.2e}; variance {self.mode_variance})"
         s += f"; limit {self.limit:.2e} = {self.tol:g} x floor {self.floor:.2e} ({self.floor_source}); reads {self.bytes_read} of {self.bytes_stored} bytes"
 
         if self.uncertified is not None:
@@ -223,23 +230,55 @@ class Planned(np.ndarray):
     per-walker factors of :meth:`~dmipy_replay.replay.replay.ReplayPack.walker_signals`. It is an ``ndarray`` in every other
     respect; slicing, arithmetic and reductions keep the plan, and the array a plan-free reader makes has ``plan = None``."""
     plan = None
+    estimator = None
+    se = None
+    cutoff_error = None  #: Per-measurement error estimate from omitting stored bands and modes.
 
     def __array_finalize__(self, obj):
         self.plan = getattr(obj, "plan", None)
+        self.estimator = getattr(obj, "estimator", None)
+        self.se = getattr(obj, "se", None)
+        self.cutoff_error = getattr(obj, "cutoff_error", None)
+
+    def __repr__(self):
+        array = super().__repr__()
+        if self.estimator is None:
+            return array
+        se = "None" if self.se is None else np.array2string(self.se, threshold=8)
+        cutoff = "None" if self.cutoff_error is None else np.array2string(self.cutoff_error, threshold=8)
+        return f"{array[:-1]}, estimator={self.estimator!r}, se={se}, cutoff_error={cutoff} (estimate))"
+
+    def __getitem__(self, key):
+        out = super().__getitem__(key)
+        if isinstance(out, Planned):
+            if self.se is not None and self.se.shape == self.shape:
+                out.se = self.se[key]
+            if self.cutoff_error is not None and self.cutoff_error.shape == self.shape:
+                out.cutoff_error = self.cutoff_error[key]
+        return out
 
     def __reduce__(self):
         fn, args, state = super().__reduce__()
-        return fn, args, (state, self.plan)
+        return fn, args, (state, self.plan, self.estimator, self.se, self.cutoff_error)
 
     def __setstate__(self, state):
         super().__setstate__(state[0])
         self.plan = state[1]
+        if len(state) >= 4:
+            self.estimator, self.se = state[2:4]
+        if len(state) == 5:
+            self.cutoff_error = state[4]
 
 
-def planned(array, plan):
+def planned(array, plan, *, estimator=None, se=None, cutoff_error=None):
     """``array`` as a :class:`Planned` carrying ``plan`` (no copy)."""
     out = np.asarray(array).view(Planned)
     out.plan = plan
+    out.estimator = estimator
+    out.se = se
+    if cutoff_error is None and estimator is not None and isinstance(plan, ReadPlan):
+        cutoff_error = np.asarray(plan.cutoff_error) if plan.cutoff_error else np.zeros(out.shape)
+    out.cutoff_error = cutoff_error
     return out
 
 
@@ -247,14 +286,17 @@ def planned(array, plan):
 _RANGE = r"_b(\d+)(?:u\d+)?$"
 
 
-def planned_bytes(table, meta, K, modes):
+def planned_bytes(table, meta, K, modes, *, position_axes=None):
     """``(read, stored)``: the stored bytes of the position and field tensors a read of ``K`` bands and ``modes`` modes
     touches, and of all of them. ``table`` maps a tensor name to ``(shape, itemsize)``. A band range or mode range is
     read whole when it holds a band or mode of the prefix; a tensor of one piece (the float container's ``pos_x``, an
-    unbanded field tensor) is read whole."""
+    unbanded field tensor) is read whole. A tuple of ``position_axes`` restricts the position tensors read, with an
+    empty tuple for a read without position data."""
     import re
+    from .compression import POSITION_AXES
     from .replay import _stored_channel
 
+    axes = POSITION_AXES if position_axes is None else tuple(POSITION_AXES[i] for i in position_axes)
     cx = meta.get("compression") or {}
     container = cx.get("container")
     one_step = isinstance(container, dict)
@@ -275,12 +317,14 @@ def planned_bytes(table, meta, K, modes):
                 keep = band["bands"][0] < K
             else:
                 keep = True if not m else int(m.group(1)) < len(band_starts) and band_starts[int(m.group(1))] < K
+            if position_axes is not None:
+                keep = keep and base.startswith(axes)
         elif base.startswith("susc_path_dct"):
             keep = True if not m else int(m.group(1)) < len(mode_starts) and mode_starts[int(m.group(1))] < modes
             if modes == 0:
                 keep = False
         elif base in ("pos_band_scale", "susc_path_scale"):
-            keep = base == "pos_band_scale" or modes > 0
+            keep = bool(axes) if base == "pos_band_scale" else modes > 0
             if one_step and base == "pos_band_scale":
                 n = np.dtype(np.float64).itemsize  # the shared step stored in the file
         else:

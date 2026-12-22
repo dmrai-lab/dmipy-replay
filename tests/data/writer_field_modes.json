@@ -1,0 +1,123 @@
+{
+  "none": {
+    "kind": "hollow_cylinder",
+    "centers": [
+      [
+        0.0,
+        0.0
+      ]
+    ],
+    "inner_radii": [
+      2e-06
+    ],
+    "outer_radii": [
+      3e-06
+    ],
+    "L": null,
+    "summation": "none",
+    "channels": [
+      "iso_local",
+      "iso_P_xx",
+      "iso_P_yy",
+      "iso_P_xy",
+      "iso_P_xz",
+      "iso_P_yz",
+      "aniso_G_xx",
+      "aniso_G_yy",
+      "aniso_G_zz",
+      "aniso_G_xy",
+      "aniso_G_xz",
+      "aniso_G_yz"
+    ],
+    "mean_subtracted": false,
+    "periodic": [
+      false,
+      false,
+      false
+    ]
+  },
+  "lattice": {
+    "kind": "hollow_cylinder",
+    "centers": [
+      [
+        0.0,
+        0.0
+      ]
+    ],
+    "inner_radii": [
+      2e-06
+    ],
+    "outer_radii": [
+      3e-06
+    ],
+    "L": 6e-05,
+    "summation": "lattice",
+    "channels": [
+      "iso_local",
+      "iso_P_xx",
+      "iso_P_yy",
+      "iso_P_xy",
+      "iso_P_xz",
+      "iso_P_yz",
+      "aniso_G_xx",
+      "aniso_G_yy",
+      "aniso_G_zz",
+      "aniso_G_xy",
+      "aniso_G_xz",
+      "aniso_G_yz"
+    ],
+    "mean_subtracted": false,
+    "periodic": [
+      true,
+      true,
+      false
+    ],
+    "lattice_rows": 6
+  },
+  "lattice_near_far": {
+    "kind": "hollow_cylinder",
+    "centers": [
+      [
+        0.0,
+        0.0
+      ]
+    ],
+    "inner_radii": [
+      2e-06
+    ],
+    "outer_radii": [
+      3e-06
+    ],
+    "L": 6e-05,
+    "summation": "lattice_near_far",
+    "channels": [
+      "iso_local",
+      "iso_P_xx",
+      "iso_P_yy",
+      "iso_P_xy",
+      "iso_P_xz",
+      "iso_P_yz",
+      "aniso_G_xx",
+      "aniso_G_yy",
+      "aniso_G_zz",
+      "aniso_G_xy",
+      "aniso_G_xz",
+      "aniso_G_yz"
+    ],
+    "mean_subtracted": false,
+    "periodic": [
+      true,
+      true,
+      false
+    ],
+    "lattice_rows": 6,
+    "series_order": 9,
+    "near_cells": 2,
+    "series_cells_per_side": 10,
+    "series_list_length": 1,
+    "series_tolerance": 1e-06,
+    "series_tolerance_abs": 3.898509228420906e-08,
+    "series_bound_max": 8.469214789124067e-09,
+    "series_table_bytes": 8400
+  }
+}

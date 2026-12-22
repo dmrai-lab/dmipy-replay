@@ -206,3 +206,31 @@ def test_a_torch_device_word_names_the_route():
     from dmipy_replay.replay.pose_device import route
     assert route("torch:cpu") == ("torch", torch.device("cpu"))
     assert route("torch")[0] == "torch" and route("numpy") == ("numpy", None)
+
+
+def test_the_device_bessel_recurrence_shares_the_host_constants():
+    """One Miller recurrence for the spherical Bessel functions: the device kernels read the host's constants
+    (:data:`~dmipy_replay.replay.so3.MILLER_F32` / ``MILLER_F64``) and its start-order rule
+    (:func:`~dmipy_replay.replay.so3.miller_start_order`), so the host and the devices cannot drift apart.
+    The torch kernel, started at the host's own rule and run in float64, reproduces the host's recurrence."""
+    torch = pytest.importorskip("torch")
+    import inspect
+    from dmipy_replay.replay import pose_device, so3
+    # the device module keeps no recurrence constants of its own: its kernels read so3's (pose_device
+    # imports so3 inside the kernels, that file's convention), so a copied constant fails here
+    src = inspect.getsource(pose_device)
+    for name in ("MILLER_F32", "MILLER_F64", "miller_start_order"):
+        assert not hasattr(pose_device, name)
+        assert f"{name} =" not in src
+    assert "so3.MILLER_F32" in src and "so3.miller_start_order" in src
+    rng = np.random.default_rng(11)
+    x = np.concatenate([rng.uniform(0.0, 40.0, 500), [0.0, 1e-13, 1e-7, np.pi, 2 * np.pi]])
+    L = 20
+    N = so3.miller_start_order(L, np.abs(x).max())
+    ref = so3.spherical_jn_all(L, x)
+    got = pose_device.spherical_jn_torch(L, torch.as_tensor(x), N).numpy()
+    assert np.abs(got - ref).max() <= 1e-12 * np.abs(ref).max()
+    # and the device route's start order is the host's rule
+    import jax.numpy as jnp  # noqa: F401  (the jax extra is this module's gate)
+    dev = pose_device.spherical_jn_all(L, x, device="jax", chunk_bytes=1 << 14)
+    assert np.abs(dev - ref).max() <= 2e-5 * np.abs(ref).max()

@@ -1,12 +1,12 @@
 """Integrity checks for the packed A mask and the per-voxel reference mixture."""
 from dataclasses import dataclass
 import hashlib
-import json
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+from ..container import loads_header
 from .column import DESIGN_A_DIGEST, CodecRefusal, _is_int, walker_set_spans
 
 BETA_TABLE = "seeding_beta_table"
@@ -53,9 +53,9 @@ def local_documents(path, manifest):
 
 def _document(path, code):
     try:
-        value = json.loads(path.read_bytes())
+        value = loads_header(path.read_bytes())
     except (OSError, ValueError) as exc:
-        raise CodecRefusal(code, f"{path.name}: cannot read JSON") from exc
+        raise CodecRefusal(code, f"{path.name}: cannot read JSON: {exc}") from exc
     if not isinstance(value, dict):
         raise CodecRefusal(code, f"{path.name}: expected a JSON object")
     return value

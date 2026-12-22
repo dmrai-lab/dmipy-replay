@@ -22,6 +22,15 @@ signal = pack.replay(seq)                                                    # t
 signal = pack.replay(seq, tissue=pack.nominal, scanner=pack.nominal_field_T) # the substrate's nominal tissue
 ```
 
+The result reports the estimator in `signal.estimator` and the walker-level standard error in `signal.se`.
+Replay uses the pack's declared symmetry for a row where that keeps the read's expectation, and the plain mean where it
+does not: a pack whose spin weights vary within a pool, a boolean walker mask, an unbalanced encoding, or a field that
+varies over the compartment is read as the plain (weighted) mean. Whether an encoding row is collinear is judged at the
+precision of the stored waveform (float32), so oblique directions take the sphere's and the cylinder's average. Where the
+rows of one sequence need different estimators, `signal.estimator` has one name per measurement and `signal.plan` says
+why; a plain mean read for the pack's weights carries the reason in `signal.plan.estimator_note`. Pass
+`estimator="naive"` to recover the original scalar read, bit for bit.
+
 A pack you built yourself with dmipy-sim states no certificate, so opt in with `dr.read_rpk("my_pack.rpk", allow_uncertified=True)`.
 A published, certified pack needs no opt-in.
 
@@ -71,15 +80,30 @@ numerical cap less its other certified terms, `pack.truncation_budget`) or plays
 refused by name, and so is a field strength or susceptibility beyond the certified field scale (`pack.field_envelope`)
 or a relaxivity beyond the contact envelope.
 
+For straight fibres with a recorded independent Gaussian axial step, use
+`dmipy_replay.replay.orbit.axial_diffusion(pack, seq)` to obtain the complex
+signal and its per-measurement standard error. The read conditions on each
+walker's C1 compartment history and sums the axial attenuation on the physics
+step grid. An active hollow-cylinder susceptibility field is supported because
+its phase follows the transverse path. Use `pack.walker_signals(seq,
+axial_diffusion=True)` to get the individual factors.
+
 ## Plan before read
 
-A replay decodes only the position bands and field modes the acquisition needs: the fewest whose dropped tail costs
-at most `tol` (0.25 by default) times the pack's Monte-Carlo floor. `pack.plan(seq)` states that read before any
-band is decoded: the bands and modes, the error each truncation costs, where the variances it was weighed with come
-from, and the bytes read against the bytes stored. The array a replay returns carries its plan (`S.plan`); `K=` and
-`modes=` read a stated depth, `tol=None` reads every stored band and mode. A prefix read is bit for bit the full
-decode cut at the same depth, and each tensor selection is decoded once per pack and held
+A replay chooses the fewest position bands and field modes whose estimated truncation error meets the planning
+target of `tol` (0.25 by default) times the pack's Monte-Carlo floor. Before decoding any band, `pack.plan(seq)`
+reports the counts, the error estimate, the variance sources and the bytes to read. A replay result carries that plan
+as `S.plan`. Pass `K=` or `modes=` to read a stated depth. For comparisons with exact solutions, use `tol=None`
+without explicit count limits to read every stored band and mode. A prefix read is bit for bit the full decode cut at
+the same depth, and each tensor selection is decoded once per pack and held
 (`pack.decode_budget`, `pack.release_decoded()`).
+
+`S.cutoff_error` estimates the change from dropping stored bands and modes for each measurement. The planner
+uses half the projected phase variance, summing the contributions as independent. It uses stored band variances
+where available and free-diffusion bridge variances otherwise. Restricted motion can correlate the retained and
+dropped phases. In a transverse PGSE replay of restricted cylinders, the measured change exceeded the estimate by
+roughly a tenth. `S.plan.error` is also an estimate and can include a tail beyond storage. A full stored read has
+zero `S.cutoff_error` and still carries the pack's other errors and walker sampling uncertainty.
 
 Across CPUs the decode is the same to far below the codec step, but not always to the last bit. Measured over 675
 decoded arrays of the test fixtures, across the OpenBLAS core (the host's AVX-512 kernels against the Nehalem and Sandybridge ones),
