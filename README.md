@@ -191,6 +191,8 @@ pack.replay_bloch(seq, b1_scale=0.92)           # the real pulses at 92 % transm
 The reader is the file's own text and numpy (formats 1.4 and 1.5). Each RF pulse carries its played B1(t) as its
 envelope, including shape, phase and carrier offset, so the vector-Bloch route plays the actual pulse. A B1+ *map*
 is not part of a Pulseq file; it is the `b1_scale` knob (per pack, or per walker).
+For a varying-phase pulse without a stated flip, `flip_deg` is the Bloch rotation from equilibrium at its carrier,
+so a multiband pulse can have a near-zero centre flip while exciting its bands.
 
 A b-value table (s/mm², one direction per volume) is `from_btable(bvals, bvecs, delta=, Delta=, TE=)`. A table
 carries no timing, so `delta` and `Delta` are required; nothing fills them in from a default.
