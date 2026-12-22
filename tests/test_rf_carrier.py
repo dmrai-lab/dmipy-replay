@@ -9,7 +9,7 @@ from dmipy_analytic.constants import GAMMA
 
 from dmipy_replay import ScannerSequence, read_rpk
 from dmipy_replay.acquisition.rf import B1Pulse, RFEvent
-from dmipy_replay.replay.bloch import BlochRefusal, _bloch_timeline, replay_bloch
+from dmipy_replay.replay.bloch import _bloch_timeline, replay_bloch
 from dmipy_replay.replay.bloch_jax import replay_bloch_jax
 from dmipy_replay.sequences.pulseq import from_pulseq
 
@@ -40,13 +40,30 @@ def _replay(engine, events, steps, *, fields=(0.0,), start=None, z=None, G=None,
     return engine(walk, DT, G, DT, events, t0=t0, extra_phase_per_step=extra, return_state=True, **kw)
 
 
-def _water_oracle(events, steps, fields, T1=np.inf, T2=np.inf):
-    """Integrate dM/dt = omega(t) cross M - diag(1/T2, 1/T2, 1/T1) M.
+def _expm(A):
+    """Stacked matrix exponential by scaling and squaring with an 18-term Taylor polynomial (numpy only, so
+    the oracle runs on the core lane without scipy): exact to roundoff for the small norms here."""
+    A = np.asarray(A, np.float64)
+    norm = float(np.abs(A).sum(axis=-1).max())
+    s = max(0, int(np.ceil(np.log2(norm / 0.5)))) if norm > 0.5 else 0
+    A = A / 2.0 ** s
+    E = np.broadcast_to(np.eye(A.shape[-1]), A.shape).copy()
+    term = E.copy()
+    for k in range(1, 19):
+        term = term @ A / k
+        E = E + term
+    for _ in range(s):
+        E = E @ E
+    return E
+
+
+def _water_oracle(events, steps, fields, T1=np.inf, T2=np.inf, M0=1.0):
+    """Integrate the affine Bloch equation dM/dt = omega(t) x M - diag(1/T2, 1/T2, 1/T1) M + (0, 0, M0/T1).
 
     At fixed field, each midpoint generator is exponentiated on a grid four times
-    finer than replay's. The B1 vector turns directly in the water frame.
+    finer than replay's, as the augmented 4x4 system d[M;1]/dt = [[A, b], [0, 0]] [M;1] with b = (0, 0, M0/T1)
+    -- the longitudinal recovery toward the equilibrium M0. The B1 vector turns directly in the water frame.
     """
-    expm = pytest.importorskip('scipy.linalg').expm
     h = DT / 4
     times = (np.arange(steps * 4) + 0.5) * h
     rf = np.zeros(times.size, dtype=complex)
@@ -56,17 +73,18 @@ def _water_oracle(events, steps, fields, T1=np.inf, T2=np.inf):
         active = (local >= 0.0) & (local < event.duration_s)
         axis = np.deg2rad(event.axis_deg) + 2 * np.pi * event.offset_hz * local[active]
         rf[active] += np.deg2rad(event.flip_deg) / event.duration_s * np.exp(1j * axis)
-    generator = np.zeros((times.size, 3, 3))
+    generator = np.zeros((times.size, 4, 4))
     generator[:, 0, 2], generator[:, 2, 0] = rf.imag, -rf.imag
     generator[:, 1, 2], generator[:, 2, 1] = -rf.real, rf.real
     generator[:, range(3), range(3)] = [-1 / T2, -1 / T2, -1 / T1]
+    generator[:, 2, 3] = M0 / T1 if np.isfinite(T1) else 0.0
     out = []
     for field in fields:
         generator[:, 0, 1], generator[:, 1, 0] = -2 * np.pi * field, 2 * np.pi * field
-        state = np.array([0.0, 0.0, 1.0])
-        for evolution in expm(h * generator):
+        state = np.array([0.0, 0.0, 1.0, 1.0])
+        for evolution in _expm(h * generator):
             state = evolution @ state
-        out.append(state)
+        out.append(state[:3])
     return np.array(out).T
 
 
@@ -95,14 +113,10 @@ def test_carrier_train_against_water_frame(engine, count, offset, length, period
     steps = 20 + (count - 1) * period + length
     fields = [0.0] if count == 2 else [113.0, -113.0]
     T1, T2 = (0.09, 0.025) if relax else (np.inf, np.inf)
-    if relax:
-        # A train of several pulses at a finite T1 is outside the decay-only longitudinal model: over the
-        # intervals between the pulses the magnetisation regrows toward equilibrium, and a later pulse tips
-        # the regrown part back into the read, so the route refuses the schedule by name instead of serving
-        # the decay-only curve. (At infinite T1 nothing regrows and the oracle comparison below runs.)
-        with pytest.raises(BlochRefusal, match=r"^bloch_longitudinal_recovery: "):
-            _replay(engine, events, steps, fields=fields, T1=T1, T2=T2)
-        return
+    # At a finite T1 the magnetisation regrows toward equilibrium over the intervals between the pulses and a
+    # later pulse tips the regrown part back into the read: the route serves the train with the recovery, and
+    # the oracle comparison below runs against the affine (recovering) water frame. At infinite T1 nothing
+    # regrows and the same comparison runs against the decaying frame.
     expected = _water_oracle(events, steps, fields, T1, T2)
     actual, _ = _replay(engine, events, steps, fields=fields, T1=T1, T2=T2)
     np.testing.assert_allclose(actual[0], expected, atol=_splitting_tolerance(events, fields, T1, T2), rtol=0)
@@ -110,7 +124,8 @@ def test_carrier_train_against_water_frame(engine, count, offset, length, period
 
 def test_a_single_carrier_pulse_at_a_finite_t1_still_matches_the_water_frame(engine):
     """One pulse is a single excitation: nothing later tips the regrown longitudinal magnetisation back, so
-    the decay-only model is exact on it and the carrier plus relaxation still compose against the oracle."""
+    the read is the transverse decay alone and the carrier plus relaxation still compose against the oracle
+    (which now carries the recovery on its longitudinal part)."""
     pulse = _pulse(10, 100, 60.0, 500.0)
     steps = 20 + 100
     fields = [113.0, -113.0]

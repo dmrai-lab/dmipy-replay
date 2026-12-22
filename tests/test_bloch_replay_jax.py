@@ -129,12 +129,25 @@ def test_measurement_batching_is_invisible_in_the_result():
         _close(out, ref)
 
 
-def test_the_longitudinal_model_is_the_references_decay_without_recovery():
+def test_the_longitudinal_model_is_the_references_recovery_toward_equilibrium():
+    """Both backends recover the longitudinal part toward the equilibrium 1 over the walk:
+    ``M_z <- 1 + (M_z - 1) exp(-T / T1)`` from the stated ``M_init``, numpy to 1e-12 and the float32 scan to
+    its rounding."""
     traj, G = _walk(), np.zeros((1, N_T, 3))
     M_init = np.zeros((1, 3, N_W)); M_init[0, 2] = 0.3
     kw = dict(T2=40e-3, T1=0.8, M_init=M_init, return_state=True)
     Mj, _ = replay_bloch_jax(traj, DT, G, DT, [], **kw)
     Mn, _ = replay_bloch(traj, DT, G, DT, [], **kw)
     T = (N_T - 1) * DT
-    np.testing.assert_allclose(np.asarray(Mn)[0, 2], 0.3 * np.exp(-T / 0.8), rtol=1e-12)
-    np.testing.assert_allclose(np.asarray(Mj)[0, 2], 0.3 * np.exp(-T / 0.8), rtol=1e-6)
+    expected = 1.0 + (0.3 - 1.0) * np.exp(-T / 0.8)
+    np.testing.assert_allclose(np.asarray(Mn)[0, 2], expected, rtol=1e-12)
+    np.testing.assert_allclose(np.asarray(Mj)[0, 2], expected, rtol=1e-6)
+
+
+def test_a_long_recovery_in_short_pieces_keeps_its_digits_in_single_precision():
+    """100,000 pieces of 10 us against T1 = 1 s, from zero: the fraction recovered per piece is added to what is there,
+    so single precision holds the closed curve; ``Mz E1 + (1 - E1)`` drifts by 3e-4."""
+    n_t, h, T1 = 100_001, 1e-5, 1.0
+    M, _ = replay_bloch_jax(np.zeros((1, n_t, 3), np.float32), h, np.zeros((1, n_t, 3), np.float32), h, [],
+                            T1=T1, T2=0.1, M_init=np.zeros((1, 3, 1)), return_state=True)
+    assert abs(M[0, 2, 0] - (1.0 - np.exp(-(n_t - 1) * h / T1))) < 5e-6

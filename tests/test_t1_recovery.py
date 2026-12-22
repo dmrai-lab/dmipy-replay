@@ -262,8 +262,8 @@ def test_vfa_spgr_rf_phase_increment_is_wrapped_before_accumulating(increment):
 
 
 # The emitted train through the real replay path (the pack route applies the crusher). The pack's walk is 40 ms, so the
-# train is short (7 dummies at TR 5 ms) and T1 is infinite (finite T1 is refused: no longitudinal regrowth), which tests
-# the TRANSVERSE part: the ideal-spoiling prediction at infinite T1 is sin(a) cos(a)^n exp(-TE/T2).
+# train is short (7 dummies at TR 5 ms) and T1 is infinite here by choice -- the test targets the TRANSVERSE part:
+# the ideal-spoiling prediction at infinite T1 is sin(a) cos(a)^n exp(-TE/T2).
 _PACK = Path(__file__).parent / "data" / "cylinder.rpk"
 _PACK_SHA256 = "c7370ac806261324db3601d6e4622eb87b78a7761f5581ae50446a344f4508a4"
 _TR_SHORT, _TE_SHORT, _N_SHORT = 0.005, 0.002, 7
@@ -309,7 +309,7 @@ def test_vfa_spgr_two_dummy_crusher_only_train_reproduces_the_unspoiled_reading(
 def _emitted_train_ensemble(seq, t1, cycles=2, n_spins=2000):
     """Independent static ensemble of the EMITTED train: each event's flip and axis, relaxation between events, and the
     declared crusher as a phase ramp over its window (``cycles`` turns, spins spread over one coordinate). Runs
-    at finite T1, where the replay route refuses."""
+    at finite T1, with the longitudinal part recovering toward 1 as the replay route now does."""
     def rotation(flip, axis):
         u = np.array([np.cos(axis), np.sin(axis), 0.0])
         k = np.array([[0, -u[2], u[1]], [u[2], 0, -u[0]], [-u[1], u[0], 0]])

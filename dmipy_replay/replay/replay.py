@@ -1744,7 +1744,11 @@ class ReplayPack:
 
         Each piece of the walk (the block grid cut at every RF instant) reads the exact occupancy runs of its own
         interval (RPK.md 9.5.7): a walker that changes pool inside a block spends each side of the change in its pool,
-        and a block that a pulse splits is split at the pulse. A pack that carries the ``bound`` column
+        and a block that a pulse splits is split at the pulse. Over each piece the longitudinal magnetisation
+        recovers toward 1, ``M_z <- 1 + (M_z - 1) exp(-ell / T1)``, the rate blended by the piece's occupancies; the
+        equilibrium is 1 per walker for every pool, a pool's water weight being counted once, in the ensemble
+        mean's spin weights. A walker starts the first window at ``M = (0, 0, 1)``. A pack that carries
+        the ``bound`` column
         (RPK.md 5.3, 6.5) is read with the joint occupancy and needs the bound pool's ``T2_b``, ``T1_b`` (s) and
         ``delta_omega_b`` (rad/s, its offset from the free pools), all required and without a default; a pack without
         the column refuses all three.
