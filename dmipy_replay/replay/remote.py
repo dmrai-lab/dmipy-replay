@@ -101,6 +101,8 @@ class RemotePack:
             parent[key] = resolve(payload, parent[key])
         self._header_columns = frozenset(columns)
         refuse_unsupported_features(self.meta, uri)
+        from .weighted_field import check_escape_requirement
+        check_escape_requirement(self.meta, header, unsupported_route=uri)
         self.meta = _admit_fidelity(self.meta, uri, allow_uncertified=allow_uncertified)
         refuse_class_route(self.meta, "remote")
         check_column_declaration(self.meta, header)
