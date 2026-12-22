@@ -23,8 +23,13 @@ signal = pack.replay(seq, tissue=pack.nominal, scanner=pack.nominal_field_T) # t
 ```
 
 The result reports the estimator in `signal.estimator` and the walker-level standard error in `signal.se`.
-Replay uses the pack's symmetry when the resolved field and encoding allow an average. Pass
-`estimator="naive"` to recover the original scalar read.
+Replay uses the pack's declared symmetry for a row where that keeps the read's expectation, and the plain mean where it
+does not: a pack whose spin weights vary within a pool, a boolean walker mask, an unbalanced encoding, or a field that
+varies over the compartment is read as the plain (weighted) mean. Whether an encoding row is collinear is judged at the
+precision of the stored waveform (float32), so oblique directions take the sphere's and the cylinder's average. Where the
+rows of one sequence need different estimators, `signal.estimator` has one name per measurement and `signal.plan` says
+why; a plain mean read for the pack's weights carries the reason in `signal.plan.estimator_note`. Pass
+`estimator="naive"` to recover the original scalar read, bit for bit.
 
 A pack you built yourself with dmipy-sim states no certificate, so opt in with `dr.read_rpk("my_pack.rpk", allow_uncertified=True)`.
 A published, certified pack needs no opt-in.

@@ -5,12 +5,46 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Breaking
+
+- **The default replay is a different estimator.** A plain `pack.replay(waveform)` may now return a different, less noisy
+  value than in the last release. It uses the pack's declared symmetry where that keeps the expectation of the read, and
+  the plain (weighted) mean where it does not. `result.estimator` names the estimator that ran: one name, or, where the
+  rows of one sequence were read by different ones, a tuple with one name per measurement in acquisition order (the rows
+  that allow an average take it, the others are read by the fallback, the plain mean or, for an orientation distribution, the
+  pose expansion, each with its own `.se`, `.cutoff_error` and plan;
+  a `Protocol` keeps one entry per sequence). `result.se` is one standard error from that read's walkers. The orbit
+  averages (axial, full, ODF) are used only where
+  - the encoding of a row is collinear at the waveform's own precision (a float32 waveform is judged at a relative
+    residual of `4 eps sqrt(n_t)` of its largest sample, not at a fixed 1e-12, which no oblique float32 row met);
+  - the pack's spin weights are constant within every selected pool: weights that vary within a pool (a position-dependent
+    weight, as a recertified merge writes) are not invariant under the symmetry, the average would estimate another
+    quantity, and the read is the plain weighted mean, with `result.plan.estimator_note` saying why;
+  - the selection is a pool by id (a boolean walker mask is never averaged), the field term is off or uniform over the
+    compartment, and the encoding is balanced.
+
+  Pass `estimator="naive"` to get the previous result for the same waveform and read settings, bit for bit (checked on ten
+  cases: relaxation over two windows, relaxivity, a pose, `tol=None`, and others). An explicit estimator that the read does
+  not allow is refused by name (`axial-orbit: ...`, `full-orbit: ...`, `odf: ...`, `... needs the pose expansion`,
+  `unknown replay estimator`), and so is a `ScannerSequence.select` row outside `range(n_meas)`.
+
+  **What a user sees who upgrades the reader alone**, with dmipy-fit 3.1.0 (its pin is `dmipy-replay>=0.3.1,<0.4`):
+  dmipy-fit's own values stay bit-identical, since its engine reads the plain mean; `pack.replay()` on a pack with a declared
+  symmetry changes within its stated error, by up to 1.0e-2 in the signal on the committed test packs (2.6e-4 to 1.0e-2 on the
+  five comparisons fit 3.1.0's tests make against `pack.replay()`, the largest on a pack of two windows, imaginary parts
+  included), so fit's engine and `pack.replay()` no longer agree to 1e-7 until `estimator="naive"` is passed;
+  `estimator="naive"` returns the 0.3.4 numbers bit for bit; and fit's phantom models on an oriented `ModelSubstrate` are
+  refused (next item) until fit states its angular band, which is a change of its own in dmipy-fit.
+- **A closed-form pose response must state its angular band.** `analytic_pose_response` (and so `ReplayPhantom.replay` with
+  an oriented model substrate) refuses a form that has no `angular_band(seq) -> (L, eps)`, or one past 256 orders, by name.
+  A response sampled at finitely many poses cannot bound its own content between the samples, so a closed form now states
+  its band (within `eps` of a spherical polynomial of degree `L` in the substrate axis); the grid is sized to it, the content
+  up to `L` is computed, and `eps` is carried into the bound. `FreeWater` states `(0, 0.0)`. A dependant's own forms need the
+  method: dmipy-fit's `ModelSubstrate` does not state it yet, and its phantom models are refused until it does (a change in
+  dmipy-fit, not in this one).
+
 ### Changed
 
-- A plain `pack.replay(waveform)` may now return a different, less noisy value than in the last release. It uses
-  the pack's declared symmetry when the read supports it. Check `result.estimator` to see which estimator ran
-  and `result.se` for one standard error from that read's walkers. Pass `estimator="naive"` to get the previous
-  result for the same waveform and read settings.
 - Replay results show the per-measurement `.cutoff_error` estimate beside `.se`. It uses half the projected
   phase variance of omitted stored bands and modes, assuming independent contributions. A restricted-cylinder replay
   exceeded the estimate by roughly a tenth. Use `tol=None` without explicit count limits for a full stored read
@@ -39,11 +73,12 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- The analytic pose projection (`analytic_pose_response`) no longer reports a bound a kernel can exceed. A response
-  sampled at finitely many poses cannot bound its own content between the samples, so a closed form now states its
-  angular band, `angular_band(seq) -> (L, eps)` (within `eps` of a spherical polynomial of degree `L` in the substrate
-  axis); the grid is sized to it, the content up to `L` is computed, `eps` is carried into the bound, and a form
-  that states none (or one past 256 orders) is refused by name. `FreeWater` states `(0, 0.0)`.
+- The default axial read evaluates `scipy.special.j0` where SciPy is installed and the 32-point quadrature otherwise; the two
+  agree to 1e-14 absolute (2e-15 measured), and SciPy's is about thirteen times faster on a large read.
+
+- The analytic pose projection (`analytic_pose_response`) no longer reports a bound a kernel can exceed: a response
+  sampled at finitely many poses cannot bound its own content between the samples, so the declared angular band and its `eps`
+  are carried into the bound. (Forms that state no band are refused: see Breaking.)
 - Watson zonal ratios keep full accuracy at every concentration: the series (positive weights, a window of
   `14 sqrt(kappa)` terms around its peak, no gamma-function cancellation) is used up to `kappa = 1e10`, where the
   leading asymptote is below `1e-13` for every order to 64; the first-order asymptote that took over at `kappa = 700`
@@ -52,6 +87,26 @@ the project follows [Semantic Versioning](https://semver.org/).
   flat phase, an array of positions), not only tuples and lists.
 
 ### Added
+
+- **Refusals by name since 0.3.4, on routes 0.3.4 already served** (a read that 0.3.4 served may now stop with one of
+  these, each named first in its message):
+  - the RF-aware route (`replay_bloch`): `bloch_longitudinal_recovery` (a labelled preparation followed by a recovery
+    interval, with a finite T1);
+  - a partitioned phantom (`replay_weighted_voxels`, `phantom.partition`): `voxel_finer_than_certified`;
+  - columnar packs (`ColumnarPack`): `per_pool_read_of_whole_cell`, `columnar_block_digest_mismatch`,
+    `columnar_padding_nonzero`, `columnar_column_block_absent`, `columnar_column_codec_unsupported`,
+    `columnar_column_layout_unsupported`, `columnar_bands_mismatch`;
+  - a pack stored with subtractive host dither, read by `walker_phases`, `replay` and the field and position decodes:
+    `host_dither_route`, `host_dither_record_unknown`, `host_dither_runs_invalid`, `host_coding_field_absent`;
+  - the header columns a hub or remote pack references: `header_column_wrong_version`, `header_column_inline`,
+    `header_column_missing`, `header_column_descriptor`, `header_column_sha256_mismatch`, `header_column_payload`;
+  - the weights column of a seeded design: `design_mask_mismatch`, `design_table_mismatch`.
+  The pack-opening refusals of surface relaxivity, a duplicate header key and a header against its file are named under
+  Changed and Added below.
+- Refusal names on routes new since 0.3.4 only (`dither_*`, `linked_channel_invalid`, `g_*`, `reuse_*` with
+  `pore_outside_ladder`, `lamella_outside_ladder`, `sheath_*` and `pore_rotation_seed`, `surface_*` except the two on pack
+  opening, `weighted_field_*`): see the module of each route (`dither`, `columnar_origins`, `g_pools`, `g_menu`, `reuse`,
+  `surface_read`, `weighted_field`).
 
 - Pack headers and metadata are parsed by ONE function, `dmipy_replay.replay.container.loads_header`, which refuses a repeated key by
   name (`header_duplicate_key: <path>`), an escaped spelling of a key included; a plain `json.loads` kept the last of two equal keys.
