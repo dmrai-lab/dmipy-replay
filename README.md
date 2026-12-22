@@ -62,8 +62,9 @@ inside impermeable walls (`g_pool_not_decoded`). Packs with a permeability refer
 (`g_read_needs_permeability`).
 
 With `pools=`, the total combines outside water, decoded sealed lumens and decoded myelin water by their water
-shares. A cell with unwalked plain axons raises `g_pool_composition_incomplete` because those axons contribute
-water that the composition cannot decode.
+shares for a single voxel covering the entire walked cell. A sub-cell total raises `g_pool_total_needs_whole_cell`.
+A cell with unwalked plain axons raises `g_pool_composition_incomplete` because those axons contribute water that
+the composition cannot decode.
 
 ## The knobs
 

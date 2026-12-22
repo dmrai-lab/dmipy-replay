@@ -14,10 +14,12 @@ import pytest
 from dmipy_analytic.constants import GAMMA
 
 from dmipy_replay import Tissue, gre, mgre, read_rpk
+from dmipy_replay.phantom import Grid
 from dmipy_replay.replay import g_menu, g_pools as gp, reuse as ru, surface_read as sr
 from dmipy_replay.replay.g_menu import GNodes, GRequest
 from dmipy_replay.replay.g_pools import GPoolRefusal
-from dmipy_replay.replay.weighted_field import WeightedFieldRefused
+from dmipy_replay.replay.replay import ReplayPack
+from dmipy_replay.replay.weighted_field import WeightedFieldRefused, selections_digest, subset_selected
 
 DATA = Path(__file__).parent / "data"
 MENU = DATA / "g_menu"
@@ -244,6 +246,31 @@ def _open(meta, root):
     return gp.GPoolMembers(meta, root=root, pore_rungs=root / "pore", surface_rungs=root / "surface")
 
 
+@pytest.fixture(scope="module")
+def whole_menu(menu):
+    pack, ref, _, b = menu
+    meta = copy.deepcopy(pack.meta)
+    summary = meta["fidelity"]["per_voxel"]
+    domain = meta["substrate"]["domain"]
+    lo, hi = np.asarray(domain["box_min"]), np.asarray(domain["box_max"])
+    grid = Grid(shape=(1, 1, 1), voxel_size_m=hi - lo, origin_m=(hi + lo) / 2)
+    summary.update(grid=grid.to_meta(), n_voxels=1)
+    meta["g_promise"]["refused"] = {}
+    channel = meta["compression"]["channels"]["weighted_field"]
+    group = channel["groups"][1]
+    # Keep the draws that would have been selected at the lower threshold in either half of the same walk.
+    selector = group["selector"]
+    selector["g-subset/1"] = [min(selector["g-subset/1"])]
+    channel["selections_digest"] = selections_digest(channel["groups"])
+    keys = pack.arrays["weighted_field_g1_keys"]
+    selected = subset_selected(keys, np.zeros(len(keys), int), selector["g-subset/1"])
+    arrays = {name: data[selected] if name.startswith("weighted_field_g1_") else data
+              for name, data in pack.arrays.items()}
+    # The split walk carries volume weights per half. This test fixture exercises one cell with equal spin weights.
+    arrays["spin_weights"] = np.ones(pack.n_walkers)
+    return ReplayPack(arrays, meta), ref, np.zeros(pack.n_walkers, int), b
+
+
 def test_the_members_are_checked_and_a_missing_table_is_refused_by_name(tmp_path, menu):
     _, _, _, b = menu
     meta, root = _members(tmp_path, b)
@@ -269,18 +296,18 @@ def _sub(tmp_path):
     return d
 
 
-def test_the_menu_read_decodes_all_three_pools_end_to_end(tmp_path, menu):
+def test_the_menu_read_decodes_all_three_pools_end_to_end(tmp_path, whole_menu):
     """Through the reader on the hand-built pack, a gradient echo at 2 and 4 ms (the factory): the lumen pool is each
     bin's ladder read (the constant field phase of its own offset and its neighbours' mean, exactly, on a
     gradient-free echo) at its expected water with its spread factor; the myelin water is each bin's sheath read from
     the surface ladder; the voxel composes the menu read's extra-axonal value with both by their water."""
-    pack, ref, voxel, b = menu
+    pack, ref, voxel, b = whole_menu
     meta, root = _members(tmp_path, b)
     members = _open(meta, root)
-    req = np.asarray(ref["requests"]["table"]["table"])           # a per-cylinder table, served at level B in voxel 0
+    req = np.asarray(ref["requests"]["table"]["table"])
     n = ref["n_t_per_ms"]
     seq = mgre((2e-3, 4e-3), n_t=4 * n + 1)
-    kw = dict(n_voxels=2, request=req, tissue=Tissue(chi_iso=ref["chi_iso"]), scanner=ref["scanner_B0"],
+    kw = dict(n_voxels=1, request=req, tissue=Tissue(chi_iso=ref["chi_iso"]), scanner=ref["scanner_B0"],
               orientation=np.asarray(ref["rotation"]))
     plain = g_menu.replay_g_menu_voxels(pack, seq, voxel, **kw)
     got = pack.replay_g_menu_voxels(seq, voxel, pools=members, D_lumen=2e-9, D_water=2e-9, **kw)
@@ -326,8 +353,8 @@ def test_the_menu_read_decodes_all_three_pools_end_to_end(tmp_path, menu):
                                    rtol=1e-14, atol=0)
 
 
-def test_total_se_includes_the_independent_pool_errors(tmp_path, menu, monkeypatch):
-    pack, ref, voxel, b = menu
+def test_total_se_includes_the_independent_pool_errors(tmp_path, whole_menu, monkeypatch):
+    pack, ref, voxel, b = whole_menu
     meta, root = _members(tmp_path, b)
     members = _open(meta, root)
     monkeypatch.setattr(gp, "spread_factor", lambda exponent, t: np.ones((len(exponent), len(t))))
@@ -337,7 +364,7 @@ def test_total_se_includes_the_independent_pool_errors(tmp_path, menu, monkeypat
             return gp.BinReads(np.ones(shape, complex), np.full(shape, se))
         monkeypatch.setattr(gp.LadderReads, kind, bins)
     seq = gre(2e-3, n_t=2 * ref["n_t_per_ms"] + 1)
-    result = pack.replay_g_menu_voxels(seq, voxel, n_voxels=2, request=np.asarray(ref["requests"]["table"]["table"]),
+    result = pack.replay_g_menu_voxels(seq, voxel, n_voxels=1, request=np.asarray(ref["requests"]["table"]["table"]),
                                       tissue=Tissue(chi_iso=ref["chi_iso"]), scanner=ref["scanner_B0"],
                                       orientation=np.asarray(ref["rotation"]), pools=members, D_lumen=2e-9, D_water=2e-9)
     lumen, myelin = result.pools.lumen, result.pools.myelin_water
@@ -348,6 +375,53 @@ def test_total_se_includes_the_independent_pool_errors(tmp_path, menu, monkeypat
         expected = np.sqrt((extra * result.se[v]) ** 2 + (0.1 * lumen.water) ** 2 + (0.2 * myelin.water) ** 2)
         np.testing.assert_allclose(se, expected / (extra + lumen.water + myelin.water), rtol=1e-14)
     assert result.total_se.keys() == result.value.keys() and result.total_se
+
+
+def test_total_refuses_two_voxels_with_different_water_shares(tmp_path, menu, monkeypatch):
+    pack, ref, voxel, b = menu
+    meta, root = _members(tmp_path, b)
+    members = _open(meta, root)
+    walls = pack.meta["substrate"]["walls"]
+    sheath = next(w for w in walls if w["outside_pool"] in pack.meta["substrate"]["seeding"]["pools"])
+    x = np.asarray(sheath["surface"]["instances"]["centers"])[:, 0]
+    lo, hi = (pack.meta["substrate"]["domain"][key][0] for key in ("box_min", "box_max"))
+    cut = (lo + hi) / 2
+
+    # Integrate the circular cross sections over the first half, including their periodic images.
+    def area_to(edge, centers):
+        u = np.clip((edge - centers) / b, -1.0, 1.0)
+        return b ** 2 * (np.arcsin(u) + u * np.sqrt(1 - u ** 2))
+    left = sum(np.sum(area_to(cut, x + shift) - area_to(lo, x + shift)) for shift in (lo - hi, 0.0, hi - lo))
+    right = math.pi * np.sum(b ** 2) - left
+    assert left != pytest.approx(right, abs=1e-14)
+    seq = gre(2e-3, n_t=2 * ref["n_t_per_ms"] + 1)
+    kw = dict(n_voxels=2, request=np.asarray(ref["requests"]["table"]["table"]),
+              tissue=Tissue(chi_iso=ref["chi_iso"]), scanner=ref["scanner_B0"], orientation=np.asarray(ref["rotation"]))
+    assert pack.replay_g_menu_voxels(seq, voxel, **kw).value.keys() == {0, 1}
+    lumen = gp.PoolPart(1e-11, np.array([1e-11 + 0j]))
+    myelin = gp.PoolPart(2e-12, np.array([2e-12 + 0j]))
+    monkeypatch.setattr(gp, "read_g_pools", lambda *_args, **_kw: gp.GPoolRead(np.array([2e-3]), lumen, myelin))
+    with pytest.raises(WeightedFieldRefused, match="^g_pool_total_needs_whole_cell: "):
+        pack.replay_g_menu_voxels(seq, voxel, pools=members, D_lumen=2e-9, D_water=2e-9, **kw)
+
+
+@pytest.mark.parametrize("defect", ["crop", "assignment"])
+def test_total_requires_whole_cell_coverage_and_assignments(tmp_path, whole_menu, defect):
+    pack, ref, voxel, b = whole_menu
+    meta = copy.deepcopy(pack.meta)
+    if defect == "crop":
+        meta["fidelity"]["per_voxel"]["grid"]["voxel_size_m"][0] /= 2
+    else:
+        voxel = voxel.copy()
+        voxel[0] = -1
+    edited = ReplayPack(dict(pack.arrays), meta)
+    pool_meta, root = _members(tmp_path, b)
+    with pytest.raises(WeightedFieldRefused, match="^g_pool_total_needs_whole_cell: "):
+        edited.replay_g_menu_voxels(gre(2e-3, n_t=2 * ref["n_t_per_ms"] + 1), voxel, n_voxels=1,
+                                    request=np.asarray(ref["requests"]["table"]["table"]),
+                                    tissue=Tissue(chi_iso=ref["chi_iso"]), scanner=ref["scanner_B0"],
+                                    orientation=np.asarray(ref["rotation"]), pools=_open(pool_meta, root),
+                                    D_lumen=2e-9, D_water=2e-9)
 
 
 def test_a_pack_whose_walkers_start_in_a_lumen_is_still_refused(menu):

@@ -52,8 +52,9 @@ The read of the g columns divides out the subtractive dither's attenuation of it
 The sealed-lumen and myelin water under a g request are decoded from the pack's pool members, never from walkers that
 start there (:mod:`~dmipy_replay.replay.g_pools`: per (fibre, bin) from the pore and surface ladders, at the expected
 pool shares, in the own and the neighbours' field with the neighbours' second moment). With ``pools=`` the read composes
-these signals with the outside-water signal by their water shares. Composition requires that these signals account
-for all water, so it refuses cells with unwalked plain axons (``g_pool_composition_incomplete``).
+these signals with the outside-water signal by their water shares for one voxel covering the whole walked cell.
+A sub-cell total is refused (``g_pool_total_needs_whole_cell``). Composition also refuses cells with unwalked
+plain axons (``g_pool_composition_incomplete``).
 
 The published limits were measured with impermeable walls and starts outside. The menu refuses exchanging water
 (``g_limits_unmeasured``), including partial starts of the outside and plain-axon water
@@ -574,6 +575,43 @@ def _check_pools(meta, *, compose):
     return tuple(sorted(seeded))
 
 
+def _check_whole_cell_total(pack, voxel, n_voxels, members):
+    """Prove that the requested voxel covers the walk whose cell area weights the total."""
+    from ..phantom.grid import Grid
+    from ..phantom.partition import start_voxels, whole_cell_grid
+    from ..spec.substrate import BOUNDARIES
+
+    def refuse(detail):
+        _refuse("g_pool_total_needs_whole_cell", f"the total requires one voxel covering the whole walked cell. {detail}")
+
+    record = whole_cell_grid(pack.meta)
+    if n_voxels != 1 or record is None:
+        refuse("The read and the pack's fidelity grid must each specify one voxel.")
+    if record.get("attach") != "substrate" or record.get("origin_m") is None or record.get("to_scanner") is not None:
+        refuse("The grid must state its position in the substrate frame.")
+    try:
+        grid = Grid.from_meta(record)
+        domain = pack.meta["substrate"]["domain"]
+        lo, hi = (np.asarray(domain[key], np.float64) for key in ("box_min", "box_max"))
+        boundary = domain["boundary"]
+    except (KeyError, TypeError, ValueError, OverflowError):
+        refuse("The walk's box and the voxel's bounds must be stated.")
+    if (lo.shape != (3,) or hi.shape != (3,) or not np.isfinite([lo, hi]).all() or not np.all(hi > lo)
+            or not isinstance(boundary, (tuple, list)) or len(boundary) != 3
+            or any(kind not in BOUNDARIES for kind in boundary)):
+        refuse("The walk must state a finite three-dimensional box and boundaries.")
+    center, size = np.asarray(grid.origin_m), np.asarray(grid.voxel_size_m)
+    lower, upper = center - size / 2, center + size / 2
+    if (not np.isfinite([lower, upper]).all() or np.any((lower > lo) & ~np.isclose(lower, lo, rtol=1e-12, atol=0))
+            or np.any((upper < hi) & ~np.isclose(upper, hi, rtol=1e-12, atol=0))):
+        refuse("The voxel's bounds do not cover the walk's box.")
+    starts = start_voxels(pack.r0, domain, grid)
+    if np.any(starts != 0) or not np.array_equal(starts, voxel):
+        refuse("Every walker must be assigned to that voxel from its stored start.")
+    if not math.isclose(members.cell_area, math.prod((hi - lo)[:2]), rel_tol=1e-12):
+        refuse("The pool members' area must match the walk's cross-sectional area.")
+
+
 def _echo_sequences(waveform):
     """The acquisition read at each of its readouts: itself when it reads its last sample alone, else per readout the
     acquisition up to it (its gradient to that sample, the pulses before it)."""
@@ -662,7 +700,7 @@ class GMenuVoxels:
     table's conversion. ``value`` has the g columns' dither attenuation divided out: ``attenuation`` per echo
     ``(A_base, A_lead)`` (:func:`lead_attenuation`), ``uncorrected[v]`` the ``(value, se)`` before the division. With
     the pool members, ``pools`` is the lumen and myelin-water decode (:class:`~dmipy_replay.replay.g_pools.GPoolRead`,
-    one entry per echo) and ``total[v]`` the voxel's three signals composed by their water: ``(A_w value[v] + lumen
+    one entry per echo) and ``total[v]`` the whole-cell voxel's three signals composed by their water: ``(A_w value[v] + lumen
     signal + myelin signal) / (A_w + lumen water + myelin water)``, ``A_w`` the area of the walked water.
     ``total_se[v]`` combines the water-weighted standard errors of the independent pools in quadrature.
     ``water`` names the outside water and ``start_pools`` gives its pool IDs."""
@@ -729,6 +767,8 @@ def replay_g_menu_voxels(pack, waveform, voxel, *, n_voxels, request, tissue, sc
     promise = _promise(meta)
     b, x, u0, thresholds, q = _layout(meta)
     start_pools = _check_pools(meta, compose=pools is not None)
+    if pools is not None:
+        _check_whole_cell_total(pack, voxel, n_voxels, pools)
     waveform, voxel, sub_rows, keys = _read_inputs(pack, waveform, voxel, n_voxels, tissue, thresholds)
     kind, t_eff = te_eff(waveform)
 

@@ -12,7 +12,8 @@ the project follows [Semantic Versioning](https://semver.org/).
   walker-specific permeabilities require a joint read because averaging those walkers without permeability weights
   gives the signal of no single tissue. Release 0.3.4 had no g-ratio menu or `pools=` composition. The first menu
   implementation counted unwalked plain-axon area as outside water in the voxel total. Composition now refuses
-  that case because it has no signal for the plain axons.
+  that case because it has no signal for the plain axons. The new total is defined for one voxel covering the whole
+  walked cell, where the whole-cell water shares apply.
 - A plain `pack.replay(waveform)` may now return a different, less noisy value than in the last release. It uses
   the pack's declared symmetry when the read supports it. Check `result.estimator` to see which estimator ran
   and `result.se` for one standard error from that read's walkers. Pass `estimator="naive"` to get the previous

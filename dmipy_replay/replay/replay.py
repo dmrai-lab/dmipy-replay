@@ -1425,7 +1425,8 @@ class ReplayPack:
         at the level of the pack's ``g_promise`` its dephasing selects; outside a limit it is refused by name with the
         nearest valid request, which ``accept_nearest=True`` serves and records. Returns a
         :class:`~dmipy_replay.replay.g_menu.GMenuVoxels`. With ``pools`` and both diffusivities, the result also
-        carries the lumen and myelin-water reads and the total voxel signal with its standard error."""
+        carries the lumen and myelin-water reads and the total signal with its standard error for a single voxel
+        covering the whole walked cell."""
         from .g_menu import replay_g_menu_voxels
         return replay_g_menu_voxels(self, waveform, voxel, n_voxels=n_voxels, request=request, tissue=tissue,
                                     scanner=scanner, orientation=orientation, accept_nearest=accept_nearest,
