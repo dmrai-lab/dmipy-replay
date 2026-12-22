@@ -31,6 +31,7 @@ cycles = [["dmipy_replay.replay.time_segments", "dmipy_replay.replay.time_segmen
 # is a named, host-derived reason, and the session-level coverage contract (tests/decode_band_coverage.py) fails a run
 # that ends with fewer than two comparisons, so none can hide a vacuous pass.
 assertions = [
+  "tests/test_orbit.py::test_the_j0_form_names_the_pose_extra_and_the_sinc_form_needs_no_scipy:01bf7d9d86 replaced by test_both_orbit_forms_need_numpy_alone: J0 is the package's own, so there is no extra to name; both values are asserted with scipy blocked",
   "tests/test_decode_band_harness.py::test_the_real_parametrisation_runs_the_forced_cases_where_numpy_detects_avx2_and_fma:4f78454a78 replaced by a test of every case under the Nehalem and Sandybridge cores",
   "tests/test_decode_band_harness.py::test_a_failure_message_carries_the_child_environment:517af9c627 the same host-derived skip as before, now naming the forced Nehalem core",
   "tests/test_decode_band_harness.py::test_the_child_view_follows_the_forced_environment:517af9c627 the same host-derived skip as before, now naming the forced Nehalem core",
