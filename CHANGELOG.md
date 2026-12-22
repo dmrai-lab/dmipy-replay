@@ -147,6 +147,10 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **A Hub token is sent only to the Hub's own host.** It went with every request, and urllib copied it into a redirect
+  to another host (the Hub's CDN); a redirect to another host, and a CDN location kept from an earlier read, now go
+  without it.
+
 - **A lumen read on a rung that ends before the echo bounds its error** (`reuse.read_lumens`). For a view whose
   walk ends before the echo, the phase contribution to `ObjectRead.dropped` is `min(p, 2)` per measurement, with
   `p = gamma (a + |c|) int |G_perp| dt + gamma a |g1| int |gate| dt + gamma int |G_z| sqrt(z2 + 2 D t) dt` over the
@@ -203,6 +207,20 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **A pack's address names its commit.** `hf://owner/name@REVISION/path` reads a commit sha, a tag or a branch (a branch
+  with a slash is percent-encoded, `feature%2Fx`); without `@` it is main, as before. One parser serves every route that
+  takes an address: `ReplayPack.open`, `ReplayPack.load` (with and without `windows=`), `read_rpk` (which now also takes an
+  `hf://` address), `hub.fetch`, `fetch_windows`, `fetch_tree`, `manifest` and `packs`, for the single-pack, the columnar
+  and the time-segment layouts. A `revision=` beside an address that states another revision is refused by name (the
+  same one is fine), and a `revision=` given for a local path or directory is refused instead of ignored.
+  The opened pack states what it was read at in `pack.pinned` (repository, path, the full commit sha; `pinned.uri` is
+  `hf://owner/name@<sha>/path`, which reopens exactly it), the same on every route and also when a branch or nothing was
+  given. Every file of one open is asked for by that sha, so a branch that moves between two requests cannot mix two
+  commits, and an answer that states another commit (`X-Repo-Commit`) is refused. The cache is keyed by the commit sha,
+  and a full sha that is cached needs no network. `hub.packs` lists each pack by its pinned address.
+- Three refusals, each naming the address: `UnknownRevision`, `NoSuchFile` and `PrivateOrMissing` (all `ValueError`s,
+  under `HubError`; the Hub answers a private dataset and an absent one alike, and the message says so, names where a
+  token is read from and whether one was found, and never shows it).
 - **Refusals by name since 0.3.5, on routes 0.3.5 already served** (a read that 0.3.5 served may now stop with one of
   these, each named first in its message; none of these names exists in 0.3.5):
   - a partitioned phantom (`replay_weighted_voxels`, `phantom.partition`): `voxel_finer_than_certified`;

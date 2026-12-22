@@ -1,19 +1,29 @@
-"""Packs on the Hugging Face Hub, read with the standard library: ``hf://owner/name/path/to/pack.rpk``.
+"""Packs on the Hugging Face Hub, read with the standard library: ``hf://owner/name[@revision]/path/to/pack.rpk``.
+
+An address names a dataset, optionally the revision of it (a commit sha, a tag or a branch; a branch name with a slash
+is written percent-encoded, ``feature%2Fx``, as the Hub client does) and a path; without ``@`` it is the dataset's
+``main``. One parser (:func:`parse_address`) serves every route that takes an address, and one step (:func:`pin`) turns
+it into the FULL commit sha it names, once per open: every file of one open is then asked for by that sha, so a branch
+that moves between two requests cannot mix two commits (the Hub's ``X-Repo-Commit`` header, when an answer carries
+one, is checked against it). The pinned address, ``hf://owner/name@<sha>/path``, reopens exactly what was read.
 
 A dataset holds its packs and a ``manifest.json`` (``{"schema": "substratecommons/1", "packs": [row, ...]}``, one row
-per pack: its path, sha256, bytes, licence, band, floor). A read pins the dataset's revision once, so the manifest and
-the pack it checks come from the same commit, and caches by that revision: a whole pack is downloaded once and its
-sha256 checked against its row; :func:`fetch_windows` reads only a pack's leading storage windows (RPK.md 4.3) by HTTP
-byte range. A token is read from ``HF_TOKEN`` or the Hub client's own token file when present; public datasets need none.
+per pack: its path, sha256, bytes, licence, band, floor). The cache is keyed by the commit sha: a whole pack is
+downloaded once and its sha256 checked against its row, and a pack whose sha is cached needs no network;
+:func:`fetch_windows` reads only a pack's leading storage windows (RPK.md 4.3) by HTTP byte range. A token is read
+from ``HF_TOKEN``, then the Hub client's own token file, when present, and is sent only to the Hub's own host (never
+across a redirect to another); public datasets need none.
 """
 import hashlib
 import json
 import os
+import re
 import shutil
 import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -23,24 +33,111 @@ ENDPOINT = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
 MANIFEST = "manifest.json"
 TIMEOUT_S = 60
 
-__all__ = ["fetch", "fetch_windows", "fetch_tree", "manifest", "packs", "parse_uri", "is_hub_uri", "revision_of", "cache_dir"]
+__all__ = ["fetch", "fetch_windows", "fetch_tree", "manifest", "packs", "parse_address", "parse_uri", "pin", "Pinned",
+           "is_hub_uri", "revision_of", "cache_dir", "HubError", "UnknownRevision", "NoSuchFile", "PrivateOrMissing"]
+
+_SHA = re.compile(r"[0-9a-f]{40}")
+_SAFE_DIR = re.compile(r"[A-Za-z0-9._-]+")
+
+
+# ------------------------------- the refusals -------------------------------
+class HubError(ValueError):
+    """A Hub address that cannot be read; the three subclasses are the three different answers. ``address`` is what
+    could not be read, ``reason`` what the Hub said of it."""
+
+    def __init__(self, address, reason=None):
+        self.address, self.reason = address, reason
+        super().__init__(address if reason is None else f"{address}: {reason}")
+
+
+class UnknownRevision(HubError):
+    """The dataset exists and has no such branch, tag or commit."""
+
+
+class NoSuchFile(HubError):
+    """The dataset has the revision and the revision has no such file."""
+
+
+class PrivateOrMissing(HubError):
+    """The Hub answers a private dataset and one that does not exist the same way."""
+
+
+@dataclass(frozen=True)
+class Pinned:
+    """What an open was read at: the repository, the path and the FULL commit sha. ``uri`` (also ``str(pinned)``) is the
+    address that reopens exactly it."""
+    repo: str
+    sha: str
+    path: str
+
+    @property
+    def uri(self):
+        return f"hf://{self.repo}@{self.sha}/{self.path}"
+
+    def __str__(self):
+        return self.uri
 
 
 # ------------------------------- URIs -------------------------------
 def is_hub_uri(x):
-    """Whether ``x`` names a file on the hub (``hf://owner/name/path``)."""
+    """Whether ``x`` names a file on the hub (``hf://owner/name[@revision]/path``)."""
     return isinstance(x, str) and x.startswith("hf://")
 
 
-def parse_uri(uri):
-    """``hf://owner/name/path/to/file`` -> ``("owner/name", "path/to/file")``; anything else is refused."""
+def _name_revision(spec, whole):
+    """``name`` or ``name@revision`` -> ``(name, revision or None)``; the revision is percent-decoded."""
+    name, at, rev = spec.partition("@")
+    if not name or (at and (not rev or "@" in rev)):
+        raise ValueError(f"{whole!r}: a revision is written name@REVISION, once, and not empty "
+                         "(a branch name with a slash is percent-encoded: feature%2Fx)")
+    return name, (urllib.parse.unquote(rev) if at else None)
+
+
+def parse_address(uri):
+    """``hf://owner/name[@revision]/path/to/file`` -> ``("owner/name", revision or None, "path/to/file")``: the one
+    parser of every route that takes an address. Anything else is refused."""
     if not is_hub_uri(uri):
-        raise ValueError(f"not a hub URI: {uri!r} (expected hf://owner/name/path/to/file.rpk)")
+        raise ValueError(f"not a hub URI: {uri!r} (expected hf://owner/name[@revision]/path/to/file.rpk)")
     parts = uri[len("hf://"):].split("/", 2)
     if len(parts) < 3 or not all(parts):
-        raise ValueError(f"a hub URI names a repository and a file, hf://owner/name/path/to/file.rpk: {uri!r}")
+        raise ValueError(f"a hub URI names a repository and a file, hf://owner/name[@revision]/path/to/file.rpk: {uri!r}")
     owner, name, path = parts
-    return f"{owner}/{name}", path
+    if "@" in owner:
+        raise ValueError(f"{uri!r}: the revision follows the dataset's name, hf://owner/name@REVISION/path")
+    name, rev = _name_revision(name, uri)
+    return f"{owner}/{name}", rev, path
+
+
+def parse_uri(uri):
+    """:func:`parse_address` without the revision, refused where the address states one: a caller of this takes a
+    repository and a path only, and must not drop an ``@`` unread."""
+    repo, rev, path = parse_address(uri)
+    if rev is not None:
+        raise ValueError(f"{uri}: this reads no revision (use parse_address for hf://owner/name@REVISION/path)")
+    return repo, path
+
+
+def _split_repo(spec):
+    """``owner/name`` or ``owner/name@revision`` (the repository argument of :func:`manifest` and :func:`fetch_tree`)
+    -> ``("owner/name", revision or None)``; the address parser's rule for the revision."""
+    owner, sep, rest = spec.partition("/")
+    if not owner or not sep or not rest or "/" in rest or "@" in owner:
+        raise ValueError(f"a dataset is owner/name[@revision]: {spec!r}")
+    name, rev = _name_revision(rest, spec)
+    return f"{owner}/{name}", rev
+
+
+def _reconcile(where, stated, given):
+    """The revision an address and a ``revision=`` argument agree on: one stated, or the same one twice; two that differ
+    are refused by name."""
+    if given is not None and not isinstance(given, str):
+        raise TypeError(f"revision= is a string (a commit sha, a tag or a branch), not {type(given).__name__}")
+    if given == "":
+        raise ValueError(f"{where}: revision= is empty; leave it out for main")
+    if stated is not None and given is not None and stated != given:
+        raise ValueError(f"{where}: the address states revision {stated!r} and revision={given!r} was also given; "
+                         "state one revision, not two")
+    return stated if stated is not None else given
 
 
 def cache_dir():
@@ -51,57 +148,203 @@ def cache_dir():
 
 
 # ------------------------------- HTTP -------------------------------
-def _token():
+def _token_found():
+    """``(token or None, where it was read from or None)``: ``HF_TOKEN``, then the Hub client's token file."""
     tok = os.environ.get("HF_TOKEN")
-    if tok:
-        return tok.strip()
-    home = os.environ.get("HF_HOME") or os.path.join(os.path.expanduser("~"), ".cache", "huggingface")
+    if tok and tok.strip():
+        return tok.strip(), "HF_TOKEN"
+    path = _token_file()
     try:
-        with open(os.path.join(home, "token")) as f:
-            return f.read().strip() or None
+        with open(path) as f:
+            tok = f.read().strip()
     except OSError:
-        return None
+        return None, None
+    return (tok, path) if tok else (None, None)
 
 
-def _get(url, *, byte_range=None):
+def _token_file():
+    home = os.environ.get("HF_HOME") or os.path.join(os.path.expanduser("~"), ".cache", "huggingface")
+    return os.path.join(home, "token")
+
+
+def _token():
+    return _token_found()[0]
+
+
+def _token_sentence():
+    """Where a token is read from and whether one was found; never the token or any part of it."""
+    _, source = _token_found()
+    found = f"one was found, in {source}, and sent to the Hub" if source else "none was found"
+    return f"A token is read from HF_TOKEN, then from the Hub client's token file ({_token_file()}); {found}."
+
+
+def _origin(url):
+    u = urllib.parse.urlsplit(url)
+    return u.scheme, (u.hostname or "").lower(), u.port or {"https": 443, "http": 80}.get(u.scheme)
+
+
+def _is_hub_host(url):
+    return _origin(url) == _origin(ENDPOINT)
+
+
+class _Redirect(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect without the token unless it stays on the Hub's own host (urllib would copy every header)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and not _is_hub_host(newurl):
+            for held in (new.headers, new.unredirected_hdrs):
+                for key in [k for k in held if k.lower() == "authorization"]:
+                    del held[key]
+        return new
+
+
+_OPENER = urllib.request.build_opener(_Redirect())
+
+
+def _urlopen(request):
+    return _OPENER.open(request, timeout=TIMEOUT_S)
+
+
+def _open(url, *, headers=None, method=None, commit=None):
+    """An open response for ``url``. The token goes only with a request to the Hub's own host; ``commit`` is the sha the
+    caller pinned: an answer from the Hub that states another commit (``X-Repo-Commit``) is refused, never mixed in."""
+    h = {"User-Agent": "dmipy-replay", **(headers or {})}
+    if _is_hub_host(url):
+        tok = _token()
+        if tok:
+            h["Authorization"] = f"Bearer {tok}"
+    r = _urlopen(urllib.request.Request(url, headers=h, method=method))
+    got = getattr(r, "headers", None) and r.headers.get("X-Repo-Commit")
+    if commit and got and got != commit:
+        r.close()
+        raise HubError(f"{url}: the Hub answered from commit {got}, the open is pinned to {commit}; "
+                       "a branch moved between two requests of one open, and the two are not mixed")
+    return r
+
+
+def _address(repo, revision, path=None):
+    rev = f"@{urllib.parse.quote(revision, safe='')}" if revision else ""
+    return f"hf://{repo}{rev}" + (f"/{path}" if path else "")
+
+
+def _refused(e, repo, revision, path, stage):
+    """The refusal for an ``HTTPError`` of the Hub, named by the address; the error itself when it is none of the three.
+    ``stage`` is ``"revision"`` (the revision lookup) or ``"file"`` (a read at a resolved commit)."""
+    if not isinstance(e, urllib.error.HTTPError):
+        return e
+    code = (e.headers.get("X-Error-Code") if e.headers is not None else None) or ""
+    addr = _address(repo, revision, path)
+    if e.code in (401, 403) or code == "RepoNotFound":
+        return PrivateOrMissing(
+            addr, f"the Hub answers HTTP {e.code} both for a dataset that is private and for one that does not exist, "
+                  f"and says which of the two it is to nobody; check the owner and name {repo!r}, and for a private "
+                  f"dataset give a token. {_token_sentence()}")
+    if e.code == 404 and (code == "RevisionNotFound" or (stage == "revision" and code != "EntryNotFound")):
+        return UnknownRevision(addr, f"the dataset {repo} has no revision {revision!r} (neither a branch, a tag nor "
+                                     "a commit sha of it); nothing was read or cached")
+    if e.code == 404:
+        return NoSuchFile(addr, f"the dataset {repo} exists at commit {revision}, and that commit has no file {path!r}")
+    return e
+
+
+def _get(url, *, byte_range=None, where=None):
     """The body of ``url`` (bytes), or bytes ``[start, end]`` of it; a server that ignores the Range header and answers
-    with the whole body is sliced to the same bytes rather than trusted as the range."""
-    headers = {"User-Agent": "dmipy-replay"}
-    tok = _token()
-    if tok:
-        headers["Authorization"] = f"Bearer {tok}"
+    with the whole body is sliced to the same bytes rather than trusted as the range. ``where`` is the
+    :class:`Pinned` the read belongs to: its refusals are named by it and its commit is checked."""
+    headers = {}
     if byte_range is not None:
         headers["Range"] = f"bytes={int(byte_range[0])}-{int(byte_range[1])}"
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=TIMEOUT_S) as r:
-        body = r.read()
-        status = r.status
+    try:
+        with _open(url, headers=headers, commit=where.sha if where else None) as r:
+            body = r.read()
+            status = r.status
+    except urllib.error.HTTPError as e:
+        if where is None:
+            raise
+        raise _refused(e, where.repo, where.sha, where.path, "file") from None
     if byte_range is not None and status != 206:
         body = body[int(byte_range[0]):int(byte_range[1]) + 1]
     return body
 
 
 def _resolve_url(repo, path, revision):
-    return f"{ENDPOINT}/datasets/{repo}/resolve/{revision}/{urllib.parse.quote(path)}"
+    return f"{ENDPOINT}/datasets/{repo}/resolve/{urllib.parse.quote(revision, safe='')}/{urllib.parse.quote(path)}"
 
 
-def revision_of(repo, revision="main"):
-    """The commit sha a dataset's ``revision`` (a branch, a tag or a sha) names now."""
-    info = json.loads(_get(f"{ENDPOINT}/api/datasets/{repo}/revision/{urllib.parse.quote(revision, safe='')}"))
-    return info["sha"]
+def revision_of(repo, revision=None):
+    """The FULL commit sha a dataset's ``revision`` (a branch, a tag or a sha; ``main`` when None) names now. ``repo`` may
+    be ``owner/name@revision``. An unknown revision, and a dataset that is private or absent, are refused by name."""
+    repo, stated = _split_repo(repo)
+    revision = _reconcile(repo, stated, revision) or "main"
+    try:
+        with _open(f"{ENDPOINT}/api/datasets/{repo}/revision/{urllib.parse.quote(revision, safe='')}") as r:
+            sha = json.loads(r.read())["sha"]
+    except urllib.error.HTTPError as e:
+        raise _refused(e, repo, revision, None, "revision") from None
+    if _SHA.fullmatch(revision) and sha != revision:
+        raise UnknownRevision(_address(repo, revision), f"the Hub resolves it to {sha}, not to itself")
+    if not _SAFE_DIR.fullmatch(sha):
+        raise HubError(_address(repo, revision), f"the Hub named a commit {sha!r} that is not a sha")
+    _VERIFIED.add((repo, sha))
+    return sha
 
 
-def _download(url, dest):
+_VERIFIED: set[tuple[str, str]] = set()        # (repo, sha) pairs the Hub has resolved in this process: a commit never changes
+
+
+def _sha_known(repo, sha):
+    """Whether ``sha`` is a full commit sha of ``repo`` that needs no lookup: the Hub resolved it in this process, or
+    it is in the cache (a commit is only ever put there after the Hub resolved it)."""
+    if (repo, sha) in _VERIFIED:
+        return True
+    owner, name = repo.split("/", 1)
+    return bool(_SHA.fullmatch(sha)) and os.path.isdir(os.path.join(cache_dir(), f"datasets--{owner}--{name}", sha))
+
+
+def _resolved(repo, rev, path=None):
+    """The commit sha of ``rev`` in ``repo``: a known full sha as it is, anything else looked up once; a refusal of the
+    lookup names the whole address, the path included."""
+    if rev is not None and _sha_known(repo, rev):
+        return rev
+    try:
+        return revision_of(repo, rev)
+    except HubError as e:
+        if path is None or not e.reason or not e.address.startswith(_address(repo, rev)):
+            raise
+        raise type(e)(_address(repo, rev, path), e.reason) from None
+
+
+def _pin_repo(repo, revision):
+    """``(repo, sha)`` for ``owner/name[@revision]`` and a ``revision=`` argument: a known full sha is taken as it is,
+    anything else is resolved once."""
+    repo, stated = _split_repo(repo)
+    return repo, _resolved(repo, _reconcile(repo, stated, revision))
+
+
+def pin(uri, revision=None):
+    """``hf://owner/name[@revision]/path`` and a ``revision=`` argument -> the :class:`Pinned` they name: the revision
+    resolved to its commit sha once. Two revisions that differ are refused by name; a sha that is cached needs no
+    network."""
+    repo, stated, path = parse_address(uri)
+    return Pinned(repo, _resolved(repo, _reconcile(uri, stated, revision), path), path)
+
+
+def _download(url, dest, *, where=None):
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
     tmp = tempfile.NamedTemporaryFile(dir=os.path.dirname(dest), delete=False)
     try:
-        headers = {"User-Agent": "dmipy-replay"}
-        tok = _token()
-        if tok:
-            headers["Authorization"] = f"Bearer {tok}"
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=TIMEOUT_S) as r:
-            shutil.copyfileobj(r, tmp, 1 << 24)
+        try:
+            with _open(url, commit=where.sha if where else None) as r:
+                shutil.copyfileobj(r, tmp, 1 << 24)
+        except urllib.error.HTTPError as e:
+            if where is None:
+                raise
+            raise _refused(e, where.repo, where.sha, where.path, "file") from None
         tmp.close()
         os.replace(tmp.name, dest)
     finally:
+        tmp.close()
         if os.path.exists(tmp.name):
             os.unlink(tmp.name)
 
@@ -115,72 +358,90 @@ def sha256_of(path):
 
 
 def _cached(repo, revision, path, suffix=""):
+    """The cache path of ``path`` at commit ``revision``; nothing is created until a file is stored there."""
+    if not _SAFE_DIR.fullmatch(revision):
+        raise HubError(f"{revision!r} is not a commit sha; the cache is keyed by the commit")
     owner, name = repo.split("/", 1)
-    d = os.path.join(cache_dir(), f"datasets--{owner}--{name}", revision)
-    os.makedirs(d, exist_ok=True)
-    return os.path.join(d, path.replace("/", "__") + suffix)
+    return os.path.join(cache_dir(), f"datasets--{owner}--{name}", revision, path.replace("/", "__") + suffix)
 
 
 # ------------------------------- the manifest -------------------------------
-def manifest(repo, *, revision="main"):
-    """A dataset's ``manifest.json`` at ``revision``, or ``None`` when it has none."""
-    sha = revision_of(repo, revision)
+def _manifest_at(repo, sha):
     local = _cached(repo, sha, MANIFEST)
     if not os.path.isfile(local):
         try:
-            _download(_resolve_url(repo, MANIFEST, sha), local)
-        except urllib.error.HTTPError as e:
-            if e.code == 404:
-                return None
-            raise
+            _download(_resolve_url(repo, MANIFEST, sha), local, where=Pinned(repo, sha, MANIFEST))
+        except NoSuchFile:
+            return None
     with open(local) as f:
         return loads_header(f.read())
 
 
-def packs(repo, *, revision="main"):
-    """The packs a dataset lists: its manifest's rows, each with the ``hf://`` URI it loads by under ``uri``."""
-    m = manifest(repo, revision=revision) or {}
-    return [dict(row, uri=f"hf://{repo}/{row['path']}") for row in m.get("packs") or []]
+def manifest(repo, *, revision=None):
+    """A dataset's ``manifest.json`` at ``revision`` (``repo`` may be ``owner/name@revision``), or ``None`` when it has none."""
+    repo, sha = _pin_repo(repo, revision)
+    return _manifest_at(repo, sha)
+
+
+def packs(repo, *, revision=None):
+    """The packs a dataset lists: its manifest's rows, each with the address it loads by under ``uri``, pinned to the
+    commit the manifest was read at (``hf://owner/name@<sha>/path``)."""
+    repo, sha = _pin_repo(repo, revision)
+    m = _manifest_at(repo, sha) or {}
+    return [dict(row, uri=Pinned(repo, sha, row["path"]).uri) for row in m.get("packs") or []]
 
 
 # ------------------------------- whole packs -------------------------------
-def fetch(uri, *, revision="main"):
-    """``hf://owner/name/path.rpk`` -> the file's local cache path, its sha256 checked against the dataset's manifest
-    at the same revision when the manifest has a row for it (a mismatch raises). Refuses a URI that is not a ``.rpk``."""
-    repo, path = parse_uri(uri)
+def _refuse_non_pack(uri, path):
     if not path.endswith(".rpk"):
         raise ValueError(f"{uri}: a pack is a .rpk file; the manifest and the card are not packs")
-    sha = revision_of(repo, revision)
-    local = _cached(repo, sha, path)
+
+
+def fetch_pinned(pinned):
+    """The local cache path of a :class:`Pinned` pack, downloaded once under its commit and its sha256 checked against
+    the manifest row of that commit when it has one (a mismatch raises). A pack already cached needs no network."""
+    local = _cached(pinned.repo, pinned.sha, pinned.path)
     if not os.path.isfile(local):
-        _download(_resolve_url(repo, path, sha), local)
-        m = manifest(repo, revision=sha) or {}
-        rows = [r for r in m.get("packs") or [] if r.get("path") == path]
+        _download(_resolve_url(pinned.repo, pinned.path, pinned.sha), local, where=pinned)
+        m = _manifest_at(pinned.repo, pinned.sha) or {}
+        rows = [r for r in m.get("packs") or [] if r.get("path") == pinned.path]
         if rows and rows[0].get("sha256"):
             got = sha256_of(local)
             if got != rows[0]["sha256"]:
                 os.unlink(local)
-                raise ValueError(f"{uri}: the file's sha256 is {got}, the manifest says {rows[0]['sha256']}; refusing to load it")
+                raise ValueError(f"{pinned.uri}: the file's sha256 is {got}, the manifest says {rows[0]['sha256']}; "
+                                 "refusing to load it")
     return local
 
 
-def fetch_tree(repo, paths, *, revision="main", workers=8):
-    """The files ``paths`` of the dataset ``repo`` at ``revision`` (resolved to its commit sha once) -> the local
-    directory that holds them at their paths in the repository: each downloaded once into the cache under that commit,
-    ``workers`` at a time."""
+def fetch(uri, *, revision=None):
+    """``hf://owner/name[@revision]/path.rpk`` -> the file's local cache path, its sha256 checked against the dataset's
+    manifest at the same commit when the manifest has a row for it (a mismatch raises). Refuses a URI that is not a
+    ``.rpk``; ``revision=`` beside an address that states another revision is refused."""
+    _refuse_non_pack(uri, parse_address(uri)[2])
+    return fetch_pinned(pin(uri, revision))
+
+
+def _fetch_tree(repo, sha, paths, workers=8):
     from concurrent.futures import ThreadPoolExecutor
-    sha = revision_of(repo, revision)
     owner, name = repo.split("/", 1)
     root = os.path.join(cache_dir(), f"datasets--{owner}--{name}", sha, "tree")
 
     def one(path):
         local = os.path.join(root, *path.split("/"))
         if not os.path.isfile(local):
-            os.makedirs(os.path.dirname(local), exist_ok=True)
-            _download(_resolve_url(repo, path, sha), local)
+            _download(_resolve_url(repo, path, sha), local, where=Pinned(repo, sha, path))
     with ThreadPoolExecutor(max_workers=max(1, int(workers))) as ex:
         list(ex.map(one, list(paths)))
     return root
+
+
+def fetch_tree(repo, paths, *, revision=None, workers=8):
+    """The files ``paths`` of the dataset ``repo`` (``owner/name`` or ``owner/name@revision``) at ``revision`` (resolved to
+    its commit sha once) -> the local directory that holds them at their paths in the repository: each downloaded once
+    into the cache under that commit, ``workers`` at a time."""
+    repo, sha = _pin_repo(repo, revision)
+    return _fetch_tree(repo, sha, paths, workers)
 
 
 # ------------------------------- windowed load (RPK.md 4.3) -------------------------------
@@ -215,11 +476,12 @@ def _window_tensor_names(names, i, per_window):
     return [n for n in names if n.startswith(p)]
 
 
-def fetch_windows_from(url, k, local_path, *, revision, _check_header=None):
+def fetch_windows_from(url, k, local_path, *, revision, _check_header=None, where=None):
     """The windowed read behind :func:`fetch_windows` from a plain resolvable ``url`` (a Hub resolve URL, or a test
     server's): the header by two range requests, the shared tensors and windows ``0..k-1`` by coalesced ranges,
     written as a local pack holding just them. A cached file holding fewer windows is extended in place.
-    A reader can supply ``_check_header`` to check a newly fetched header before any tensor ranges move."""
+    A reader can supply ``_check_header`` to check a newly fetched header before any tensor ranges move; ``where`` is
+    the :class:`Pinned` the read belongs to (its refusals are named by it, its commit checked)."""
     cached_k = cached = None
     if os.path.isfile(local_path):
         cached, hdr = read_safetensors(local_path)
@@ -227,8 +489,8 @@ def fetch_windows_from(url, k, local_path, *, revision, _check_header=None):
         cached_k = loads_header(hdr.get("rpk") or "{}").get("windows_present")
         if cached_k is not None and int(cached_k) >= k:
             return local_path
-    n = int.from_bytes(_get(url, byte_range=(0, 7)), "little")
-    _, header = parse_header(_get(url, byte_range=(0, 8 + n - 1)))
+    n = int.from_bytes(_get(url, byte_range=(0, 7), where=where), "little")
+    _, header = parse_header(_get(url, byte_range=(0, 8 + n - 1), where=where))
     base = 8 + n
     names = [x for x in header if x != "__metadata__"]
     meta = loads_header((header.get("__metadata__") or {}).get("rpk") or "{}")
@@ -251,7 +513,7 @@ def fetch_windows_from(url, k, local_path, *, revision, _check_header=None):
         wanted += _window_tensor_names(names, i, per_window)
     spans = {x: (header[x]["data_offsets"][0] + base, header[x]["data_offsets"][1] + base - 1) for x in wanted}
     merged = _coalesce([s for s in spans.values() if s[1] >= s[0]])
-    blobs = {r: _get(url, byte_range=r) for r in merged}
+    blobs = {r: _get(url, byte_range=r, where=where) for r in merged}
     arrays = dict(cached or {})
     for x, (s, e) in spans.items():
         if e < s:
@@ -271,18 +533,27 @@ def fetch_windows_from(url, k, local_path, *, revision, _check_header=None):
     # a part of a file has no sha256 of the whole to be checked against: what is checkable is recorded instead
     prov["hub_window_read"] = dict(revision=revision, windows_present=k, bytes_fetched=int(sum(e - s + 1 for s, e in merged)))
     out["provenance"] = prov
+    os.makedirs(os.path.dirname(local_path), exist_ok=True)
     write_safetensors(local_path, arrays, {"rpk": json.dumps(out)})
     return local_path
 
 
-def fetch_windows(uri, windows, *, revision="main", url=None, _check_header=None):
-    """``hf://owner/name/path.rpk``'s leading windows (RPK.md 4.3) -> the local path of a pack holding just them.
-    ``windows`` is a prefix ``range(k)``; a later call for a larger ``k`` fetches only the windows it lacks. ``url=``
-    reads from a plain HTTP server instead of the Hub (the tests)."""
-    repo, path = parse_uri(uri)
-    if not path.endswith(".rpk"):
-        raise ValueError(f"{uri}: a pack is a .rpk file; the manifest and the card are not packs")
+def fetch_windows_pinned(pinned, k, *, _check_header=None):
+    """:func:`fetch_windows` for a :class:`Pinned` pack and a window count ``k``."""
+    return fetch_windows_from(_resolve_url(pinned.repo, pinned.path, pinned.sha), k,
+                              _cached(pinned.repo, pinned.sha, pinned.path, ".windows"), revision=pinned.sha,
+                              _check_header=_check_header, where=pinned)
+
+
+def fetch_windows(uri, windows, *, revision=None, url=None, _check_header=None):
+    """``hf://owner/name[@revision]/path.rpk``'s leading windows (RPK.md 4.3) -> the local path of a pack holding just
+    them. ``windows`` is a prefix ``range(k)``; a later call for a larger ``k`` fetches only the windows it lacks.
+    ``url=`` reads from a plain HTTP server instead of the Hub, under the revision as stated (the tests of the windowed
+    read alone)."""
+    repo, stated, path = parse_address(uri)
+    _refuse_non_pack(uri, path)
     k = window_prefix(windows)
-    sha = revision if url is not None else revision_of(repo, revision)
-    return fetch_windows_from(url or _resolve_url(repo, path, sha), k, _cached(repo, sha, path, ".windows"),
-                              revision=sha, _check_header=_check_header)
+    if url is not None:
+        sha = _reconcile(uri, stated, revision) or "main"
+        return fetch_windows_from(url, k, _cached(repo, sha, path, ".windows"), revision=sha, _check_header=_check_header)
+    return fetch_windows_pinned(pin(uri, revision), k, _check_header=_check_header)
