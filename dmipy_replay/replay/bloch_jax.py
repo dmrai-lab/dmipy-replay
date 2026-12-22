@@ -13,7 +13,7 @@ __all__ = ["replay_bloch_jax"]
 
 def replay_bloch_jax(trajectory, h, G, dt_wf, rf_events, *,
                      T2=None, T1=None, comp_traj=None,
-                     T2_per_comp=None, T1_per_comp=None,
+                     T2_per_comp=None, T1_per_comp=None, M0_per_comp=None,
                      extra_phase_per_step=None,
                      dlog_boundary_unit=None, surface_relaxivity=None, D=None,
                      echo_steps=None, echo_per_walker=False,
@@ -27,16 +27,16 @@ def replay_bloch_jax(trajectory, h, G, dt_wf, rf_events, *,
     Same arguments (``comp_traj`` ``(n_w, n_pieces, n_pools)`` and ``bound_frac`` ``(n_w, n_pieces)`` the occupancies of each
     piece, as in the reference), same per-piece operator and same outputs as the numpy reference. Arithmetic is float32 on
     the device, so signals agree with the reference to about 1e-5 of the phase scale. Its longitudinal model is the
-    reference's: ``M_z`` decays by ``exp(-dt / T1)`` per piece with no recovery toward equilibrium
-    (:mod:`~dmipy_replay.replay.bloch` states what it omits on which reads), and the reference's named refusals
-    apply here too -- both propagators resolve their terms in the one shared
+    reference's: ``M_z`` recovers toward each pool's equilibrium magnetisation over every piece, the rate and the target
+    blended by the piece's occupancies, and with no finite T1 stated the recovery term is absent and the scan runs the
+    decay-only arithmetic bit for bit. Both propagators resolve their terms in the one shared
     :func:`~dmipy_replay.replay.bloch._bloch_replay_terms`. Each measurement needs
     an ``(n_pieces, n_w)`` float32 phase table on the device; measurements are batched so that the tables of one
     batch stay within ``phase_table_bytes``, and a single measurement whose table exceeds it runs alone.
     """
     jax = need("jax")
     jnp = jax.numpy
-    tm = _bloch_replay_terms(trajectory, h, G, dt_wf, rf_events, T2=T2, T1=T1,
+    tm = _bloch_replay_terms(trajectory, h, G, dt_wf, rf_events, T2=T2, T1=T1, M0_per_comp=M0_per_comp,
                              comp_traj=comp_traj, T2_per_comp=T2_per_comp, T1_per_comp=T1_per_comp,
                              extra_phase_per_step=extra_phase_per_step,
                              dlog_boundary_unit=dlog_boundary_unit,
@@ -54,6 +54,7 @@ def replay_bloch_jax(trajectory, h, G, dt_wf, rf_events, *,
               jnp.asarray(tm.dphi_extra if tm.dphi_extra is not None else zeros_p, f32),
               jnp.asarray(tm.surf if tm.surf is not None else zeros_p + 1.0, f32),
               jnp.asarray(tm.E2, f32), jnp.asarray(tm.E1, f32),
+              jnp.asarray(tm.R1 if tm.R1 is not None else zeros_p, f32),
               jnp.asarray(tm.weights if tm.weights is not None else np.full(n_w, 1.0 / n_w), f32))
     n_meas = tm.w_lo.shape[0]
     per_batch = max(1, int(phase_table_bytes // (4 * n_p * n_w)))
@@ -64,7 +65,8 @@ def replay_bloch_jax(trajectory, h, G, dt_wf, rf_events, *,
         M0 = np.asarray(M_init, np.float32)
     M0 = jnp.asarray(M0)
     scan = _bloch_scan_batch()
-    parts = [scan(W[a:a + per_batch], M0[a:a + per_batch], *arrays, echo_idx=tm.echo_pieces, per_walker=bool(echo_per_walker))
+    parts = [scan(W[a:a + per_batch], M0[a:a + per_batch], *arrays, echo_idx=tm.echo_pieces,
+                  per_walker=bool(echo_per_walker), recover=tm.R1 is not None)
              for a in range(0, n_meas, per_batch)]
     M_all = np.concatenate([np.asarray(p[0], np.float64) for p in parts])
     rec = np.concatenate([np.asarray(p[1], np.complex128) for p in parts])
@@ -81,12 +83,14 @@ def _bloch_scan_batch():
     import jax
     import jax.numpy as jnp
 
-    @functools.partial(jax.jit, static_argnames=("echo_idx", "per_walker"))
-    def scan_batch(W_b, M0_b, r_lo, r_hi, flips, axes, b1, dphi_extra, surf, E2, E1, wn, *, echo_idx, per_walker):
+    @functools.partial(jax.jit, static_argnames=("echo_idx", "per_walker", "recover"))
+    def scan_batch(W_b, M0_b, r_lo, r_hi, flips, axes, b1, dphi_extra, surf, E2, E1, R1, wn, *,
+                   echo_idx, per_walker, recover):
         """One batch of measurements of :func:`replay_bloch_jax`: ``vmap`` over ``W_b`` ``(n_b, 2, n_p, 3)`` (the
         piece weights on the two bounding block ends) and ``M0_b`` ``(n_b, 3, n_w)`` (the state every walker starts in)
         of a ``lax.scan`` over the pieces. Module-level and jitted on array arguments, so the executable is reused
-        by every call of the same shapes."""
+        by every call of the same shapes. ``recover`` is static: with no finite T1 stated the recovery term is
+        absent and the step runs the decay-only arithmetic bit for bit."""
         n_w = r_lo.shape[0]
         n_ev = flips.shape[1]
 
@@ -99,15 +103,18 @@ def _bloch_scan_batch():
                     + jnp.einsum("pd,wpd->pw", Wm[1], r_hi, precision=jax.lax.Precision.HIGHEST) + dphi_extra)
 
             def step(M, x):
-                fl, ax, dphi_t, e2, e1, sf = x
+                fl, ax, dphi_t, e2, e1, sf, r1 = x
                 for j in range(n_ev):
                     M = _rf_increment(M, fl[j] * b1, ax[j], xp=jnp)
                 c, s = jnp.cos(dphi_t), jnp.sin(dphi_t)
                 Mx = (c * M[0] - s * M[1]) * sf * e2
                 My = (s * M[0] + c * M[1]) * sf * e2
-                M = jnp.stack([Mx, My, M[2] * e1])
+                Mz = M[2] * e1
+                if recover:
+                    Mz = Mz + r1                     # the regrown part: no phase, same for every walker of a pool
+                M = jnp.stack([Mx, My, Mz])
                 return M, readout(M)
-            M_last, out_t = jax.lax.scan(step, M0.astype(r_lo.dtype), (flips, axes, dphi, E2, E1, surf))
+            M_last, out_t = jax.lax.scan(step, M0.astype(r_lo.dtype), (flips, axes, dphi, E2, E1, surf, R1))
             rec = out_t[-1] if echo_idx is None else out_t[jnp.asarray(echo_idx)]
             last = jnp.sum(out_t[-1] * wn) if per_walker else out_t[-1]
             return M_last, rec, last

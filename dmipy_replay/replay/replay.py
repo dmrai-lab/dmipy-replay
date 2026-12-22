@@ -1740,7 +1740,12 @@ class ReplayPack:
 
         Each piece of the walk (the block grid cut at every RF instant) reads the exact occupancy runs of its own
         interval (RPK.md 9.5.7): a walker that changes pool inside a block spends each side of the change in its pool,
-        and a block that a pulse splits is split at the pulse. A pack that carries the ``bound`` column
+        and a block that a pulse splits is split at the pulse. Over each piece the longitudinal magnetisation
+        recovers toward equilibrium, ``M_z <- M0 + (M_z - M0) exp(-ell / T1)``, the rate and the target ``M0`` both
+        blended by the piece's occupancies; ``M0`` is each pool's equilibrium magnetisation, its ``water_fraction``
+        in the embedded spec -- the same water weight the route already counts in the ensemble mean's spin weights.
+        A walker starts the first window at equilibrium, ``M = (0, 0, 1)`` per unit water weight. A pack that carries
+        the ``bound`` column
         (RPK.md 5.3, 6.5) is read with the joint occupancy and needs the bound pool's ``T2_b``, ``T1_b`` (s) and
         ``delta_omega_b`` (rad/s, its offset from the free pools), all required and without a default; a pack without
         the column refuses all three.
@@ -1789,6 +1794,17 @@ class ReplayPack:
                                      f"declares {len(out)} pools: the pack is inconsistent")
                 return out[:n_ids]                                      # the spec may name more pools than the channel labels
             relax = dict(T2_per_comp=per_pool(T2v, "T2"), T1_per_comp=per_pool(T1v, "T1"))
+            # each pool's equilibrium magnetisation: its water weight, the same water_fraction the route already
+            # counts in the ensemble mean's spin weights -- read from the embedded spec by pool id, like the times.
+            # A pack without a spec states no pool water weights, so every pool's equilibrium is the per-unit-water
+            # default 1.0 (M0_per_comp absent).
+            spec = self.substrate
+            if spec is not None:
+                pools = sorted(spec.pools, key=lambda p: p.id)
+                if len(pools) < n_ids:
+                    raise ValueError(f"the compartment channel addresses pool id {n_ids - 1} and the embedded spec "
+                                     f"declares {len(pools)} pools: the pack is inconsistent")
+                relax["M0_per_comp"] = [float(p.water_fraction) for p in pools[:n_ids]]
         if P["rho1"] is not None and float(P["rho1"]) != 0.0:
             # the vector-Bloch route propagates the actual M = (Mx, My, Mz) through the real pulses, so Mxy and
             # Mz are already separate at every step; this route's `surface_relaxivity` (below) attenuates Mxy

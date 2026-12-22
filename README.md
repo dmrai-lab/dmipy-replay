@@ -232,13 +232,17 @@ TE 3 ms, T2 90 ms, T1 800 ms, 500 dummies, static ensemble of the emitted train)
 crusher alone gives −16 % at 5° and +187 % at 40°. Choose the dummy count for convergence at the expected T1
 and flip angles, and use B1+ calibration for the effective flip angles in a T1 fit.
 
-The reader's vector-Bloch replay models longitudinal decay only. When the tissue states a finite T1,
-it raises `bloch_longitudinal_recovery` on these inversion, saturation, and VFA schedules with a
-recovery interval. Their T1-dependent signals require a propagator with longitudinal regrowth.
+The reader's vector-Bloch replay recovers the longitudinal part toward equilibrium: between and during
+pulses, each pool's `Mz` follows `Mz(t+dt) = M0 + (Mz(t) - M0) exp(-dt/T1)`, with `M0` the pool's
+equilibrium magnetisation (its water weight, as the route already counts it). A walker starts at
+equilibrium, relaxes with the rate of the pool it is in, and the regrown part carries no phase from
+before -- it is the same for every walker of a pool. These inversion, saturation, and VFA schedules
+with a recovery interval are served with their T1-dependent values; with no finite T1 stated the
+numbers are bit for bit the previous ones.
 
-Look-Locker would need a timed train of low-flip-angle readouts after one inversion, propagation of the
-perturbation from each readout with longitudinal regrowth between readouts, and a correction from
-apparent T1 to T1.
+Look-Locker would still need a timed train of low-flip-angle readouts after one inversion and a correction
+from apparent T1 to T1; the longitudinal regrowth between readouts it also calls for is what the route now
+applies.
 
 ## Dependencies and licence
 

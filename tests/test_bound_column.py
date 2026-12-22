@@ -11,8 +11,9 @@ closed forms and from the committed golden values of the client as it was before
 (``data/bound_regression_golden.npz``, written by ``data/make_bound_regression_golden.py`` and never regenerated).
 
 Exact cases (one walker, no gradient, no off resonance, ``h = 1e-4`` s, three pools with ``R2 = (10, 200, 1000) / s`` and
-``R1 = (1, 5, 20) / s``, the third the bound pool): hard 90 degree pulses about x from ``M = (0, 0, 1)``, ``M_z`` relaxing
-by the propagator's model (it decays by ``exp(-R1 ell)``), the readout ``|M_xy|`` at the end.
+``R1 = (1, 5, 20) / s``, the third the bound pool): hard 90 degree pulses about x from ``M = (0, 0, 1)``, ``M_z``
+recovering by the propagator's model (``M_z <- 1 + (M_z - 1) exp(-R1 ell)`` toward the equilibrium 1), the readout
+``|M_xy|`` at the end.
 """
 import copy
 import json
@@ -27,7 +28,7 @@ import pytest
 import dmipy_replay as dr
 from dmipy_replay import Tissue
 from dmipy_replay.acquisition.rf import RFEvent
-from dmipy_replay.replay.bloch import BlochRefusal, replay_bloch
+from dmipy_replay.replay.bloch import replay_bloch
 from dmipy_replay.replay.compression import (
     CumulativeGate, occupancy_at, occupancy_events, occupancy_pieces, relaxation_logweight_runs,
 )
@@ -71,8 +72,10 @@ def _edges(pulses, T):
 
 def oracle(pulses, T, comp_ev, bound_ev):
     """``(|M_xy|, M_z)`` at ``T`` of one walker: the piece-by-piece propagation, a 90 degree rotation about x at the start of
-    the piece that begins at its instant, then over the piece ``M_xy`` times ``exp(-R2 ell)`` and ``M_z`` times
-    ``exp(-R1 ell)``, the rates ``R = sum over the runs inside the piece of (overlap) [(1 - b) R_g + b R_b]``."""
+    the piece that begins at its instant, then over the piece ``M_xy`` times ``exp(-R2 ell)`` and ``M_z`` recovering
+    toward the equilibrium 1, ``M_z <- 1 + (M_z - 1) exp(-R1 ell)``, the rates ``R = sum over the runs inside the piece
+    of (overlap) [(1 - b) R_g + b R_b]``. Both pools share the equilibrium 1 (the water weight of each is 1), so the
+    occupancy blending of the recovery target is exact and the run integral of the rate is exact."""
     edges = _edges(pulses, T)
     M = [0.0, 0.0, 1.0]
     for a, b in zip(edges[:-1], edges[1:]):
@@ -84,7 +87,7 @@ def oracle(pulses, T, comp_ev, bound_ev):
             g, bb = _label_at(comp_ev, u), _label_at(bound_ev, u)
             int2 += (v - u) * ((1 - bb) * R2[g] + bb * R2[2])
             int1 += (v - u) * ((1 - bb) * R1[g] + bb * R1[2])
-        M = [M[0] * np.exp(-int2), M[1] * np.exp(-int2), M[2] * np.exp(-int1)]
+        M = [M[0] * np.exp(-int2), M[1] * np.exp(-int2), 1.0 + (M[2] - 1.0) * np.exp(-int1)]
     return float(np.hypot(M[0], M[1])), float(M[2])
 
 
@@ -99,8 +102,8 @@ J_BOUND = [(0.0, 0), (0.5 * H, 1)]
 
 CASES = {                                        # pulses, readout time, |M_xy|
     "C": ([0.0], 4 * H, 0.8585588940),           # FID: exp(-(10 * 2.5e-4 + 1000 * 1.5e-4))
-    "A": ([0.0, 4 * H, 6 * H], 8 * H, 0.8566721406),
-    "B": ([0.0, 2.5 * H, 6 * H], 8 * H, 0.8789080450),     # the pulse at 2.5 h splits block 2
+    "A": ([0.0, 4 * H, 6 * H], 8 * H, 0.8564725601383718),  # three pulses: the regrown M_z is tipped back
+    "B": ([0.0, 2.5 * H, 6 * H], 8 * H, 0.8780850328604946),  # the pulse at 2.5 h splits block 2
 }
 J = ([0.0], H, 0.9417645336)                     # exp(-600 h): f_1 = f_bound = 1/2
 
@@ -158,21 +161,14 @@ def test_the_oracle_reproduces_the_stated_values():
 @pytest.mark.parametrize("case", ["C", "A", "B"])
 def test_the_bloch_route_reads_the_exact_runs_of_each_piece(case, bound, backend):
     """Cases C (FID; the events inside blocks 1 and 2), A (three pulses, none inside a block) and B (the block that a
-    pulse splits: each side of the split reads the runs on its side). Two walkers: the one with the run and one that stays
-    in geometric pool 0. A and B play three 90-degree pulses, so at a finite T1 a later pulse tips the regrown
-    longitudinal magnetisation back into the read: the decay-only model cannot serve those trains and the route
-    refuses them by name (``bloch_longitudinal_recovery``); the oracle below still states the exact runs they
-    would read, which is what the refusal protects."""
+    pulse splits). A and B play three 90-degree pulses, so the longitudinal magnetisation regrows between them and
+    the later pulses tip the regrown part back into the read: the route serves those trains with the recovery, and
+    the oracle below states the exact runs they read."""
     pulses, T, value = CASES[case]
     run = (COMP0, BOUND_RUN) if bound else (COMP_RUN, [(0.0, 0)])
     walkers = [run, (COMP0, [(0.0, 0)])]
     exact = [oracle(pulses, T, *w)[0] for w in ([COMP0, BOUND_RUN], [COMP0, [(0.0, 0)]])]
     assert exact[0] == pytest.approx(value, abs=1e-9)
-    if len(pulses) > 1:
-        with pytest.raises(BlochRefusal, match=r"^bloch_longitudinal_recovery: ") as exc:
-            _client(walkers, pulses, T, bound=bound, backend=backend)
-        assert exc.value.name == "bloch_longitudinal_recovery"
-        return
     per, mean = _client(walkers, pulses, T, bound=bound, backend=backend)
     rel = 1e-12 if backend == "numpy" else 1e-5
     assert np.allclose(per, exact, rtol=rel, atol=0.0), (per, exact)

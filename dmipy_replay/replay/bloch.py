@@ -3,38 +3,21 @@ sequence along its path read at the walk's block ends (:meth:`~dmipy_replay.repl
 the route of anything the scalar gate cannot express -- a non-nominal flip (B1+), a finite or shaped pulse, a
 train's coherence pathways, an MT bound pool (RPK.md 6.5, ACQUISITION.md 7.2).
 
-**The longitudinal model.** Over each piece of the walk a walker's ``M_z`` is multiplied by ``exp(-dt / T1)`` (per
-pool; the MT bound pool's ``T1_bound`` likewise): it DECAYS and does not recover toward equilibrium. The walker starts
-at equilibrium, ``M = (0, 0, 1)``. What the model omits is the magnetisation regrown along z, ``(1 - exp(-t / T1))``
-of equilibrium over a time ``t``; it reaches the signal only through a later pulse that tips it into the transverse
-plane, and then only as far as the gradient after that pulse leaves it in phase. Measured against the same operator
-with the recovery added (T1 1 s, T2 80 ms, relative to the read):
+**The longitudinal model.** Over each piece of the walk a walker's ``M_z`` relaxes toward equilibrium,
+``M_z <- M0 + (M_z - M0) exp(-ell / T1)`` over the piece's duration ``ell`` -- per pool, with the MT bound
+pool's ``T1_bound`` likewise, the rate blended by the piece's pool occupancies exactly as the transverse decay
+is. ``M0`` is the pool's equilibrium magnetisation, its water weight as the route counts it: on a pack, the
+``water_fraction`` of the embedded spec, resolved by pool id like ``T1_per_comp``; on a direct call, the
+optional ``M0_per_comp`` list, 1.0 per pool when absent -- equilibrium per unit water weight, the water weight
+itself being counted in the ensemble mean's weights. The walker starts at equilibrium, ``M = (0, 0, 1)`` per
+unit water weight. The regrown part is added to ``M_z`` only, after the piece's precession: it carries no phase
+from before, and the increment ``M0 (1 - exp(-ell / T1))`` is the same for every walker of a pool over the same
+piece, whatever its position -- a later pulse tips it into the transverse read with no phase of its own, and
+the gradient after that pulse leaves it in phase exactly as it leaves the walker's own magnetisation.
 
-* an ideal 90-180 spin echo (hard pulses, no gradient, TE 50 ms): 8e-15; the 180 never tips ``M_z`` into the
-  transverse plane, so the read is exact under the model;
-* a stimulated echo, hard 90-90-90 with the store 5 ms after the excitation, TM 10 ms, no gradient, every walker at
-  one point: 1.1e-2; nothing dephases the regrown part, which adds to the echo coherently;
-* the encoded stimulated echo of ``pgste`` (delta 4 ms, TM 10 ms, slew 200 T/m/s, ``n_t`` 1000), 4000 freely diffusing
-  walkers (D 2e-9 m^2/s): at b = 0 1.1e-2 (as above); at b 1e8 / 1e9 s/m^2, 1.0e-2 / 6.8e-3 with every walker starting
-  at one point, 2.3e-3 / 3.6e-4 started across a 100 um cube, 1.9e-4 / 1.5e-3 across a 1 mm cube. The regrown part
-  sees only the second lobe, so it dephases over spread walkers but not completely: what remains is of the order of
-  the ensemble's own dephasing residue, ``(1 - exp(-TM / T1)) / sqrt(n_walkers)`` of equilibrium, so no encoded read
-  of these is within 1e-6;
-* a train of repeated excitations (20 pulses of 60 degrees at TR 100 ms, no gradient): the route's signal decays to
-  2e-7 where the recovering one holds 0.123.
-
-The omission is not small on every read, so a schedule that makes it the curve itself is REFUSED by name
-(:class:`BlochRefusal`, ``bloch_longitudinal_recovery``) rather than replayed silently wrong: one where a pulse
-is followed inside the replayed window by a positive interval and then by a later pulse that can tip the
-regrown longitudinal magnetisation back into the transverse read, while the tissue states a finite T1 --
-whether or not any pulse carries a preparation label. An inversion recovery reads ``-exp(-TI / T1)`` under this
-model where the true curve is ``1 - 2 exp(-TI / T1)``. Served because the decay-only answer is exact on them: a
-schedule with a single pulse (a single excitation), one whose later pulses are all half turns (an ideal 90-180
-spin echo: the 180 never tips ``M_z`` into the transverse plane), a preparation followed at once by the next
-pulse (TI = 0: no interval, nothing regrows), and a tissue stating no finite T1. Longitudinal regrowth itself
-is a separate change.
-
-The recovering propagator of a single pulse is :func:`~dmipy_replay.acquisition.rf.bloch_simulate`.
+With no finite T1 stated (``None`` or ``inf`` everywhere), ``E1`` is 1 and the recovery term is absent
+altogether: the propagator runs the decay-only arithmetic bit for bit. The recovering propagator of a single
+pulse is :func:`~dmipy_replay.acquisition.rf.bloch_simulate`.
 """
 
 from typing import NamedTuple
@@ -46,26 +29,6 @@ from dmipy_analytic.constants import GAMMA
 from ..acquisition.rf import RFSchedule, rf_carrier_phase
 
 from ._replay_kernel import piece_phase_weights
-
-#: The vector-Bloch replay's refusals by name, each with its one-line reason.
-REFUSALS = {
-    "bloch_longitudinal_recovery": "the propagator carries longitudinal decay only, not the regrowth toward "
-                                   "equilibrium a finite T1 gives, so a later pulse that tips the regrown "
-                                   "longitudinal magnetisation back into the read sees a wrong T1 curve",
-}
-
-
-class BlochRefusal(ValueError):
-    """A vector-Bloch replay refused by name; ``name`` is a key of :data:`REFUSALS`."""
-
-    def __init__(self, name, detail):
-        if name not in REFUSALS:
-            raise KeyError(name)
-        self.name, self.detail = name, detail
-        super().__init__(f"{name}: {detail} ({REFUSALS[name]})")
-
-    def __reduce__(self):
-        return type(self), (self.name, self.detail)
 
 
 def _rf_increment(M, flip, ax, xp=np):
@@ -128,6 +91,7 @@ class _BlochTerms(NamedTuple):
     surf: object                # (n_p, n_w) transverse wall factor over the piece, or None
     E2: np.ndarray              # (n_p, n_w) or (n_p, 1) transverse relaxation factor over the piece
     E1: np.ndarray              # (n_p, n_w) or (n_p, 1) longitudinal relaxation factor over the piece
+    R1: object                  # (n_p, n_w) or (n_p, 1) regrown longitudinal magnetisation over the piece, or None
     weights: object             # (n_w,) normalised ensemble weights, or None (plain mean)
     echo_pieces: object         # tuple of piece indices after which the echoes are read, or None
 
@@ -184,57 +148,8 @@ def _bloch_timeline(rf_events, n_t, h, t0=None):
     return edges, rotations, windows
 
 
-def _refuse_longitudinal_recovery(rf_events, start, end, dt, *, T1, T1_per_comp, T1_bound):
-    """Refuse by name a schedule whose longitudinal recovery this propagator does not model.
-
-    Over each piece the propagator multiplies ``M_z`` by ``exp(-ell / T1)`` and never adds the regrown
-    ``(1 - exp(-ell / T1))`` of equilibrium (the module docstring states what that omits), so it is exact only
-    while no regrown longitudinal magnetisation is tipped back into the transverse read. Three cases are served
-    because the decay-only answer is exact on them: a schedule with a single pulse (nothing later can tip the
-    regrown ``M_z`` in -- a single excitation reads the same under both models); a schedule whose later pulses
-    are all half turns (a 180 keeps ``M_z`` longitudinal, so an ideal 90-180 spin echo never tips the regrown
-    part into the read); and a tissue that states no finite T1 (``None`` or ``inf``: ``E1`` is 1 and nothing
-    decays or regrows).
-
-    The refusal fires whenever a pulse is followed inside the replayed window ``[start, end]`` by a positive
-    interval and then by a LATER pulse that can bring longitudinal magnetisation back into the transverse plane
-    -- any flip that is not a whole number of half turns -- while any stated T1 is finite. Over that interval
-    the longitudinal magnetisation regrows toward equilibrium and the later pulse tips the regrown part into
-    the read: an inversion recovery reads ``-exp(-TI / T1)`` here where the true curve is
-    ``1 - 2 exp(-TI / T1)``, and a store-and-recall train reads the decay of what it stored where the true
-    curve regrows. The label of the pulses does not matter: an unlabelled train is refused by the same name.
-    The interval runs from the end of the earlier pulse to the start of the later one, clipped to the window,
-    and must exceed the grid rule's own rounding slack (``1e-6`` of a step), so an interval of whole steps
-    reads as its whole number and a preparation followed at once by the next pulse (TI = 0) is served.
-    Longitudinal regrowth itself is a separate change.
-    """
-    stated = (T1, T1_per_comp, T1_bound)
-    if not any(v is not None and bool(np.any(np.isfinite(np.asarray(v, np.float64)))) for v in stated):
-        return                                                         # no finite T1: E1 is 1, nothing regrows
-    events = RFSchedule(rf_events)
-    tol = 1e-6 * float(dt)                                             # the grid rule's slack, in seconds
-
-    def tips_transverse(event):
-        """Whether the pulse can tip longitudinal magnetisation into the transverse plane: any flip that is
-        not a whole number of half turns (a half turn maps ``M_z`` to ``-M_z`` and stays longitudinal)."""
-        return abs(np.sin(np.deg2rad(float(event.flip_deg)))) > 1e-9
-
-    for i, e in enumerate(events):
-        for f in events[i + 1:]:
-            if not tips_transverse(f):
-                continue
-            lo, hi = max(e.window[1], start), min(f.window[0], end)
-            if hi - lo > tol:
-                raise BlochRefusal(
-                    "bloch_longitudinal_recovery",
-                    f"the schedule plays a {e.flip_deg:g} degree pulse ending at t = {e.window[1]:.6g} s, followed "
-                    f"by a {hi - lo:.6g} s interval before a later {f.flip_deg:g} degree pulse at "
-                    f"t = {f.window[0]:.6g} s that tips longitudinal magnetisation back into the read, and the "
-                    f"tissue states a finite T1")
-
-
 def _bloch_replay_terms(trajectory, h, G, dt_wf, rf_events, *, T2, T1, comp_traj,
-                        T2_per_comp, T1_per_comp, extra_phase_per_step,
+                        T2_per_comp, T1_per_comp, M0_per_comp, extra_phase_per_step,
                         dlog_boundary_unit, surface_relaxivity, D, b1_scale, slice_offsets,
                         slice_gradient, bound_frac, T2_bound, T1_bound, off_resonance_bound,
                         weights, echo_steps=None, t0=None):
@@ -252,7 +167,9 @@ def _bloch_replay_terms(trajectory, h, G, dt_wf, rf_events, *, T2, T1, comp_traj
     give physical precession over the window (a hard pulse has no window). The pool occupancies are the pieces' own, ``comp_traj`` ``(n_w, n_p, n_pools)``
     and ``bound_frac`` ``(n_w, n_p)``: each the average over the piece of its pool's occupancy, so the rate over a piece is
     the sum over the pools of occupancy times rate (RPK.md 5.3, 9.5.7); an MT ``bound_frac`` adds the bound pool's
-    relaxation and its off-resonance precession by occupancy.
+    relaxation and its off-resonance precession by occupancy. ``M0_per_comp`` is each pool's equilibrium
+    magnetisation (its water weight), blended by the same occupancies into the recovery target of each piece;
+    absent, every pool's equilibrium is 1.0, per unit water weight.
     """
     G = np.asarray(G, np.float64)
     n_w, n_t, _ = trajectory.shape
@@ -261,9 +178,6 @@ def _bloch_replay_terms(trajectory, h, G, dt_wf, rf_events, *, T2, T1, comp_traj
     w_lo, w_hi, k = piece_phase_weights(G, dt_wf, edges, n_t, dt, t0=t0)       # (n_meas, n_p, 3), (n_p,)
     n_p = k.size
     start = 0.0 if t0 is None else float(t0)
-    _refuse_longitudinal_recovery(rf_events, start, start + (int(n_t) - 1) * dt, dt, T1=T1,
-                                  T1_per_comp=T1_per_comp,
-                                  T1_bound=T1_bound if bound_frac is not None else None)
     ell = np.diff(edges)                                                      # (n_p,) piece durations
     frac = ell / dt
 
@@ -300,6 +214,27 @@ def _bloch_replay_terms(trajectory, h, G, dt_wf, rf_events, *, T2, T1, comp_traj
         return out
     invT2 = rate(T2_per_comp, T2, T2_bound)
     invT1 = rate(T1_per_comp, T1, T1_bound)
+
+    def equilibrium(per_comp):
+        """Per piece, the equilibrium magnetisation the occupancies recover toward: ``sum_g f_g * M0_g`` over
+        ``comp_traj`` (the geometric pools' occupancies, the bound occupancy already taken out of them) plus the
+        bound share at 1.0 -- the bound pool states no water weight of its own, so its share tends to the
+        per-unit-water equilibrium, as the free pools do when no ``M0_per_comp`` is given."""
+        if per_comp is not None:
+            if comp_traj is None:
+                raise ValueError("comp_traj is required with a per-compartment equilibrium magnetisation.")
+            m = np.asarray(per_comp, np.float64)
+            f = occupancy("comp_traj", comp_traj, 3)
+            if f.shape[2] != m.size:
+                raise ValueError(f"comp_traj holds {f.shape[2]} pools and the per-compartment equilibria {m.size}")
+            out = np.tensordot(f, m, axes=([2], [0])).T                        # (n_p, n_w)
+        else:
+            out = np.full((n_p, 1), 1.0)
+            if bf is not None:
+                out = (1.0 - bf) * out
+        if bf is not None:
+            out = out + bf * 1.0                                              # the bound share, at the default
+        return out
     # the occupancy and the bound fraction are the pieces' own: the average over each piece of the pool occupancies
     # (compression.occupancy_pieces); a sampled quantity (a field or the wall contact at the block ends) is read
     # through the path interpolant with the piece's unit moments (lo on block end k, hi on block end k + 1)
@@ -317,6 +252,13 @@ def _bloch_replay_terms(trajectory, h, G, dt_wf, rf_events, *, T2, T1, comp_traj
         add(bf * (2.0 * np.pi * float(off_resonance_bound) * ell)[:, None])
     E2 = np.exp(-ell[:, None] * invT2)                                        # (n_p, n_w | 1)
     E1 = np.exp(-ell[:, None] * invT1)
+    # the regrown longitudinal magnetisation over each piece, ``M0_piece * (1 - E1)``: the recovery toward each
+    # pool's equilibrium magnetisation, blended by the same occupancies as the rate. Absent altogether when no
+    # finite T1 is stated anywhere -- then E1 is 1 and the propagators run the decay-only arithmetic bit for bit.
+    stated = (T1, T1_per_comp, T1_bound if bound_frac is not None else None)
+    R1 = None
+    if any(v is not None and bool(np.any(np.isfinite(np.asarray(v, np.float64)))) for v in stated):
+        R1 = equilibrium(M0_per_comp) * (1.0 - E1)
 
     if extra_phase_per_step is not None:
         x = np.asarray(extra_phase_per_step, np.float64).T / dt                  # (n_t, n_w): the sampled rate
@@ -363,7 +305,7 @@ def _bloch_replay_terms(trajectory, h, G, dt_wf, rf_events, *, T2, T1, comp_traj
         # acted before the read -- the state after the pulse, as the walk leaves it, not before it.
         echo_pieces = tuple(int(ends.size - 1 - np.argmin(np.abs(ends - (start + int(e) * dt))[::-1]))
                             for e in echo_steps)
-    return _BlochTerms(k, w_lo, w_hi, flips, axes, b1, dphi_extra, surf, E2, E1, wn, echo_pieces)
+    return _BlochTerms(k, w_lo, w_hi, flips, axes, b1, dphi_extra, surf, E2, E1, R1, wn, echo_pieces)
 
 def _bloch_replay_output(sig_last, M_last, echo_out, echo_steps, return_walker_signals):
     if echo_steps is not None:
@@ -374,7 +316,7 @@ def _bloch_replay_output(sig_last, M_last, echo_out, echo_steps, return_walker_s
 
 def replay_bloch(trajectory, h, G, dt_wf, rf_events, *,
                  T2=None, T1=None, comp_traj=None,
-                 T2_per_comp=None, T1_per_comp=None,
+                 T2_per_comp=None, T1_per_comp=None, M0_per_comp=None,
                  extra_phase_per_step=None,
                  dlog_boundary_unit=None, surface_relaxivity=None, D=None,
                  echo_steps=None, echo_per_walker=False,
@@ -397,12 +339,13 @@ def replay_bloch(trajectory, h, G, dt_wf, rf_events, *,
     Coherence pathways / refocusing are EMERGENT: the 180 conjugates the accumulated phase, so the spin echo
     forms by itself. **Pass the PHYSICAL (same-sign-lobe) gradient** (``ScannerSequence.G``, on its own grid).
 
-    The longitudinal magnetisation decays by ``exp(-dt / T1)`` per piece and does not recover toward equilibrium (the
-    module docstring states the size of the omitted recovery on the reads it was measured on: none on an ideal 90-180
-    spin echo, up to 1e-2 on a stimulated echo, the whole signal on a repeated excitation train); a walker starts at
-    equilibrium unless ``M_init`` says otherwise. A schedule where a later pulse can tip the regrown longitudinal
-    magnetisation back into the read, after a positive interval, while the tissue states a finite T1 is refused by
-    name (:class:`BlochRefusal`): on it the omitted regrowth is the T1 curve itself, not a small correction.
+    The longitudinal magnetisation recovers toward equilibrium over each piece,
+    ``M_z <- M0 + (M_z - M0) exp(-ell / T1)`` -- per pool, the rate and the target ``M0`` (the pool's equilibrium
+    magnetisation, its water weight) both blended by the piece's occupancies; a walker starts at equilibrium,
+    ``M = (0, 0, 1)`` per unit water weight, unless ``M_init`` says otherwise. The regrown part is added to
+    ``M_z`` only, after the piece's precession: it carries no phase from before, and the increment is the same
+    for every walker of a pool over the same piece, whatever its position. With no finite T1 stated the recovery
+    term is absent and the propagator runs the decay-only arithmetic bit for bit.
 
     Parameters
     ----------
@@ -412,6 +355,9 @@ def replay_bloch(trajectory, h, G, dt_wf, rf_events, *,
         instantaneous hard pulse at ``t_s`` (any instant, not a block end); ``offset_hz`` an off-resonance carrier
         over a finite pulse.
     T2, T1 / T2_per_comp, T1_per_comp : per-pool times (:func:`~dmipy_replay.replay.replay.ReplayPack.replay`).
+    M0_per_comp : per-pool equilibrium magnetisation (a list by pool id, like ``T1_per_comp``), the pool's water
+        weight; requires ``comp_traj``. Absent, every pool's equilibrium is 1.0 -- per unit water weight, the
+        water weight itself being counted in the ensemble mean's ``weights``.
     comp_traj : ``(n_w, n_p, n_pools)`` the occupancy of every geometric pool over each PIECE of the walk (the block grid
         cut at every RF instant, :func:`_bloch_timeline`): the average over the piece of ``f_g = (1 - b) [comp = g]``
         (``f_g = [comp = g]`` without a bound pool), the pool occupancies of a piece in which nothing changes being
@@ -440,6 +386,7 @@ def replay_bloch(trajectory, h, G, dt_wf, rf_events, *,
     """
     tm = _bloch_replay_terms(trajectory, h, G, dt_wf, rf_events, T2=T2, T1=T1,
                              comp_traj=comp_traj, T2_per_comp=T2_per_comp, T1_per_comp=T1_per_comp,
+                             M0_per_comp=M0_per_comp,
                              extra_phase_per_step=extra_phase_per_step,
                              dlog_boundary_unit=dlog_boundary_unit,
                              surface_relaxivity=surface_relaxivity, D=D, b1_scale=b1_scale,
@@ -476,7 +423,10 @@ def replay_bloch(trajectory, h, G, dt_wf, rf_events, *,
             My = s_ * M[0] + c * M[1]
             if tm.surf is not None:
                 Mx, My = Mx * tm.surf[p], My * tm.surf[p]
-            M = np.stack([Mx * tm.E2[p], My * tm.E2[p], M[2] * tm.E1[p]])
+            Mz = M[2] * tm.E1[p]
+            if tm.R1 is not None:
+                Mz = Mz + tm.R1[p]                     # the regrown part: no phase, same for every walker of a pool
+            M = np.stack([Mx * tm.E2[p], My * tm.E2[p], Mz])
             if echo_set is not None and p in echo_set:
                 mxy = M[0] + 1j * M[1]
                 for _ in range(tm.echo_pieces.count(p)):
