@@ -61,6 +61,7 @@ import numpy as np
 
 from dmipy_analytic.constants import GAMMA
 
+from . import host_dither
 from .dither import correct
 from .features import REUSE_ROUTE, refuse_unsupported_features
 from .surface_read import SurfaceRung, file_sha256, surface_phases
@@ -527,14 +528,24 @@ def read_lumens(ladder, waveform, lumens, *, D, field):
         Z = []
         for p in packs:
             v = p.at_length_scale(s).at_diffusivity(D)
+            with host_dither.serving("read_lumens"):
+                phi_f = W = None
+                if col is not None:
+                    Gc = np.zeros((1, gate.size, 3))
+                    Gc[0, :, 0], Gc[0, :, 1] = gate * g1[0], gate * g1[1]
+                    W = band_projection(Gc, dt, v.T_window, v.K)[0][:, :2]                    # (K + 2, 2), the lumen's own
+                    C = read_position_coeffs(v.arrays, axes=(0, 1), dtype=np.float64)
+                    phi_f = (GAMMA * np.einsum("wkc,kc->w", C, W) - GAMMA * s * float(g1 @ c_ref) * I_gate
+                             + omega * I_gate)
+                if host_dither.has_dither(v.meta):
+                    # the bands' dither enters the phase at the host weight PLUS the lumen's (one decoded C, one draw
+                    # per entry): one division by the attenuation of that sum
+                    ew, E = v._walker_signals_band_phase(seq_r, phi_f, None if W is None else GAMMA * W)
+                    Z.append(np.asarray(ew, np.float64).reshape(-1, 1) * E)
+                    continue
             wt, ew, phi = v.walker_phases(seq_r)
             phi = np.asarray(phi, np.float64)
-            if col is not None:
-                Gc = np.zeros((1, gate.size, 3))
-                Gc[0, :, 0], Gc[0, :, 1] = gate * g1[0], gate * g1[1]
-                W = band_projection(Gc, dt, v.T_window, v.K)[0][:, :2]
-                C = read_position_coeffs(v.arrays, axes=(0, 1), dtype=np.float64)
-                phi_f = GAMMA * np.einsum("wkc,kc->w", C, W) - GAMMA * s * float(g1 @ c_ref) * I_gate + omega * I_gate
+            if phi_f is not None:
                 phi = phi + phi_f[:, None]
             Z.append(np.asarray(ew, np.float64).reshape(-1, 1) * np.exp(1j * phi))
         Z = np.concatenate(Z, axis=0)

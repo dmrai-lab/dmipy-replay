@@ -62,6 +62,7 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `read_lumens` serves a pore pack stored with subtractive host dither (`host_dither/1`) instead of refusing it as `host_dither_route`: each walker's phase factor is divided once by the attenuation of the phase as read (the lumen's rotated gradient and own field gradient, on the steps of the view at the lumen's radius), refused as `dither_attenuation_too_strong` below the floor; the g menu's lumen composition no longer refuses such a pack.
 - Pack headers and metadata are parsed by ONE function, `dmipy_replay.replay.container.loads_header`, which refuses a repeated key by
   name (`header_duplicate_key: <path>`), an escaped spelling of a key included; a plain `json.loads` kept the last of two equal keys.
 

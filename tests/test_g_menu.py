@@ -411,6 +411,8 @@ def test_menu_host_dither_mean_matches_float(pack, ref, arrays, linked_host, hos
 
 def test_menu_host_dither_corrects_both_levels_with_linked_weights(pack, ref, arrays, linked_host, host_target,
                                                                  monkeypatch):
+    """The `[table]` case is the only one that notices when the g columns' own attenuation factor is lost on a dithered
+    host, so it is not to be thinned away."""
     def forbid_positions(*args, **kwargs):
         pytest.fail("the zero-gradient menu decoded position bands")
 

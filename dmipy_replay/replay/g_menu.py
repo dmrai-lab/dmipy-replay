@@ -61,7 +61,8 @@ start there (:mod:`~dmipy_replay.replay.g_pools`: per (fibre, bin) from the pore
 pool shares, in the own and the neighbours' field with the neighbours' second moment). With ``pools=`` the read composes
 these signals with the outside-water signal by their water shares for one voxel covering the whole walked cell.
 A sub-cell total is refused (``g_pool_total_needs_whole_cell``). Composition also refuses cells with unwalked
-plain axons (``g_pool_composition_incomplete``) and host-dithered pore ladder packs (``host_dither_route``).
+plain axons (``g_pool_composition_incomplete``). A host-dithered pore ladder pack is read corrected
+(:func:`~dmipy_replay.replay.reuse.read_lumens`).
 
 The published limits were measured with impermeable walls and starts outside. The menu refuses exchanging water
 (``g_limits_unmeasured``), including partial starts of the outside and plain-axon water

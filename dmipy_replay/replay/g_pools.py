@@ -354,19 +354,12 @@ class LadderReads:
         return BinReads(value, np.array([r.se for r in reads])) if self.with_se else value
 
     def lumens(self, spec):
-        from .host_dither import HostCodingRefusal
         from .reuse import read_lumens
         T = self.m.tables
         objs = [dict(a=float(spec["a"][k]), c0=spec["c0"][i], c1=spec["c1"][i], own=spec["own"][k],
                      rest_bound=T.rest_bound[int(i)], rotation=self.m.rotation(int(i)), chi=T.chi)
                 for k, i in enumerate(spec["fibre"])]
-        try:
-            reads = read_lumens(self.m.pore_ladder, self.seq, objs, D=self.D_lumen, field=self.field)
-        except HostCodingRefusal as exc:
-            if exc.name != "host_dither_route":
-                raise
-            raise HostCodingRefusal(exc.name, "the g menu lumen composition cannot correct host dither in a "
-                                    "pore ladder pack") from exc
+        reads = read_lumens(self.m.pore_ladder, self.seq, objs, D=self.D_lumen, field=self.field)
         return self._values(reads)
 
     def sheaths(self, spec):

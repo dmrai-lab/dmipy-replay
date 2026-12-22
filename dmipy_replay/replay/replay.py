@@ -1493,6 +1493,24 @@ class ReplayPack:
         w = np.asarray(self.spin_weights, np.float64)
         return w, w, planned(E, self._full_plan("the vector-Bloch route reads every band and mode"))
 
+    def _walker_signals_band_phase(self, waveform, phi_extra, band_extra):
+        """``(ew, E)`` of :meth:`walker_signals` (no tissue, scanner or pose; the default plan) with a second phase
+        ``phi_extra`` ``(n_w,)`` added, which the caller forms from the first window's decoded bands at the weight
+        ``band_extra`` (:func:`_dither_attenuation`); None for both: no second phase. ``E`` is divided once by the
+        attenuation of the summed phase, so a reused lumen's read
+        (:func:`~dmipy_replay.replay.reuse.read_lumens`) of a dithered pack is the corrected one."""
+        waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
+        with _host_dither.serving("read_lumens"):
+            P = self._prepare(waveform, tissue=None, scanner=None, orientation=None, compartment=None,
+                              read=dict(tol=PLAN_TOL, K=None, modes=None))
+            if np.any(P["voxel"] != 1.0):
+                raise ValueError("this encoding leaves a net moment at the readout: a reused lumen's read needs a "
+                                 "balanced one")
+            phi = np.asarray(self._walker_phases(P, waveform), np.float64)
+            if phi_extra is not None:
+                phi = phi + np.asarray(phi_extra, np.float64)[:, None]
+            return P["pathway"] * P["ew"], _dither_corrected_signal(phi, P, waveform, band_extra=band_extra)
+
     def walker_phases(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None,
                       weights=None, tol=PLAN_TOL, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None,
                       _band_checked=False):
@@ -2813,7 +2831,18 @@ def _channel_weights(n_names, b0_dir, B0, chi_iso, chi_aniso):
     return W
 
 
-def _dither_attenuation(P, waveform, *, field_scale=None):
+def _with_band_extra(Wp, extra):
+    """``Wp`` ``(n_meas, K_s + 2, n_axes)`` (the read's weight of each decoded band entry, rad per unit) plus ``extra``
+    ``(K_e + 2, n_e)`` (a second phase read from the same decoded entries, ``n_e <= n_axes``), on the longer of the two
+    band ranges: the ONE weight a decoded entry carries, since its dither enters the phase once, at the sum."""
+    K = max(Wp.shape[1], extra.shape[0])
+    out = np.zeros((Wp.shape[0], K, Wp.shape[2]))
+    out[:, :Wp.shape[1]] = Wp
+    out[:, :extra.shape[0], :extra.shape[1]] += extra[None]
+    return out
+
+
+def _dither_attenuation(P, waveform, *, field_scale=None, band_extra=None):
     """``A`` ``(n_w, n_meas)``, or ``(1, n_meas)`` where every walker is in one block: the attenuation of the prepared
     read ``P`` by the subtractive dither of the host positions and field it decodes
     (:mod:`~dmipy_replay.replay.host_dither`), or None when it decodes no dithered value. Per window, the position bands
@@ -2822,15 +2851,23 @@ def _dither_attenuation(P, waveform, *, field_scale=None):
     weight of each channel, a linked channel's folded onto its source). The projections are the read's own
     (``P["projections"]``); each attenuation is the pack's form read once per block
     (:func:`~dmipy_replay.replay.dither.attenuation`), the windows' factors multiplied per block and each walker given
-    its block's product once. ``field_scale`` multiplies the field phase weight when a read uses a scaled host phase."""
+    its block's product once. ``field_scale`` multiplies the field phase weight when a read uses a scaled host phase.
+    ``band_extra`` ``(K + 2, n_axes)`` (rad per unit; None: none) is a second phase the caller forms from the FIRST
+    window's decoded bands (a reused lumen's own field gradient, :func:`~dmipy_replay.replay.reuse.read_lumens`): the
+    bands' dither then enters the read's phase at the SUM of the two weights, so the attenuation is of that sum, not the
+    product of the two reads'."""
     from .field import _susc_path_expanded_names, gate_projection, path_mode_count
     factors = []                                                       # (A_b (n_blocks, n_meas or 1), blocks or None)
-    if P.get("W") is None and np.any(P["G_eff_wf"]):                               # the bands _band_phase reads
-        for seg, t0, T_s in P["windows"]:
+    host_bands = P.get("W") is None and np.any(P["G_eff_wf"])                      # the bands _band_phase reads
+    if host_bands or band_extra is not None:
+        for j, (seg, t0, T_s) in enumerate(P["windows"]):
             if _host_dither.POSITION_KEY not in seg.arrays:
                 continue
             K_s = seg.K if P.get("K_use") is None else P["K_use"]
-            factors.append(_host_dither.position_block_attenuation(seg.arrays, GAMMA * _band_projection(P, T_s, K_s, t0)))
+            Wp = GAMMA * _band_projection(P, T_s, K_s, t0)
+            if band_extra is not None and j == 0:
+                Wp = _with_band_extra(Wp, np.asarray(band_extra, np.float64))
+            factors.append(_host_dither.position_block_attenuation(seg.arrays, Wp))
     pm = _stored_channel(P["ch"], "susc_field_basis")
     if P["B0"] is not None and P["M_use"] != 0 and pm is not None and (pm.get("dither") or pm.get("origin_dither")):
         names = _susc_path_expanded_names(pm)
@@ -2862,13 +2899,13 @@ def _dither_attenuation(P, waveform, *, field_scale=None):
     return A
 
 
-def _dither_corrected_signal(phi, P, waveform):
+def _dither_corrected_signal(phi, P, waveform, *, band_extra=None):
     """``E`` ``(n_w, n_meas)`` of the walkers' phases ``phi`` under the prepared read ``P`` (:func:`_signal_factor`)
     divided by its attenuation by the host dither (:func:`_dither_attenuation`; ``E`` itself without one), refused by
     name where it is below the floor (``dither_attenuation_too_strong``,
     :func:`~dmipy_replay.replay.dither.check_floor`). Where every walker is in one block the division is the voxel
     factor's, per measurement, rather than a pass over the walkers."""
-    A = _dither_attenuation(P, waveform)
+    A = _dither_attenuation(P, waveform, band_extra=band_extra)
     if A is None:
         return _signal_factor(phi, P["voxel"])
     from .dither import check_floor
