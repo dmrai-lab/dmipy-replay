@@ -9,7 +9,7 @@ from dmipy_analytic.constants import GAMMA
 
 from dmipy_replay import ScannerSequence, read_rpk
 from dmipy_replay.acquisition.rf import B1Pulse, RFEvent
-from dmipy_replay.replay.bloch import _bloch_timeline, replay_bloch
+from dmipy_replay.replay.bloch import BlochRefusal, _bloch_timeline, replay_bloch
 from dmipy_replay.replay.bloch_jax import replay_bloch_jax
 from dmipy_replay.sequences.pulseq import from_pulseq
 
@@ -95,9 +95,29 @@ def test_carrier_train_against_water_frame(engine, count, offset, length, period
     steps = 20 + (count - 1) * period + length
     fields = [0.0] if count == 2 else [113.0, -113.0]
     T1, T2 = (0.09, 0.025) if relax else (np.inf, np.inf)
+    if relax:
+        # A train of several pulses at a finite T1 is outside the decay-only longitudinal model: over the
+        # intervals between the pulses the magnetisation regrows toward equilibrium, and a later pulse tips
+        # the regrown part back into the read, so the route refuses the schedule by name instead of serving
+        # the decay-only curve. (At infinite T1 nothing regrows and the oracle comparison below runs.)
+        with pytest.raises(BlochRefusal, match=r"^bloch_longitudinal_recovery: "):
+            _replay(engine, events, steps, fields=fields, T1=T1, T2=T2)
+        return
     expected = _water_oracle(events, steps, fields, T1, T2)
     actual, _ = _replay(engine, events, steps, fields=fields, T1=T1, T2=T2)
     np.testing.assert_allclose(actual[0], expected, atol=_splitting_tolerance(events, fields, T1, T2), rtol=0)
+
+
+def test_a_single_carrier_pulse_at_a_finite_t1_still_matches_the_water_frame(engine):
+    """One pulse is a single excitation: nothing later tips the regrown longitudinal magnetisation back, so
+    the decay-only model is exact on it and the carrier plus relaxation still compose against the oracle."""
+    pulse = _pulse(10, 100, 60.0, 500.0)
+    steps = 20 + 100
+    fields = [113.0, -113.0]
+    T1, T2 = 0.09, 0.025
+    expected = _water_oracle([pulse], steps, fields, T1, T2)
+    actual, _ = _replay(engine, [pulse], steps, fields=fields, T1=T1, T2=T2)
+    np.testing.assert_allclose(actual[0], expected, atol=_splitting_tolerance([pulse], fields, T1, T2), rtol=0)
 
 
 def test_returns_to_water_frame_at_pulse_end_across_windows(engine):

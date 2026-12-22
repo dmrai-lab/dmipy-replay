@@ -10,7 +10,17 @@ the project follows [Semantic Versioning](https://semver.org/).
 - `pack.study(study)` now uses the same estimator as `pack.replay` for each measurement. Values can change when a pack
   declares a symmetry that allows averaging. Pass `estimator="naive"` to request the direct walker mean. The study
   result's `.se` gives the standard error for each tissue, scanner and measurement.
-  A study of many settings takes longer: 24 tissues on 50,000 walkers and 64 directions take about three times as long as before.
+  A study of many settings takes longer: 24 tissues on 50,000 walkers and 64 directions take about three times as long as before;
+  that figure is one workload's benchmark, not a promise.
+  Even with `estimator="naive"` the delegation changes what a study reads: the field's direction and scale, the
+  field-band selection, the tissue's time views and replay's eligibility checks all follow replay now (0.3.5's study
+  used the default-axis field projections -- on the checked magnetic pack with B0 along x, 0.67326185 becomes
+  0.67244300, SE 0.00449557), and a diffusivity view is formed and served where 0.3.5's study refused until the view
+  was contracted by hand (D = 1.6e-9 on a walk at 2e-9). Three qualifications: agreement with a replay of the FULL
+  acquisition does not guarantee agreement of a solo row under a shared cutoff (the batch and the solo read can
+  choose different band counts); the bound-pool restriction remains -- `study` refuses a relaxing bound-pool read
+  and offers no bound-pool inputs; and `.se` can be NaN on routes where replay has no standard error. The read now
+  repeats per acquisition and per pair.
 
 - **The default replay is a different estimator.** A plain `pack.replay(waveform)` may now return a different, less noisy
   value than in the last release. It uses the pack's declared symmetry where that keeps the expectation of the read, and
@@ -33,20 +43,36 @@ the project follows [Semantic Versioning](https://semver.org/).
   not allow is refused by name (`axial-orbit: ...`, `full-orbit: ...`, `odf: ...`, `... needs the pose expansion`,
   `unknown replay estimator`), and so is a `ScannerSequence.select` row outside `range(n_meas)`.
 
+  Two qualifications to this summary. On an eligible pack that declares straight fibres, the automatic estimator can
+  select a conditional Gaussian axial-diffusion read whose value, standard error and transverse-only plan differ from
+  the ordinary walk estimate, and an explicit `axial` can be refused with `axial_diffusion` diagnostics (the geometry,
+  increment declaration, physics step, occupancy, gradient or field). And the bit-for-bit promise of
+  `estimator="naive"` holds only where the same read remains admitted, with its timing, occupancy clock and input
+  waveform unchanged.
+
   **What a user sees who upgrades the reader alone**, with dmipy-fit 3.1.0 (its pin is `dmipy-replay>=0.3.1,<0.4`):
   dmipy-fit's own values stay bit-identical, since its engine reads the plain mean; `pack.replay()` on a pack with a declared
   symmetry changes within its stated error, by up to 1.0e-2 in the signal on the committed test packs (2.6e-4 to 1.0e-2 on the
   five comparisons fit 3.1.0's tests make against `pack.replay()`, the largest on a pack of two windows, imaginary parts
   included), so fit's engine and `pack.replay()` no longer agree to 1e-7 until `estimator="naive"` is passed;
-  `estimator="naive"` returns the 0.3.4 numbers bit for bit; and fit's phantom models on an oriented `ModelSubstrate` are
+  `estimator="naive"` returns the 0.3.5 numbers bit for bit (checked on the committed packs; a sequence whose grid
+  runs past its echo is the exception -- see Fixed); and fit's phantom models on an oriented `ModelSubstrate` are
   refused (next item) until fit states its angular band, which is a change of its own in dmipy-fit.
+
+  Pairing, plainly: the comparison above with dmipy-fit 3.1.0 is conditional -- fit states `dmipy-replay<0.4`, so
+  reading it against this release forces a pairing outside fit's stated dependency, and the released simulator 3.0.2
+  states `>=0.3.5,<0.4` as well. The 0.3.5 pairing advice is valid for 0.3.5; it does not by itself establish
+  pairing with this release.
 - **A closed-form pose response must state its angular band.** `analytic_pose_response` (and so `ReplayPhantom.replay` with
   an oriented model substrate) refuses a form that has no `angular_band(seq) -> (L, eps)`, or one past 256 orders, by name.
   A response sampled at finitely many poses cannot bound its own content between the samples, so a closed form now states
   its band (within `eps` of a spherical polynomial of degree `L` in the substrate axis); the grid is sized to it, the content
   up to `L` is computed, and `eps` is carried into the bound. `FreeWater` states `(0, 0.0)`. A dependant's own forms need the
   method: dmipy-fit's `ModelSubstrate` does not state it yet, and its phantom models are refused until it does (a change in
-  dmipy-fit, not in this one).
+  dmipy-fit, not in this one). The requirement applies where an analytic projection is needed -- a phantom that evaluates
+  the model directly at each point pose needs no band -- and the projection also refuses an invalid band record, an
+  unsupported input row-subsetting and a response that exceeds its declaration, by name; it can compute different
+  coefficients and bounds than before.
 
 - **`compression.occupancy_at` requires `event_clock_offset`.** Its third argument is followed by the keyword-only
   `event_clock_offset` (s), which has no default: a call without it raises `TypeError`. Released dmipy-sim 3.0.1 calls it
@@ -85,11 +111,28 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- `pack.replay` and `pack.replay_bloch` report the echo time and walk duration when an echo falls beyond the walk.
-  Dead time after an in-range echo can extend past the walk.
-- Imported Pulseq excitations start at the beginning of the RF pulse, including at zero frequency offset. This
-  includes the entire pulse in Bloch replay and shifts the readout index onto the same clock. Signals of imported
-  block pulses were up to 0.7 % too high. Encoding still starts at the excitation centre.
+- **An echo beyond the walk is refused by name, on every route that takes one.** `echo_beyond_walk` names the echo
+  time and the walk's duration, both printed in full so the two times always differ. It is enforced by `replay`,
+  `replay_bloch`, `walker_signals`, `walker_phases`, `field_term_active`, `plan` and `waveform_band`, and so by
+  every route that delegates to them (`study` included); until now the scalar per-walker routes served an overlong
+  echo, and a 0.3.5 user sees one refused where it was read out to the grid's end. The refusal compares the
+  sequence's readout TIME with the walk, not its grid span: a zero tail past the echo neither counts nor demands a
+  window the pack does not hold.
+- **Nothing after the stated readout counts.** Relaxation, surface contact, gradient phase and field phase all stop
+  at the echo: a 5 ms echo on a 7 ms grid with T2 = 31 ms reads exp(-5/31) = 0.8510449577, where 0.3.5 read
+  0.7978725137 by relaxing through the 2 ms of dead time. A sequence with several echoes is refused by name
+  (`multi_echo_read`) on a route that reads one value per measurement; `replay_bloch` reads each echo at its own
+  time. A sequence whose grid ends at its echo is read bit for bit as before.
+- **An echo at the walk's end with a pulse at the same instant reads the state after the pulse** (-i for a hard
+  90°), as an in-walk echo after a pulse does; it read the state before the pulse.
+- **An imported Pulseq file's clock begins at its first pulse, whatever its frequency offset.** A preparation played
+  before the excitation -- an inversion at zero offset -- now starts the walk instead of lying outside it, and the
+  echo, the grid span and an explicit `readout_s` interval shift with the clock; the b-value can change as well when
+  a slice gradient or another nonzero moment remains at the echo (the encoding gate still opens at the excitation
+  centre, but that does not keep b fixed). The onset claim holds for native imports without a preserved dmipy grid
+  or RF schedule. Signals of imported block pulses were up to 0.7 % too high in the cases checked, and a block
+  example with a nonzero remaining moment exceeds that; a walk made to the old imported clock may now fail
+  `echo_beyond_walk`.
 - A relaxation read of a later window taken on its own (`pack.window(i)` with `i > 0`, or a pack that dmipy-sim cut from a
   longer walk at `t0 > 0`) applied no T1 or T2 to walkers whose pool is stored as events: it returned 1 where, for example,
   0.56 is exact. The whole pack and its first window were read correctly.
@@ -104,16 +147,22 @@ the project follows [Semantic Versioning](https://semver.org/).
 - Watson zonal ratios keep full accuracy at every concentration: the series (positive weights, a window of
   `14 sqrt(kappa)` terms around its peak, no gamma-function cancellation) is used up to `kappa = 1e10`, where the
   leading asymptote is below `1e-13` for every order to 64; the first-order asymptote that took over at `kappa = 700`
-  was off by `4e-3` at order 16. Equal-concentration Bingham distributions take the same evaluation.
+  was off by `4e-3` at order 16. Equal-concentration Bingham distributions take the same evaluation. Invalid
+  concentration, degree and axis inputs now receive explicit refusals by name instead of a silent clip or a numerical
+  failure.
 - `ScannerSequence.select` slices every row-indexed concomitant record the accessors read (an ndarray phase, a
   flat phase, an array of positions), not only tuples and lists.
 
 ### Added
 
-- **Refusals by name since 0.3.4, on routes 0.3.4 already served** (a read that 0.3.4 served may now stop with one of
-  these, each named first in its message):
-  - the RF-aware route (`replay_bloch`): `bloch_longitudinal_recovery` (a labelled preparation followed by a recovery
-    interval, with a finite T1);
+- **Refusals by name since 0.3.5, on routes 0.3.5 already served** (a read that 0.3.5 served may now stop with one of
+  these, each named first in its message; none of these names exists in 0.3.5):
+  - the RF-aware route (`replay_bloch`): `bloch_longitudinal_recovery` -- with a finite T1 stated, any schedule in
+    which a later pulse can tip regrown longitudinal magnetisation back into the read is refused, whether or not
+    any pulse carries a preparation label (an unlabelled train included); a single excitation stays served, and so
+    do trains whose later pulses are all half turns. The vector route carries longitudinal DECAY only, never
+    regrowth toward equilibrium -- the recovering extended-phase-graph model is a different model, and the two
+    answers differ exactly on the schedules this refusal catches;
   - a partitioned phantom (`replay_weighted_voxels`, `phantom.partition`): `voxel_finer_than_certified`;
   - columnar packs (`ColumnarPack`): `per_pool_read_of_whole_cell`, `columnar_block_digest_mismatch`,
     `columnar_padding_nonzero`, `columnar_column_block_absent`, `columnar_column_codec_unsupported`,
@@ -125,7 +174,7 @@ the project follows [Semantic Versioning](https://semver.org/).
   - the weights column of a seeded design: `design_mask_mismatch`, `design_table_mismatch`.
   The pack-opening refusals of surface relaxivity, a duplicate header key and a header against its file are named under
   Changed and Added below.
-- Refusal names on routes new since 0.3.4 only (`dither_*`, `linked_channel_invalid`, `g_*`, `reuse_*` with
+- Refusal names on routes new since 0.3.5 only (`dither_*`, `linked_channel_invalid`, `g_*`, `reuse_*` with
   `pore_outside_ladder`, `lamella_outside_ladder`, `sheath_*` and `pore_rotation_seed`, `surface_*` except the two on pack
   opening, `weighted_field_*`): see the module of each route (`dither`, `columnar_origins`, `g_pools`, `g_menu`, `reuse`,
   `surface_read`, `weighted_field`).
@@ -237,6 +286,19 @@ the project follows [Semantic Versioning](https://semver.org/).
   the middle pair. Each pair's amplitude is stated as `G` or as its `b` (`bvalues=`, with `G=None`). Its b-tensor is
   `sum_k b_k n_k n_k^T` (no cross term, no dependence on the mixing times). Family `'tde'`; `build_record` states the
   timings, the 180, TE and the b per pair as built. Refusals name `tde` and the argument.
+- **More sequence builders.** `mgre(echo_times, ...)` builds a multi-echo gradient echo -- one excitation, a readout at
+  each echo time; a route that reads one value per measurement refuses it by name (`multi_echo_read`), and
+  `replay_bloch` reads each echo at its own time. `inversion_recovery(TI, TE=..., dt=...)` and
+  `saturation_recovery(TS, ...)` prepare an inversion or a spoiled saturation and read after a recovery interval
+  (simulating the recovery needs longitudinal regrowth -- see the `bloch_longitudinal_recovery` refusal above).
+  `vfa_spgr(...)` builds a spoiled GRE train per flip angle, `B1Pulse.gaussian(...)` a sampled Gaussian pulse for
+  finite-pulse preparations, and `ogse(..., shape="sine")` the sine OGSE option with its whole-step and grid
+  rejection.
+- **Additions to what can be read, route by route** -- distinct from changed numbers on an old supported pack:
+  columnar origin runs, linked channels, subtractive host dither, sealed-pore and sheath reuse (`sealed_pore_reuse/1`,
+  `myelin_water_reuse/1`) and verified seeded designs each open on the routes their module documents
+  (`columnar_origins`, `dither`, `reuse`, `surface_read`, the weights design routes). Header columns and feature- or
+  codec-gated pack layouts change which records open on which routes; the refusals named above say which.
 
 ## [0.3.5] - 2026-12-22
 
@@ -257,7 +319,10 @@ the old carrier in its own Bloch engines.
   pulse in on-resonance water. A continuous carrier can be specified through the starting phase of each pulse.
 - Imported Pulseq files with an off-resonance pulse were affected by both faults (off-centre slices, fat saturation):
   https://github.com/dmrai-lab/dmipy-replay/issues/86. A Pulseq file with an off-resonance pulse now starts at that
-  pulse's beginning, so its time axis and walked duration are longer by up to half the pulse.
+  pulse's beginning, so its time axis and walked duration are longer by up to half the pulse. That bound is the
+  excitation pulse's own: an earlier off-resonance preparation moves the clock to its own start, which can lie more
+  than half the excitation pulse away (a 0.8 ms preparation starting 2.24 ms before the excitation centre shifts the
+  clock by 2.24 ms), and an explicit `readout_s` interval and the b-value can move with it.
 
 ## [0.3.4] - 2026-12-07
 

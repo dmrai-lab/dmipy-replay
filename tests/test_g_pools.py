@@ -285,7 +285,8 @@ def test_the_menu_read_decodes_all_three_pools_end_to_end(tmp_path, menu):
         np.testing.assert_array_equal(got.value[v], plain.value[v])               # the extra-axonal read is A2a's
     nodes = g_menu.realise(GRequest.from_table(req, b), b)
     P = pack._prepare(seq, tissue=Tissue(chi_iso=ref["chi_iso"]), scanner=ref["scanner_B0"],
-                      orientation=np.asarray(ref["rotation"]), compartment=None, read=dict(tol=None, K=None, modes=None))
+                      orientation=np.asarray(ref["rotation"]), compartment=None, read=dict(tol=None, K=None, modes=None),
+                      echoes="each")                                       # the field geometry only; the read is per echo
     h = np.asarray(P["b0_dir"], np.float64)
     field = ru.FieldSetting(float(P["B0"]), tuple(h / np.linalg.norm(h)), float(P["chi_iso"]), 0.0)
     chi = gp.chi_vector(field)

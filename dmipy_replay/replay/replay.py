@@ -770,11 +770,17 @@ class ReplayPack:
             raise ValueError(f"this acquisition reaches window {reach - 1}; load windows=range({reach})")
 
     def _assert_echo_within_walk(self, waveform):
+        """Refuse, by name, an acquisition whose readout falls beyond the walk this pack holds.
+
+        The echo time and the walk's duration are printed at full precision (``repr``), so the two times in
+        the message always differ: a small overrun that nine significant figures would round to the same
+        string still names both times exactly.
+        """
         if isinstance(waveform, ScannerSequence):
             echo = max(waveform.readout) * waveform.dt
             duration = self.T_window * self.n_windows
             if echo > duration * (1.0 + 1e-12):
-                raise ValueError(f"echo_beyond_walk: echo time {echo:.9g} s exceeds the walk's duration {duration:.9g} s")
+                raise ValueError(f"echo_beyond_walk: echo time {echo!r} s exceeds the walk's duration {duration!r} s")
 
     @property
     def rho2_over_D_max(self):
@@ -1573,7 +1579,7 @@ class ReplayPack:
 
     def walker_phases(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None,
                       weights=None, tol=PLAN_TOL, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None,
-                      _band_checked=False):
+                      _band_checked=False, _echo_guard=True):
         """:meth:`walker_signals` before the complex exponential: ``(w, ew, phi)`` with ``phi`` the accumulated
         phase of every walker at every measurement, ``(n_w, n_meas)`` real, so that ``E = exp(1j * phi)``. A
         consumer that reduces many walkers over its own groups (an image: the walkers of each voxel) takes the
@@ -1582,7 +1588,9 @@ class ReplayPack:
         :meth:`replay` (the plan, ``tol=`` / ``K=`` / ``modes=``, is :meth:`replay`'s, on ``phi.plan``); the RF-aware route has no phase (its signal is the magnetisation vector itself) and is
         :meth:`walker_signals` with ``b1_scale`` or ``off_resonance_T``. An unbalanced encoding is refused
         here: its voxel factor is an amplitude per measurement, which a phase cannot carry, and a consumer
-        that formed its own sums would silently omit it -- :meth:`walker_signals` carries it in ``E``."""
+        that formed its own sums would silently omit it -- :meth:`walker_signals` carries it in ``E``.
+        ``_echo_guard`` (private) skips the echo check for a route reading a similarity view on the view's own
+        clock; see :meth:`_prepare`."""
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
         if _host_dither.has_dither(self.meta):
             raise _host_dither.HostCodingRefusal(
@@ -1593,10 +1601,11 @@ class ReplayPack:
         if view is not self:
             return view.walker_phases(waveform, tissue=tissue, scanner=scanner, orientation=orientation,
                                       compartment=compartment, weights=weights, tol=tol, K=K, modes=modes,
-                                      T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b)
+                                      T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b, _echo_guard=_echo_guard)
         read = dict(tol=tol, K=K, modes=modes) if weights is None else dict(tol=None, K=None, modes=None)   # a caller's weights are on every band
         P = self._prepare(waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment, read=read,
-                          T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b, _band_checked=_band_checked)
+                          T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b, _band_checked=_band_checked,
+                          _echo_guard=_echo_guard)
         if np.any(P["voxel"] != 1.0):
             raise ValueError(
                 "this encoding leaves a net moment at the readout, so the voxel's extent multiplies the signal by "
@@ -1747,7 +1756,7 @@ class ReplayPack:
         from .compression import occupancy_pieces, local_time_at, positions_at, window_event_t0
         from ._replay_kernel import gate_weights
         P = self._prepare(waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
-                          relaxation=False, surface=False, pathway=False)
+                          relaxation=False, surface=False, pathway=False, echoes="each")
         rf = waveform.rf
         if not rf:
             raise ValueError("the Bloch route replays an RF schedule and this sequence carries none. Without a "
@@ -1992,7 +2001,7 @@ class ReplayPack:
 
     def _prepare(self, waveform, *, tissue, scanner, orientation, compartment, relaxation=True, surface=True,
                  pathway=True, read=None, any_field=False, T2_b=None, T1_b=None, delta_omega_b=None,
-                 bound_route=None, axial_diffusion=False, _band_checked=False):
+                 bound_route=None, axial_diffusion=False, _band_checked=False, echoes="one", _echo_guard=True):
         """Everything a replay resolves before it reads the bands: the waveform (its physical and its effective gradient,
         rotated into the substrate frame when a pose is given), the tissue's values (none for ``None``), the susceptibility
         term :func:`field_term` resolves from the pack's declared field, the tissue's chi and the scanner's B0 (``B0``
@@ -2014,7 +2023,20 @@ class ReplayPack:
         answer, and it passes ``pathway=False``. That is not only to avoid applying the factor twice: a
         readout no SINGLE amplitude describes -- a train at any flip but 180 -- is refused by
         :func:`~dmipy_replay.acquisition.epg.pathway_weight`, and the vector route is precisely the one that
-        does not need one, since it carries every pathway itself."""
+        does not need one, since it carries every pathway itself.
+
+        ``echoes`` says how the route reads a multi-echo acquisition: ``"one"`` (the default) refuses it by
+        name (``multi_echo_read``) -- the route forms ONE value per measurement, and which of the echoes that
+        value would be is not the caller's to guess; ``"each"`` serves it, for a route that reads every echo
+        at its own time (the vector-Bloch route, the g-menu read). Either way the acquisition ENDS at its
+        last readout: nothing after the echo counts -- no relaxation, no surface contact, no gradient or
+        field phase -- and a tail the grid plays past the echo never demands a window of the walk.
+
+        ``_echo_guard`` (private) skips the user-facing echo check for a route that reads a similarity view on
+        the view's own clock (the reuse read's ladder rungs): a rung can be walked shorter, in that clock, than
+        the acquisition's echo, and the route serves the walk's prefix. Every other check -- the view's own
+        envelope and band, the multi-echo refusal, the truncation at the echo -- still applies.
+        """
         if compartment is not None:
             from .columnar import refuse_per_pool_read
             refuse_per_pool_read(self.meta)
@@ -2026,15 +2048,29 @@ class ReplayPack:
         if not isinstance(waveform, ScannerSequence):
             raise TypeError(f"a replay takes a ScannerSequence (a bare gradient array says nothing about its pulses); "
                             f"got {type(waveform).__name__}")
+        if _echo_guard:
+            self._assert_echo_within_walk(waveform)
+        readout = tuple(int(i) for i in waveform.readout)
+        if len(readout) > 1 and echoes != "each":
+            raise ValueError(f"multi_echo_read: this route reads one value per measurement, and the acquisition states "
+                             f"{len(readout)} readouts at samples {list(readout)}; read it echo by echo (replay_bloch "
+                             f"reads each at its own time) or as one sequence per echo")
+        echo = int(waveform.echo_idx)
         R = self.pose_rotation(orientation) if orientation is not None else None
         if bound_route == "pose_series":
             refuse_class_route(self.meta, bound_route)
         certified_class = check_class(self.meta, waveform, rotation=R, every_pose=bound_route == "pose_responses")
         if not certified_class and not _band_checked:
-            self._check_band(waveform)
+            self._check_band(waveform, _echo_guard=_echo_guard)
         G = np.asarray(waveform.G, np.float64)
         G_eff = np.asarray(waveform.G_eff, np.float64)
         dt_wf = float(waveform.dt)
+        n_wf = G.shape[1]
+        if echo < n_wf - 1:
+            # Nothing after the readout counts: the acquisition ends at its echo, so no gradient phase
+            # accrues over a tail the grid plays past it (a sequence that ends at its echo is untouched).
+            G_eff = G_eff.copy()
+            G_eff[:, echo:, :] = 0.0
         dt = self.dt
         ch = (self.meta.get("compression", {}).get("channels", {}) or {})
         n_w = self.n_walkers
@@ -2074,9 +2110,18 @@ class ReplayPack:
         if chi_wf.shape[0] != G.shape[1]:
             raise ValueError(f"the sequence's coherence gate has {chi_wf.shape[0]} samples and its gradient {G.shape[1]}: "
                              "a gate is read on the waveform's own grid")
-        gate_wf = (chi_wf, dt_wf)                                      # the gate on its own grid, which every tier reads
+        active_wf = np.ones(chi_wf.shape[0], np.float64)     # the acquisition's own extent: nothing relaxes past its echo
+        read_gate = np.asarray(waveform.effective_gate if waveform.gate is None else waveform.gate, np.float64).reshape(-1)
+        if echo < n_wf - 1:
+            # the same truncation on the gates: no T1/T2, no surface contact and no field phase past the echo
+            chi_wf = chi_wf.copy()
+            chi_wf[echo:] = 0.0
+            active_wf[echo:] = 0.0
+            read_gate = read_gate.copy()
+            read_gate[echo:] = 0.0
+        gate_wf = (chi_wf, active_wf, dt_wf)                  # the gates on their own grid, which every tier reads
         # the gates' running integrals, what the occupancy's runs between events are weighed by (no grid, RPK.md 9.5.7)
-        gate_cum = (CumulativeGate(chi_wf, dt_wf), CumulativeGate(np.ones(chi_wf.shape[0]), dt_wf))
+        gate_cum = (CumulativeGate(chi_wf, dt_wf), CumulativeGate(active_wf, dt_wf))
         logw = np.zeros(n_w)
         if relaxation:
             bcol = self._bound_pool(ch, T2_b, T1_b, delta_omega_b, bloch=False,
@@ -2136,7 +2181,7 @@ class ReplayPack:
             position_axes = (0, 1)
         plan = K_use = M_use = None
         if read is not None:
-            gate = waveform.effective_gate if waveform.gate is None else waveform.gate
+            gate = read_gate
             # the band count follows the waveform's whole gradient (the plan the ordinary read of the same
             # waveform makes); the stated error and the bytes cover the transverse axes this route decodes
             plan = self._read_plan(G_eff, dt_wf, gate, windows, field, any_field=any_field, position_axes=position_axes,
@@ -2150,7 +2195,8 @@ class ReplayPack:
         return dict(G=G, dt=dt, dt_wf=dt_wf, ch=ch, n_w=n_w, w=w, ew=ew, norm=norm, B0=B0,
                     pathway=(pathway_weight(waveform) if pathway else 1.0), voxel=voxel,
                     b0_dir=b0_dir, chi_iso=chi_iso, chi_aniso=chi_aniso, T2=T2, T1=T1, rho2=rho2, rho1=rho1, D=D,
-                    G_eff_wf=G_eff, windows=windows, gate_wf=gate_wf, gate_cum=gate_cum, plan=plan, K_use=K_use, M_use=M_use,
+                    G_eff_wf=G_eff, windows=windows, gate_wf=gate_wf, gate_cum=gate_cum, read_gate=read_gate,
+                    plan=plan, K_use=K_use, M_use=M_use,
                     G_eff_full=G_eff_full, position_axes=position_axes)
 
     @staticmethod
@@ -2201,6 +2247,13 @@ class ReplayPack:
         estimate); ``tol=None`` without explicit counts reads every stored band and mode.
         A replay called with the same arguments reads exactly this plan."""
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
+        self._assert_echo_within_walk(waveform)
+        if isinstance(waveform, ScannerSequence):
+            readout = tuple(int(i) for i in waveform.readout)
+            if len(readout) > 1:
+                raise ValueError(f"multi_echo_read: this route reads one value per measurement, and the acquisition "
+                                 f"states {len(readout)} readouts at samples {list(readout)}; read it echo by echo "
+                                 f"(replay_bloch reads each at its own time) or as one sequence per echo")
         view = self._at_tissue(tissue)
         if view is not self:
             return view.plan(waveform, tissue=tissue, scanner=scanner, orientation=orientation, tol=tol, K=K, modes=modes)
@@ -2211,13 +2264,20 @@ class ReplayPack:
         R = self.pose_rotation(orientation) if orientation is not None else None
         if R is not None:
             G_eff = G_eff @ R
+        echo = int(waveform.echo_idx)
+        if echo < G_eff.shape[1] - 1:                 # the plan weighs what the read reads: nothing past the echo
+            G_eff = G_eff.copy()
+            G_eff[:, echo:, :] = 0.0
         T_acq = _duration(waveform)
         self._assert_windows_reach(T_acq)
         windows = self._windows()[:self._span(T_acq)[1]]
         field = field_term(self.susceptibility_field, tissue, scanner, self.field_envelope)
         if not check_class(self.meta, waveform, rotation=R):
             self._check_envelope(waveform, field)
-        gate = waveform.effective_gate if waveform.gate is None else waveform.gate
+        gate = np.asarray(waveform.effective_gate if waveform.gate is None else waveform.gate, np.float64).reshape(-1)
+        if echo < gate.shape[0] - 1:
+            gate = gate.copy()
+            gate[echo:] = 0.0
         with _host_dither.serving("ReplayPack.plan"):                 # a pilot's mode variance: a decode, no signal
             return self._read_plan(G_eff, float(waveform.dt), gate, windows, field, tol=tol, K=K, modes=modes)
 
@@ -2394,7 +2454,7 @@ class ReplayPack:
             floor, src = 1.0 / np.sqrt(float(self.n_walkers)), "1/sqrt(n_walkers)"
         return truncation_budget(self.meta, floor=floor, floor_source=src)
 
-    def waveform_band(self, waveform, *, tol=None):
+    def waveform_band(self, waveform, *, tol=None, _echo_guard=True):
         """The temporal band ``waveform`` needs on this pack, as ``(hz, bands, err)``: the fewest sine bands whose
         estimated error from dropped phase is within ``tol`` on every measurement, stated as the frequency
         ``bands / (2 T)`` beside the pack's :attr:`temporal_bandwidth_hz` (#277).
@@ -2420,6 +2480,8 @@ class ReplayPack:
         ``inf``.
         """
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
+        if _echo_guard:
+            self._assert_echo_within_walk(waveform)
         T, windows = self._span(_duration(waveform))
         D = self.diffusivity
         if D is None:
@@ -2427,6 +2489,10 @@ class ReplayPack:
         if tol is None:
             tol = self.truncation_budget["budget"]
         G = np.asarray(waveform.G_eff, np.float64)
+        echo = int(waveform.echo_idx)
+        if echo < G.shape[1] - 1:                 # the band the read needs: nothing past the echo counts
+            G = G.copy()
+            G[:, echo:, :] = 0.0
         bands, error = waveform_band_need(G, float(waveform.dt), T, self.K * windows, D, float(tol))
         return bands / (2.0 * T), bands, float(error.max())
 
@@ -2441,14 +2507,14 @@ class ReplayPack:
         windows = max(1, sum(1 for i in range(int(self.n_windows)) if i * T_w < float(T_acq) * (1.0 - 1e-12)))   # a read has at least window 0
         return windows * T_w, windows
 
-    def _check_band(self, waveform):
+    def _check_band(self, waveform, _echo_guard=True):
         """Refuse a waveform whose gradient needs more temporal band than this pack's envelope admits over the stretch
         it spans (#277; :meth:`waveform_band`): the fewer of the bands it stores and ``ceil(2 band_hz T)`` of its
         :attr:`envelope`. Return the minimum count per storage window. A pack that records no diffusivity
         (a synthetic master) cannot be judged and returns zero."""
         if self.diffusivity is None:
             return 0
-        hz, bands, err = self.waveform_band(waveform)
+        hz, bands, err = self.waveform_band(waveform, _echo_guard=_echo_guard)
         T, windows = self._span(_duration(waveform))
         env = self.envelope
         stored = self.K * windows
@@ -2706,9 +2772,14 @@ def _as_distribution(orientation):
 
 
 def _duration(waveform):
-    """An acquisition's duration in seconds from the walk's start: its last gradient sample's time."""
+    """An acquisition's duration in seconds from the walk's start: its readout's time.
+
+    The acquisition ends at its readout -- nothing after the echo counts -- so the duration is the last
+    readout sample's time, not the grid's last sample: a tail played past the echo neither extends the
+    acquisition nor demands a window of the walk it does not reach.
+    """
     waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
-    return (int(np.asarray(waveform.G_eff).shape[1]) - 1) * float(waveform.dt)
+    return int(waveform.echo_idx) * float(waveform.dt)
 
 
 def _echo_blocks(waveform, dt_pack):
@@ -2856,13 +2927,15 @@ def _path_field_channels(P, waveform):
     """``(Psi, names)``: the C3 path channel's gated field integrals per walker under the prepared acquisition,
     summed over the windows -- the ONE read of that channel, which
     dmipy-sim's ``fields.hollow_cylinder.field_terms`` turns into the isotropic and anisotropic terms for
-    :meth:`ReplayPack._walker_phases` and :func:`~dmipy_replay.replay.study.walker_primitives` alike."""
+    :meth:`ReplayPack._walker_phases` and :func:`~dmipy_replay.replay.study.walker_primitives` alike. The gate is
+    the prepared read's own (``P["read_gate"]``), truncated at the readout, so no field phase accrues past the echo.
+    """
     from .field import path_field_integral
     pm = P["ch"]["susc_field_basis"]
     Psi = names = None
     for seg, t0, T_s in P["windows"]:
         Psi_s, names = path_field_integral(seg.arrays, pm, waveform, T_s, t0=t0, n_w=P["n_w"], modes=P.get("M_use"),
-                                           projections=P.setdefault("projections", {}))
+                                           projections=P.setdefault("projections", {}), gate=P["read_gate"])
         Psi = Psi_s if Psi is None else Psi + Psi_s
     return Psi, names
 
@@ -2919,7 +2992,7 @@ def _dither_attenuation(P, waveform):
                              float(P["chi_iso"]), float(aniso))
         for seg, t0, T_s in P["windows"]:
             M = path_mode_count(seg.arrays, pm) if P.get("M_use") is None else int(P["M_use"])
-            g = gate_projection(P.setdefault("projections", {}), waveform, T_s, M, t0=t0)
+            g = gate_projection(P.setdefault("projections", {}), waveform, T_s, M, t0=t0, gate=P["read_gate"])
             if pm.get("origin_dither"):
                 a = _host_dither.origin_field_attenuation(seg.arrays, pm["origin_dither"], g, W, names)
                 factors.append((a[:, None], None))
@@ -2958,11 +3031,12 @@ def _dither_corrected_signal(phi, P, waveform):
 
 def _gated_contact(windows, gate_wf, j, rho_over_D, chan_meta, *, parallel=False):
     """The gated contact term ``(rho / D) int chi dB`` of window ``j`` of a prepared replay: the gate on its own grid
-    (``gate_wf``: the transverse gate, or with ``parallel`` its complement within the acquisition) against the contact
-    channel's bridge (:func:`surface_logweight`)."""
+    (``gate_wf``: the transverse gate, the acquisition's extent and their grid; with ``parallel`` the complement of
+    the transverse gate WITHIN the acquisition -- the stored periods -- so no contact accrues past the echo either)
+    against the contact channel's bridge (:func:`surface_logweight`)."""
     seg, t0, _T_s = windows[j]
-    chi, dt_chi = gate_wf
-    gate = np.clip(1.0 - chi, 0.0, None) if parallel else chi
+    chi, active, dt_chi = gate_wf
+    gate = np.clip(active - chi, 0.0, None) if parallel else chi
     return surface_logweight(seg.arrays, rho_over_D, chan_meta, gate, dt_chi, t0=t0)
 
 

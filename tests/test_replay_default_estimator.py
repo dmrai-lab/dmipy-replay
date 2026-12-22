@@ -192,16 +192,66 @@ def test_study_chooses_the_estimator_per_row_of_an_acquisition():
     assert got.estimator == ((("full-orbit", "naive", "full-orbit"),),)
 
 
-@pytest.mark.parametrize("route", ["replay", "replay_bloch"])
+@pytest.mark.parametrize("route", ["replay", "replay_bloch", "walker_signals", "walker_phases", "plan"])
 def test_echo_beyond_the_walk_is_refused_by_name(route):
+    import re
+
     from dmipy_replay.acquisition.rf import RFEvent
 
     pack = pack_of("sphere.rpk")
     duration = pack.T_window
     seq = dr.ScannerSequence(np.zeros((1, 103, 3)), duration / 100, rf=[RFEvent(0, 90)], readout=(101,))
-    match = rf"echo_beyond_walk: echo time {101 * seq.dt:.9g} s exceeds the walk's duration {duration:.9g} s"
+    echo = 101 * seq.dt
+    # the message prints both times at full precision, so they always differ -- nine significant figures
+    # would round a small overrun and the duration to the same string
+    match = re.escape(f"echo_beyond_walk: echo time {echo!r} s exceeds the walk's duration {duration!r} s")
+    assert f"{echo:.9g}" != f"{echo!r}" or f"{duration:.9g}" != f"{duration!r}"   # the formats differ here
     with pytest.raises(ValueError, match=match):
         getattr(pack, route)(seq)
+
+
+@pytest.mark.parametrize("route", ["replay", "replay_bloch", "walker_signals"])
+def test_a_small_echo_overrun_prints_times_that_differ(route):
+    """An overrun far below nine significant figures still names both times exactly: the echo time and the
+    walk's duration print differently, where %.9g would round both to the same string."""
+    import re
+
+    from dmipy_replay.acquisition.rf import RFEvent
+
+    pack = pack_of("sphere.rpk")
+    duration = pack.T_window
+    dt = duration / 100 * (1.0 + 2e-12)          # the echo at sample 100 sits 2e-12 past the walk's end
+    seq = dr.ScannerSequence(np.zeros((1, 103, 3)), dt, rf=[RFEvent(0, 90)], readout=(100,))
+    echo = 100 * dt
+    assert echo > duration * (1.0 + 1e-12)
+    assert f"{echo:.9g}" == f"{duration:.9g}"               # nine figures round both to the same string
+    assert f"{echo!r}" != f"{duration!r}"                   # full precision keeps them apart
+    with pytest.raises(ValueError, match=re.escape(
+            f"echo_beyond_walk: echo time {echo!r} s exceeds the walk's duration {duration!r} s")):
+        getattr(pack, route)(seq)
+
+
+@pytest.mark.parametrize("route", ["replay", "replay_bloch", "walker_signals", "walker_phases", "plan"])
+def test_the_echo_guard_is_exact_at_the_walks_end(route):
+    """The guard's limit is the walk's end exactly, with no slack either way: an echo ON the last sample is
+    served, an echo ONE sample past it -- under a per cent beyond, where a relaxed guard would serve it -- is
+    refused by name."""
+    import re
+
+    from dmipy_replay.acquisition.rf import RFEvent
+
+    pack = pack_of("sphere.rpk")
+    duration = pack.T_window * pack.n_windows
+    dt = duration / 200
+    at_end = dr.ScannerSequence(np.zeros((1, 203, 3)), dt, rf=[RFEvent(0, 90)], readout=(200,))
+    assert 200 * dt <= duration * (1.0 + 1e-12)          # on the end, within the guard's rounding tolerance
+    getattr(pack, route)(at_end)                          # served
+    past = dr.ScannerSequence(np.zeros((1, 203, 3)), dt, rf=[RFEvent(0, 90)], readout=(201,))
+    echo = 201 * dt
+    assert duration < echo < duration * 1.01             # one sample past: under a per cent beyond the end
+    with pytest.raises(ValueError, match=re.escape(
+            f"echo_beyond_walk: echo time {echo!r} s exceeds the walk's duration {duration!r} s")):
+        getattr(pack, route)(past)
 
 
 @pytest.mark.parametrize("route", ["replay", "replay_bloch"])

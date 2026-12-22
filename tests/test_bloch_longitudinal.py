@@ -1,10 +1,11 @@
 """The Bloch route's longitudinal model, as its docstring states it: ``M_z`` decays by ``exp(-t / T1)`` and does not
 recover toward equilibrium. An ideal 90-180 spin echo reads the same as a propagator that recovers; a stimulated
-echo's recall and a repeated excitation train do not (they read the decay-only closed form). A schedule whose
-preparation pulse is followed by a recovery interval while the tissue states a finite T1 is refused by name
-instead (``bloch_longitudinal_recovery``) -- on it the omitted regrowth is the T1 curve itself -- and the served
-cases (no preparation, no interval after it, no finite T1) are pinned here too. A change to the model changes
-these tests and the docstring together."""
+echo's recall and a repeated excitation train do not, so a schedule where a later pulse can tip the regrown
+longitudinal magnetisation back into the read is REFUSED by name (``bloch_longitudinal_recovery``) while the
+tissue states a finite T1 -- whether or not any pulse carries a preparation label. The served cases (a single
+excitation, later pulses that are all half turns, no interval after a pulse, no finite T1) are pinned here too,
+with the exact values both models give on them. A change to the model changes these tests and the docstring
+together."""
 from hashlib import sha256
 from pathlib import Path
 
@@ -63,11 +64,18 @@ def test_an_ideal_spin_echo_is_exact_under_the_model():
 
 
 @pytest.mark.parametrize("read,omitted", [(STIMULATED, 1.08e-2), (TRAIN, 1.0)])
-def test_a_pulse_that_tips_regrown_magnetisation_back_is_outside_the_model(read, omitted):
-    s = complex(_bloch(*read)[0])
-    assert abs(s - _closed_form(*read, recover=False)) <= 1e-12            # the route is the decay-only model
+def test_a_pulse_that_tips_regrown_magnetisation_back_is_refused_by_name(read, omitted):
+    """A later pulse that tips the regrown longitudinal magnetisation back into the read is outside the
+    decay-only model, so the schedule is REFUSED by name rather than served silently wrong -- whether or not
+    any pulse carries a preparation label. The closed forms state what the two models read on it: the
+    decay-only answer the route would have given, and the recovering one, whose relative difference
+    (``omitted``) is the error the refusal prevents."""
+    with pytest.raises(BlochRefusal, match=r"^bloch_longitudinal_recovery: ") as exc:
+        _bloch(*read)
+    assert exc.value.name == "bloch_longitudinal_recovery"
+    decay = _closed_form(*read, recover=False)
     ref = _closed_form(*read, recover=True)
-    assert abs(s - ref) / abs(ref) == pytest.approx(omitted, rel=1e-2)    # the recovery it omits
+    assert abs(decay - ref) / abs(ref) == pytest.approx(omitted, rel=1e-2)
 
 
 # ── the named refusal ──────────────────────────────────────────────────────────────────────────────────────────
@@ -193,3 +201,12 @@ def test_a_sequence_without_a_preparation_is_served():
     seq = gre(0.006)
     s = _replay_sequence(seq, T1=RECOVERY_T1, T2=RECOVERY_T2)
     assert np.all(np.isfinite(s))
+
+
+def test_a_single_excitation_is_served_with_its_exact_decay():
+    """One 90° excitation and a read 20 ms later, T2 = 80 ms: the decay-only model is exact, and the value
+    is the closed form -i exp(-20/80) (a later pulse that could tip regrown magnetisation back is what the
+    refusal above catches; a single excitation has none)."""
+    s = complex(_bloch([(0.0, 90.0, 0.0)], 0.02)[0])
+    assert abs(s - (-1j * np.exp(-0.02 / T2))) <= 1e-13       # the propagator against the closed form
+    assert abs(s - (-0.7788007830714103j)) <= 1e-15          # the pinned value

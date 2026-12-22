@@ -9,7 +9,7 @@ frequency and phase offset and (format 1.5) its use. Formats 1.4 and 1.5 are rea
 
 :func:`from_pulseq` turns a file into a :class:`~dmipy_replay.acquisition.scanner_sequence.ScannerSequence` (one
 measurement, ``G`` of shape ``(1, n_t, 3)`` in T/m): the gradient rasterised exactly onto a uniform grid anchored at
-the excitation (piecewise-linear between the file's own points, zero outside its events), every RF pulse an
+the first pulse (piecewise-linear between the file's own points, zero outside its events), every RF pulse an
 :class:`~dmipy_replay.acquisition.rf.RFEvent` carrying the PLAYED B1(t) as its envelope -- so its flip is
 ``gamma int |B1| dt`` of the file, its phase the file's, and a transmit scale (``replay_bloch(b1_scale=)``) acts on
 the real pulse -- and the readout at the ADC's centre. A file dmipy wrote (``dmipy_*`` definitions) carries its
@@ -356,8 +356,8 @@ def from_pulseq(src, *, dt=None, readout_s=None):
     :class:`~dmipy_replay.acquisition.scanner_sequence.ScannerSequence` of one measurement.
 
     The grid is uniform at ``dt`` (the file's ``dmipy_dt``, else its gradient raster) to the file's end. Without a
-    dmipy grid or RF schedule, it starts at the first excitation's start, or earlier to include a preceding offset
-    pulse. Without an excitation it starts at the file's ``t = 0``. The gradient on it is the file's own
+    dmipy grid or RF schedule, it starts at the first pulse's start -- the excitation's, or an earlier
+    preparation's, whatever its frequency offset. Without an excitation it starts at the file's ``t = 0``. The gradient on it is the file's own
     piecewise-linear function, zero between events. Every RF pulse is an event carrying the B1(t) it plays; a file
     dmipy wrote carries its exact schedule in ``dmipy_rf_events``, which is preferred (the blocks are its raster).
     The readout is the ADC's centre (``dmipy_echo_idx`` when stated). ``readout_s`` declares the span ``(t0, t1)``,
@@ -374,9 +374,9 @@ def from_pulseq(src, *, dt=None, readout_s=None):
     if not meta_events and "dmipy_n_t" not in defs:
         if excitation is not None:
             t0 = excitation[0]
-        # Preserve the whole frequency-selective pulse and its slice gradient on the walk.
+        # The clock begins at the first pulse, whatever its offset (a preparation starts the walk).
         for bid, (_dur, rid, *_rest) in f.blocks.items():
-            if rid and f.rf[rid]["freq"] != 0.0:
+            if rid:
                 t0 = min(t0, starts[bid] + f.rf[rid]["delay"])
     n_t = int(defs["dmipy_n_t"]) if "dmipy_n_t" in defs else max(2, int(round((f.duration - t0) / dt)) + 1)
     tq = np.arange(n_t) * dt + t0

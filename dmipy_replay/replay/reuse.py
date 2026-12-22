@@ -27,7 +27,11 @@ walker is affected) states ``requires`` and ``meta.reuse``:
 view ``at_length_scale(s).at_diffusivity(D)`` (its envelope and band checks on), its walkers rotated by the pore's
 committed rotation (:func:`rotation_draws`), in its field: the constant ``c0 + own`` and the in-plane gradient ``c1`` of
 the outside sources about its centre, contracted at the request's field (:class:`FieldSetting`), on the reader's field
-gate (the effective gate, the readout sample held over nothing). The rest is bounded by ``rest_bound`` at the table's
+gate (the effective gate, the readout sample and the grid's tail past it held over nothing). The view is read on
+its OWN clock, where a rung can be walked shorter than the acquisition's echo (a small lumen at a long echo): the
+read is then the walk's prefix, which the field term completes on the full gate -- the user-facing echo guard does
+not apply to the view's clock, and the view's own envelope and band checks still run. The rest is bounded by
+``rest_bound`` at the table's
 stated premises (7 T, ``T`` 0.135 s, ``D`` 2e-9 m^2/s); a read outside them is refused, never served with a bound it
 does not have.
 
@@ -257,15 +261,17 @@ def _sequence(waveform):
 
 
 def field_gate(seq):
-    """The reader's field gate on the sequence's grid ``(n_t,)``: the effective gate, its readout sample held over
-    nothing (set to 0); its integral is ``gate.sum() dt``."""
+    """The reader's field gate on the sequence's grid ``(n_t,)``: the effective gate, its readout sample and
+    everything the grid plays past it held over nothing (set to 0 -- nothing after the echo counts); its
+    integral is ``gate.sum() dt``. On a grid that ends at its readout this is the last sample alone."""
     g = np.asarray(seq.effective_gate, np.float64).copy()
-    g[-1] = 0.0
+    g[int(seq.echo_idx):] = 0.0
     return g
 
 
 def _duration(seq):
-    return (np.asarray(seq.G).shape[1] - 1) * float(seq.dt)
+    """The acquisition's duration from the walk's start: its readout's time (nothing after the echo counts)."""
+    return int(seq.echo_idx) * float(seq.dt)
 
 
 # ---- the ladders ---------------------------------------------------------------------------------------------------
@@ -527,7 +533,11 @@ def read_lumens(ladder, waveform, lumens, *, D, field):
         Z = []
         for p in packs:
             v = p.at_length_scale(s).at_diffusivity(D)
-            wt, ew, phi = v.walker_phases(seq_r)
+            # The view is read on its own clock, where a rung can be walked shorter than the acquisition's
+            # echo (a small lumen at a long echo): the read is then the walk's prefix, which the field term
+            # below completes on the full gate. The user-facing echo guard does not apply to the view's clock;
+            # the view's own envelope and band checks still run inside the prepare.
+            wt, ew, phi = v.walker_phases(seq_r, _echo_guard=False)
             phi = np.asarray(phi, np.float64)
             if col is not None:
                 Gc = np.zeros((1, gate.size, 3))

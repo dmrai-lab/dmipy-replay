@@ -248,7 +248,7 @@ def _columns_phase(pack, P, waveform, group, u0):
     from dmipy_analytic.constants import GAMMA
     from . import compression as _cx
     from .field import contract
-    gate = waveform.effective_gate if waveform.gate is None else waveform.gate
+    gate = P["read_gate"]                                                # the prepared read's gate, truncated at its echo
     gate = np.asarray(gate, np.float64).reshape(-1)[:-1]                       # the readout sample is held over nothing
     psi = rows = None
     for j, (_, t0, T_s) in enumerate(P["windows"]):
