@@ -197,6 +197,24 @@ def test_the_corrected_read_is_the_decoded_read_over_the_sinc_product_of_the_rea
     assert abs(got.value[0] - plain.value[0]) > 1e-4                      # the division is not a no-op here
 
 
+@pytest.mark.parametrize("sign", [1, -1])
+def test_the_pulse_and_own_field_gradients_share_one_draw_of_each_band(sign, monkeypatch):
+    """The pulse gradient is strong enough here for the plan to read its bands (a weaker one reads none, and only the
+    field's weight is left). Then the attenuation of the summed weights differs from the product of the two reads', to the
+    one side or the other with the sign of the lumen's own field gradient."""
+    pack, a = load("pos_strong"), 1.63e-6
+    seq, lum = grad_seq(pack, 9.0, within_first=True), lumen(a, rotation(0.37), c1_of(sign * 3e7, 0.0))
+    W = lumen_weights(pack, a, lum, seq, FIELD)
+    pulse = lumen_weights(pack, a, lum, seq, OFF)
+    A = sinc_product(pack, a, W)
+    product = sinc_product(pack, a, pulse) * sinc_product(pack, a, [w - g for w, g in zip(W, pulse)])
+    assert sign * (product - A) > 0.005
+    got = read(pack, seq, lum, FIELD)
+    plain = uncorrected(monkeypatch, pack, seq, lum, FIELD)
+    assert np.allclose(got.value, plain.value / A, rtol=1e-12, atol=0)
+    assert np.allclose(got.se, plain.se / A, rtol=1e-12, atol=0)
+
+
 # ---- the mean against the float read ------------------------------------------------------------------------------------
 def walker_factors(pack, floats, a, lum, seq, field):
     """``(E_decoded, E_float, A)``: each walker's phase factor of the read from the DECODED bands (the dither's values
