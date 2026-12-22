@@ -147,7 +147,7 @@ def test_refocusing_pulses_beyond_the_field_channels_depth_are_refused():
     chi = dr.Tissue(chi_iso=-1e-7)
     p = pack_of("field", max_refocusing_pulses=2)
     assert p.envelope.max_refocusing_pulses == 2
-    ok, over = dr.cpmg(2, 0.004), dr.cpmg(3, 0.004)
+    ok, over = dr.cpmg(2, 0.002), dr.cpmg(3, 0.002)        # both echo trains end inside the 7 ms walk
     with pytest.raises(ValueError, match=r"plays 3 refocusing pulses with a field term, beyond the 2"):
         p.replay(over, tissue=chi, scanner=3.0)
     with pytest.raises(ValueError, match="refocusing pulses"):
