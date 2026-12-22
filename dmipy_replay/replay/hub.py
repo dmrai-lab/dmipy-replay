@@ -290,7 +290,7 @@ def revision_of(repo, revision=None):
     return sha
 
 
-_VERIFIED = set()        # (repo, sha) pairs the Hub has resolved in this process: a commit never changes
+_VERIFIED: set[tuple[str, str]] = set()        # (repo, sha) pairs the Hub has resolved in this process: a commit never changes
 
 
 def _sha_known(repo, sha):
