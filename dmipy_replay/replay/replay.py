@@ -46,7 +46,7 @@ import numpy as np
 from .compression import c2_bands_K as _cx_bands_K
 from .decoded import PackArrays
 import dmipy_replay.replay.host_dither as _host_dither
-from .planning import CONTINUOUS_BAND_CAP, PLAN_TOL, ReadPlan, planned, waveform_band_need
+from .planning import CONTINUOUS_BAND_CAP, PLAN_TOL, PackFidelity, ReadPlan, planned, warn_stated_error, waveform_band_need
 
 from dmipy_analytic.constants import GAMMA
 
@@ -515,7 +515,7 @@ def _pose_matrix(pose):
     return np.asarray(R, np.float64).reshape(3, 3)
 
 
-class ReplayPack:
+class ReplayPack(PackFidelity):
     """A replay pack: the channel ``arrays`` plus ``meta``, with ``load`` / ``save`` and the one
     consume path, :meth:`replay`. Accessors mirror the walk parameters (``n_t``, ``dt``, ``K``,
     ``n_walkers``) and the tiers carried (``has_relaxation``, ``has_surface``, ``has_field``)."""
@@ -1170,7 +1170,8 @@ class ReplayPack:
         return [float(v) for v in _by_pool_id(spec, values, what)]
 
     def replay(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None, complex_signal=False,
-               tol=PLAN_TOL, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None, estimator="auto"):
+               tol=PLAN_TOL, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None, estimator="auto",
+               _warn_fidelity=True):
         """The signal of ``waveform`` on this pack: the gradient always, and every other tier whose inputs are given
         and which the pack carries.
 
@@ -1248,15 +1249,18 @@ class ReplayPack:
             kw = dict(tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
                       complex_signal=complex_signal, tol=tol, K=K, modes=modes, T2_b=T2_b, T1_b=T1_b,
                       delta_omega_b=delta_omega_b, estimator=estimator)
-            parts = [self.replay(seq, **kw) for seq in waveform]
+            parts = [self.replay(seq, _warn_fidelity=False, **kw) for seq in waveform]
+            if _warn_fidelity:
+                warn_stated_error(self.stated_error, self.fidelity)
             return planned(waveform.scatter(parts), tuple(p.plan for p in parts),
                            estimator=tuple(p.estimator for p in parts), se=waveform.scatter([p.se for p in parts]),
-                           cutoff_error=waveform.scatter([p.cutoff_error for p in parts]))
+                           cutoff_error=waveform.scatter([p.cutoff_error for p in parts]), fidelity=self.fidelity)
         view = self._at_tissue(tissue)
         if view is not self:
             return view.replay(waveform, tissue=tissue, scanner=scanner, orientation=orientation,
                                compartment=compartment, complex_signal=complex_signal, tol=tol, K=K, modes=modes,
-                               T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b, estimator=estimator)
+                               T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b, estimator=estimator,
+                               _warn_fidelity=_warn_fidelity)
         from .fod import FOD
 
         dist = self._as_distribution(orientation)
@@ -1284,12 +1288,17 @@ class ReplayPack:
                     S = (ew[:, None] * E).sum(0) / P["norm"]
                     w, _ = self._select(compartment, P["w"], P["norm"], P["w"], P["ch"], P["n_w"])
                     se = walker_estimate(w, ew, E).se if P["norm"] > 0 and np.all(w >= 0) else np.full(S.shape, np.nan)
-                    return planned(S if complex_signal else np.abs(S), P["plan"], estimator=name, se=se)
+                    if _warn_fidelity:
+                        warn_stated_error(self.stated_error, self.fidelity)
+                    return planned(S if complex_signal else np.abs(S), P["plan"], estimator=name, se=se,
+                                   fidelity=self.fidelity)
         if estimator not in ("auto", "naive"):
             raise ValueError(f"{estimator}: this pose distribution needs the pose expansion")
         S = self.pose_response(waveform, tissue=tissue, scanner=scanner, compartment=compartment).compose(dist)
+        if _warn_fidelity:
+            warn_stated_error(self.stated_error, self.fidelity)
         return planned(S if complex_signal else np.abs(S), self._full_plan("the pose expansion reads every band and mode"),
-                       estimator="pose", se=np.full(S.shape, np.nan))
+                       estimator="pose", se=np.full(S.shape, np.nan), fidelity=self.fidelity)
 
     def _symmetry_read(self, waveform, P, requested, fod, read, plan_args):
         """Try the existing scope and symmetry contracts on the prepared scalar read."""
@@ -2594,7 +2603,6 @@ class ReplayPack:
         return self.meta.get("compression", {}).get("method")
     license = property(lambda self: self.meta.get("license"))
     citation = property(lambda self: self.meta.get("citation"))
-    fidelity = property(lambda self: self.meta.get("fidelity"))
     replay_envelope = property(lambda self: self.meta.get("replay_envelope"))
     provenance = property(lambda self: self.meta.get("provenance"))
 

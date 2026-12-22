@@ -6,6 +6,7 @@ rung), the PGSE of ``test_weights_replay`` (x and z, b 1e9 and 3e9), the target 
 ``weights_tol`` 0.25, ``tol`` 1e-3; voxels an n x n x 1 grid over the square [-2, 2] um around the starts
 (:func:`~dmipy_replay.phantom.partition.start_voxels`)."""
 import dataclasses
+import hashlib
 import json
 from pathlib import Path
 
@@ -86,6 +87,24 @@ def test_one_voxel_holding_every_walker_is_the_cell_read_bit_for_bit(pack, seq):
             assert a.uncertified == "uncertified pack"
             assert a.as_dict()["uncertified"] == "uncertified pack"
     assert v.weights.v_raw_groups[0] == c.weights.v_raw
+
+
+def test_weighted_results_report_against_their_own_statistical_errors(seq, monkeypatch):
+    assert hashlib.sha256(PACK.read_bytes()).hexdigest() == (
+        "8a8984a1b127721510b2518d3deec01d882a40c5c4cfaad77a7daa233b713e3c"
+    )
+    pack = dr.read_rpk(PACK, allow_uncertified=True)
+    reference = cell(pack, seq)
+    stated = 1.1 * se_of(reference.plans).min()
+    monkeypatch.setitem(pack.fidelity, "err_max", stated)
+    result = cell(pack, seq)
+    per_voxel = voxels(pack, seq, tiles(pack, 2), 4)
+    assert result.stated_error == per_voxel.stated_error == stated
+    np.testing.assert_array_equal(result.se, se_of(result.plans))
+    np.testing.assert_array_equal(per_voxel.se, [se_of(row) for row in per_voxel.plans])
+    assert "is larger than this value's statistical error" in str(result)
+    assert (per_voxel.se > stated).all()
+    assert "is larger" not in str(per_voxel)
 
 
 @pytest.fixture

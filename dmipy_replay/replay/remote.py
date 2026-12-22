@@ -26,7 +26,7 @@ from . import hub
 from . import codec as _codec
 from .container import DTYPES, loads_header, parse_header, tensor_of
 from .hub import _coalesce, parse_uri
-from .planning import PLAN_TOL, planned
+from .planning import PLAN_TOL, PackFidelity, planned, warn_stated_error
 from .replay import ReplayPack, _stored_channel
 
 from .weights.pack import check_column_declaration, has_seeded_column, is_column_tensor
@@ -62,7 +62,7 @@ class _Skeleton(ReplayPack):
         return stored if stored is not None else self.remote._pilot_mode_variance(pm)
 
 
-class RemotePack:
+class RemotePack(PackFidelity):
     """A ``.rpk`` file on the Hub, open by reference. ``uri`` is ``hf://owner/name/path.rpk``, read at ``revision`` (a
     branch, tag or commit; ``main`` by default), resolved to its commit sha once when the pack opens, so every range
     read comes from that one commit. ``url=`` replaces the Hub's URL (how a test drives it past a plain HTTP server, as
@@ -377,8 +377,10 @@ class RemotePack:
         field = plan.modes_stored > 0 and self._field_active(tissue, scanner)
         view = self._replay_view(waveform, plan, contact=contact, field=field)
         S = view.replay(waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
-                        complex_signal=complex_signal, K=plan.K, modes=(plan.modes if field else None), estimator=estimator)
-        return planned(S, plan, estimator=S.estimator, se=S.se)
+                        complex_signal=complex_signal, K=plan.K, modes=(plan.modes if field else None), estimator=estimator,
+                        _warn_fidelity=False)
+        warn_stated_error(self.stated_error, self.fidelity)
+        return planned(S, plan, estimator=S.estimator, se=S.se, fidelity=self.fidelity)
 
     # ---- the weight column
     @property

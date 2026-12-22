@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +14,7 @@ from dmipy_replay.replay import columnar, hub, read_rpk
 from dmipy_replay.replay.container import read_safetensors, write_safetensors
 from dmipy_replay.replay.phantom import read_rph, write_rph
 from dmipy_replay.replay.planning import FLOOR_CERTIFICATE, FLOOR_N_WALKERS
+from dmipy_replay.replay.planning import stated_error_message
 from dmipy_replay.replay.remote import RemotePack, open_remote
 from dmipy_replay.replay.study import Acquisition
 
@@ -34,6 +36,56 @@ def _with_header(source, dest, change):
     change(meta)
     write_safetensors(dest, arrays, dict(header, rpk=json.dumps(meta)))
     return dest
+
+
+def test_full_scale_stated_error_warns_once_for_a_replay(tmp_path):
+    from dmipy_replay.acquisition.scanner_sequence import Protocol
+
+    source = DATA / FILE
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == (
+        "402adfa5b655c6da2ec488874e734414074343ff02b9874e9e238402a591df6b"
+    )
+
+    def large_error(meta):
+        _certify(meta)
+        meta["fidelity"]["err_max"] = 1.36
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        pack = dr.ReplayPack.load(_with_header(source, tmp_path / "large-error.rpk", large_error))
+        assert pack.stated_error == 1.36
+        assert "stated systematic error=1.36" in str(pack)
+        assert not caught
+        seq = _pgse()
+        result = pack.replay(Protocol([seq, seq]), estimator="naive")
+        assert result.stated_error == 1.36
+        assert "this pack certifies nothing at that sequence" in str(result)
+        assert len(caught) == 1
+        assert "1.36" in str(caught[0].message)
+
+
+def test_replay_with_no_fidelity_certificate(tmp_path):
+    source = DATA / FILE
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == (
+        "402adfa5b655c6da2ec488874e734414074343ff02b9874e9e238402a591df6b"
+    )
+    path = _with_header(source, tmp_path / "uncertified.rpk", lambda meta: meta.pop("fidelity"))
+    pack = dr.ReplayPack.load(path, allow_uncertified=True)
+    assert pack.stated_error is pack.stated_floor is None
+    assert "no fidelity certificate" in str(pack)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = pack.replay(_pgse(), estimator="naive")
+        assert result.stated_error is None
+        assert "systematic error" not in str(result)
+    assert not caught
+
+
+def test_missing_voxel_statistical_error_is_left_out():
+    message = stated_error_message(1.1e-3, [[2.3e-4], [None], [4e-3]], {}, voxel_shape=(3,))
+    assert "statistical error in 1 of 3 voxels" in message
+    assert stated_error_message(1.1e-3, [[None]], {}, voxel_shape=(1,)) == ""
+    assert stated_error_message(1.1e-3, [1.1e-3], {}) == ""
 
 
 def _certify(meta):
@@ -99,6 +151,20 @@ class _Hub:
         reply = io.BytesIO(body)
         reply.status = status
         return reply
+
+
+def test_remote_replay_names_the_certificates_sequence(certified, tmp_path, monkeypatch):
+    source = DATA / FILE
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == (
+        "402adfa5b655c6da2ec488874e734414074343ff02b9874e9e238402a591df6b"
+    )
+    _Hub(certified, tmp_path, monkeypatch)
+    pack = dr.ReplayPack.open(URI)
+    seq = dr.set_b(_pgse(), np.zeros(2))
+    result = pack.replay(seq, estimator="naive")
+    assert result.stated_error == pack.stated_error == 0.0120239
+    assert "stated floor=0.0873872" in str(pack)
+    assert "measured at OGSE with 5 oscillation" in str(result)
 
 
 @pytest.fixture
