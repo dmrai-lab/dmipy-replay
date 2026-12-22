@@ -3,6 +3,20 @@
 All notable changes are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 the project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- The sign of `offset_hz` changes: code that compensated for the old sign must stop doing so.
+  A positive pulse offset now excites spins at a matching positive field offset. Even a single finite
+  offset pulse could excite the wrong chemical species or select the mirrored slice when the spins had
+  a physical offset of their own.
+- Bloch replay now returns to the original frame at the end of each finite offset pulse. A following
+  pulse could give the wrong signal when transverse magnetisation survived and the preceding carrier
+  turned by a fractional number of cycles. The missing return had no effect for whole carrier cycles,
+  zero offsets, instantaneous pulses, fully spoiled transverse signal, or the magnitude from a lone
+  pulse in on-resonance water. A continuous carrier can be specified through the starting phase of each pulse.
+
 ## [0.3.4] - 2026-12-07
 
 ### Fixed

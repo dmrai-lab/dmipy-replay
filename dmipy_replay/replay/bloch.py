@@ -32,7 +32,7 @@ import numpy as np
 
 from dmipy_analytic.constants import GAMMA
 
-from ..acquisition.rf import RFSchedule
+from ..acquisition.rf import RFSchedule, rf_carrier_phase
 
 from ._replay_kernel import piece_phase_weights
 
@@ -102,11 +102,11 @@ class _BlochTerms(NamedTuple):
 def _bloch_timeline(rf_events, n_t, h, t0=None):
     """Cut the walk at the block ends and at every RF instant. Returns the edges (sorted, ``(n_p + 1,)``), the
     rotations opening each piece ``[(piece, flip, axis), ...]`` and the pulse windows
-    ``[(t0, t1, carrier rad/s), ...]`` over which a carrier offset and slice-select off-resonance act.
+    ``[(pulse_start, pulse_end, offset_hz), ...]`` over which a carrier offset and slice-select off-resonance act.
 
     With ``t0`` the block ends are those of the WINDOW of the walk starting at ``t0`` on the schedule's clock (RPK.md
     4.3), every time on that clock: an instant belongs to the window ``(t0, t0 + T]`` (and ``t = 0`` to the first),
-    a finite pulse's sub-rotations each to theirs, its carrier window clipped to the walk's window; nothing is
+    a finite pulse's sub-rotations each to theirs, its carrier window kept on the original clock; nothing is
     refused, since what lies outside is another window's (the whole schedule is checked against the whole walk
     once, without ``t0``)."""
     T = (int(n_t) - 1) * float(h)
@@ -115,8 +115,11 @@ def _bloch_timeline(rf_events, n_t, h, t0=None):
     end = start + T
     ends = start + np.arange(int(n_t)) * float(h)
     inside = (lambda t: (t > start + tol or (start == 0.0 and t >= -tol)) and t <= end + tol)
-    rots, windows, instants = [], [], []
-    for e in RFSchedule(rf_events):
+    rots, instants = [], []
+    schedule = RFSchedule(rf_events)
+    windows = [(*e.window, e.offset_hz) for e in schedule]
+    carriers = [(i, a, b, f) for i, (a, b, f) in enumerate(windows) if f != 0.0 and b > a]
+    for i, e in enumerate(schedule):
         t_s, dur = e.t_s, e.duration_s
         if t0 is None and (t_s < -tol or t_s > T + tol):
             raise ValueError(f"RF event at t = {t_s:.6g} s lies outside the walk [0, {T:.6g}] s")
@@ -124,12 +127,16 @@ def _bloch_timeline(rf_events, n_t, h, t0=None):
         ts = (np.clip(t_s - dur / 2.0 + (np.arange(nsub) + 0.5) * dur / nsub, 0.0, None) if dur > 0.0
               else np.array([t_s]))
         dflips, axes = e.flip_split(nsub)                                  # even, or by the pulse's envelope
+        # flip_split gives axes in this pulse's frame. If another carrier is active,
+        # express those axes in the frame that includes both carriers.
+        for j, a, b, f in carriers:
+            if j != i and a < ts[-1] and b > ts[0]:
+                axes += rf_carrier_phase(f, a, b, a, ts, atol=tol)
         for t, f, ax in zip(ts, dflips, axes):
             t = min(float(t), end) if t0 is None else float(t)
             if inside(t):
                 rots.append((t, float(f), float(ax)))
                 instants.append(t)
-        windows.append((max(start, t_s - dur / 2.0), min(end, t_s + dur / 2.0), 2.0 * np.pi * e.offset_hz))   # one per event; empty outside the window
     times = np.sort(np.concatenate([ends, np.asarray(instants, np.float64)]))
     edges = [times[0]]
     for t in times[1:]:
@@ -159,8 +166,8 @@ def _bloch_replay_terms(trajectory, h, G, dt_wf, rf_events, *, T2, T1, comp_traj
     runs for the piece's duration, and the per-block-end wall contact and off-resonance are shared by duration. A
     hard pulse is one rotation at its instant; a finite pulse of ``duration_s`` is ``round(duration/dt)``
     sub-rotations spread over its window with the flip split evenly (or by its envelope); its carrier
-    ``offset_hz`` and, with ``slice_offsets``/``slice_gradient``, the slice-select off-resonance act over the
-    window (a hard pulse has no window). The pool occupancies are the pieces' own, ``comp_traj`` ``(n_w, n_p, n_pools)``
+    ``offset_hz`` acts in the pulse frame and is unwound at the end, while ``slice_offsets``/``slice_gradient``
+    give physical precession over the window (a hard pulse has no window). The pool occupancies are the pieces' own, ``comp_traj`` ``(n_w, n_p, n_pools)``
     and ``bound_frac`` ``(n_w, n_p)``: each the average over the piece of its pool's occupancy, so the rate over a piece is
     the sum over the pools of occupancy times rate (RPK.md 5.3, 9.5.7); an MT ``bound_frac`` adds the bound pool's
     relaxation and its off-resonance precession by occupancy.
@@ -248,9 +255,11 @@ def _bloch_replay_terms(trajectory, h, G, dt_wf, rf_events, *, T2, T1, comp_traj
             flips[pi, j], axes[pi, j] = f, a
     if windows:
         overlap = np.zeros(n_p); carrier = np.zeros(n_p)
-        for t0, t1, w_off in windows:
-            o = np.clip(np.minimum(edges[1:], t1) - np.maximum(edges[:-1], t0), 0.0, None)
-            overlap += o; carrier += w_off * o
+        for a, b, offset_hz in windows:
+            if offset_hz != 0.0 and b > a:
+                carrier += rf_carrier_phase(offset_hz, a, b, edges[:-1], edges[1:], atol=1e-9 * dt)
+            if slice_offsets is not None and float(slice_gradient) != 0.0:
+                overlap += np.clip(np.minimum(edges[1:], b) - np.maximum(edges[:-1], a), 0.0, None)
         if np.any(carrier != 0.0):
             add(carrier[:, None])
         if slice_offsets is not None and float(slice_gradient) != 0.0:
