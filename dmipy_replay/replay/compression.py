@@ -867,12 +867,21 @@ def window_event_t0(meta, t0, T):
     -- ``t0`` is the window's opening on it -- but a standalone window (:meth:`ReplayPack.window`) begins its
     acquisition clock at zero while its tensors keep the parent's event times, so its opening sits at
     ``index * T`` on the event clock, ``index`` the window's index in the parent (``provenance.window``). A pack
+    cut from a longer walk at a stated instant (the prefix packs of dmipy-sim 3.0) states that instant instead, as
+    ``provenance.window.t0``, and opens there. A window record with neither is refused by name. A pack
     that carries no window record reads on one clock and its opening is ``t0``. Every reader that mixes stored event
     times with an acquisition clock converts through this map. The offset to add to acquisition times is the
     returned instant minus ``t0``. On a physics-step grid relative to the window opening, the offset is the
     returned instant itself."""
     window = (meta.get("provenance") or {}).get("window")
-    return float(t0) if window is None else int(window["index"]) * float(T)
+    if window is None:
+        return float(t0)
+    if "index" in window:
+        return int(window["index"]) * float(T)
+    if "t0" in window:
+        return float(window["t0"]) + float(t0)
+    raise ValueError("window_opening_missing: provenance.window states neither the window's index nor its opening t0 (s), so "
+                     "the pack's stored event times cannot be placed on the acquisition's clock")
 
 
 def relaxation_logweight_runs(arrays, column, T2_per_comp, T1_per_comp, chi, active, *, t0=0.0, t1,

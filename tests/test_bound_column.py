@@ -14,6 +14,7 @@ Exact cases (one walker, no gradient, no off resonance, ``h = 1e-4`` s, three po
 ``R1 = (1, 5, 20) / s``, the third the bound pool): hard 90 degree pulses about x from ``M = (0, 0, 1)``, ``M_z`` relaxing
 by the propagator's model (it decays by ``exp(-R1 ell)``), the readout ``|M_xy|`` at the end.
 """
+import copy
 import json
 import os
 import platform
@@ -496,3 +497,27 @@ def test_a_block_end_shaped_comp_traj_is_refused_with_a_scalar_time_too():
     rf = [RFEvent(0.0, 90.0, "x", axis_deg=0.0)]
     with pytest.raises(ValueError, match="PIECE"):
         replay_bloch(traj, H, G, H, rf, T2=0.1, T1=1.0, comp_traj=np.zeros((1, n_t), int))
+
+
+@pytest.mark.parametrize("record", [dict(index=1), dict(t0=0.00025)], ids=["index", "opening"])
+def test_a_cut_window_places_its_events_by_its_index_or_its_opening(record):
+    # Every walker changes pool a quarter into the window; the events are on the parent walk's clock.
+    parent = dr.read_rpk(DATA / "host_dither" / "cell_plain.rpk", allow_uncertified=True)
+    window, T = parent.window(1), float(parent.windows["T"])
+    n, T2 = window.n_walkers, (0.2e-3, 0.7e-3)
+    arrays = dict(window.arrays)
+    arrays.update(comp_events_offsets=2 * np.arange(n + 1, dtype=np.int64), comp_events_t=np.tile([T, 1.25 * T], n),
+                  comp_events_label=np.tile(np.array([0, 1], np.int8), n))
+    meta = copy.deepcopy(window.meta)
+    meta["provenance"]["window"] = record
+    n_t = int(round(T / window.dt)) + 1
+    seq = dr.ScannerSequence(G=np.zeros((1, n_t, 3)), dt=window.dt)
+
+    def read(meta):
+        pack = type(window)(arrays, meta, source=window.source)
+        return float(np.ravel(pack.replay(seq, tissue=Tissue(T2=dict(extra=T2[0], intra_sealed=T2[1], myelin=np.inf, intra_exchanging=np.inf)), estimator="naive"))[0])
+
+    assert read(meta) == pytest.approx(np.exp(-0.25 * T / T2[0] - 0.75 * T / T2[1]), rel=1e-6)
+    meta["provenance"]["window"] = dict(parent_id="p")
+    with pytest.raises(ValueError, match="window_opening_missing"):
+        read(meta)
