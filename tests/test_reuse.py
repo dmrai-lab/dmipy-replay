@@ -412,7 +412,7 @@ def test_a_converted_host_is_opened_on_the_reuse_route_with_its_members_checked(
     host.read_voxel(seq, hostread, 1e-10, voxel=(0, 1, 0), lumens=[1], **kw)
     with _refused("reuse_row_absent"):
         host.lumen_specs([2])
-    with pytest.raises(FeatureRefusal, match="^feature_not_supported: "):          # the feature on another route
+    with pytest.raises(FeatureRefusal, match="^tissue_water_missing: "):          # the feature on another route
         from dmipy_replay.replay.features import refuse_unsupported_features
         refuse_unsupported_features(meta, "h")
 
@@ -434,7 +434,7 @@ def test_a_split_lumen_is_refused_where_the_voxel_is_read(tmp_path, monkeypatch)
         host.read_voxel(sequences.gre(0.02), hostread, 1e-10, voxel=(2, 0, 0), lumens=[3], **kw)
     with _refused("reuse_row_absent"):
         host.lumen_specs([2])
-    with pytest.raises(FeatureRefusal, match="^feature_not_supported: "):          # the feature on another route
+    with pytest.raises(FeatureRefusal, match="^tissue_water_missing: "):          # the feature on another route
         from dmipy_replay.replay.features import refuse_unsupported_features
         refuse_unsupported_features(meta, "h")
 
@@ -473,9 +473,9 @@ def test_a_columnar_host_requiring_reuse_opens_on_the_reuse_route_only(tmp_path)
     doc = json.loads(manifest.read_bytes())
     doc["meta"].update({k: v for k, v in meta.items() if k != "fidelity"})          # the layout's own grid
     manifest.write_text(json.dumps(doc))
-    with pytest.raises(FeatureRefusal, match=r"^feature_not_supported: .*sealed_pore_reuse/1.* on other routes \(.*reuse"):
+    with pytest.raises(FeatureRefusal, match=r"^tissue_water_missing: .*sealed_pore_reuse/1.* on other routes \(.*reuse"):
         columnar.open_columnar(str(lay_root), allow_uncertified=True)
-    with pytest.raises(FeatureRefusal, match="^feature_not_supported: "):
+    with pytest.raises(FeatureRefusal, match="^tissue_water_missing: "):
         dr.ReplayPack.open(str(lay_root), allow_uncertified=True)
     lay, host = ru.open_reuse(str(lay_root), pore_rungs=rungs, surface_rungs=None, allow_uncertified=True)
     assert isinstance(lay, columnar.ColumnarPack) and sorted(host.lumens) == [1, 3, 5]

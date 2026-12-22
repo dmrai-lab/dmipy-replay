@@ -71,6 +71,7 @@ import numpy as np
 
 from . import dither as _dither
 from .dither import correct
+from .features import PACK_ROUTE, refuse_unsupported_features
 from .g_read import (GRefusal, _columns_phase, _read_inputs, _refuse, _source_radii, _voxel_reads, _walked_u,
                      _weights_digest)
 from .weighted_field import (SALTED_RULE_GROUPED, descriptor, group_columns, salted_bucket_sign, sketch_edges)
@@ -756,6 +757,7 @@ def replay_g_menu_voxels(pack, waveform, voxel, *, n_voxels, request, tissue, sc
     and ``D_water``) decodes the lumen and myelin-water pools of the served request from the pack's ladders and tables
     (:func:`~dmipy_replay.replay.g_pools.read_g_pools`) and composes the voxel (``total``)."""
     meta = pack.meta
+    refuse_unsupported_features(meta, "g menu", route=PACK_ROUTE)
     channels = (meta.get("compression") or {}).get("channels") or {}
     envelope = meta.get("replay_envelope") or {}
     if "permeability_weights" in channels or envelope.get("permeability_weights") is True:

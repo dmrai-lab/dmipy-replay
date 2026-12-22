@@ -31,6 +31,7 @@ from test_rpk_fidelity import URI, _Hub, _certify, _load_prefix, _with_header, _
 DATA = Path(__file__).parent / "data"
 FEATURE = "sealed_pore_reuse/1"
 REFUSED = r"^feature_not_supported: "
+MISSING_WATER = r"^tissue_water_missing: "
 INVALID = r"^requires_invalid: "
 ABSENT = object()
 MALFORMED = [FEATURE, [FEATURE, 1], None, {"sealed_pore_reuse": 1}, [[FEATURE]]]
@@ -41,14 +42,22 @@ def _set_requires(value):
         meta.pop("requires", None)
         if value is not ABSENT:
             meta["requires"] = value
+        if value == [FEATURE]:
+            meta["start_pools"] = _water_records()
     return change
+
+
+def _water_records():
+    return {"pools": [{"role": "exchanging", "area": "5/8"}, {"role": "sealed_pore_reused", "area": "3/8"},
+                      {"role": "sheath_water_reused", "area": "1/4"}]}
 
 
 def _assert_refused(exc, where, *features_):
     msg = str(exc.value)
-    assert exc.value.name == "feature_not_supported" and isinstance(exc.value, ValueError)
+    assert exc.value.name == "tissue_water_missing" and isinstance(exc.value, ValueError)
     assert f": {where}: " in msg and f"dmipy-replay {dr.__version__} " in msg
     assert all(f in msg for f in features_)
+    assert "37.500000% of tissue water excluding myelin water" in msg
 
 
 def test_the_reader_implements_the_reuse_features_on_their_route_only():
@@ -63,7 +72,7 @@ def test_the_reader_implements_the_reuse_features_on_their_route_only():
         refuse_unsupported_features({"requires": ["a/1", "b/2", "a/1", FEATURE]}, "x")
     assert exc.value.features == ("a/1", "b/2")               # each named once, in the order stated
     assert "requires a/1, b/2, which" in str(exc.value)
-    with pytest.raises(FeatureRefusal, match=REFUSED) as exc:  # a route feature on another route: named, with its route
+    with pytest.raises(FeatureRefusal, match=MISSING_WATER) as exc:  # a route feature on another route: named, with its route
         refuse_unsupported_features({"requires": [FEATURE, "myelin_water_reuse/1", FEATURE]}, "x")
     assert exc.value.features == (FEATURE, "myelin_water_reuse/1")
     assert "on other routes (sealed_pore_reuse/1 by the reuse read" in str(exc.value)
@@ -79,6 +88,20 @@ def test_a_requires_that_is_not_a_list_of_strings_is_refused_by_name(value):
     with pytest.raises(FeatureRefusal, match=INVALID) as exc:
         refuse_unsupported_features({"requires": value}, "x")
     assert exc.value.name == "requires_invalid"
+
+
+def test_required_myelin_water_alone_reports_its_share():
+    meta = {"requires": ["myelin_water_reuse/1"], "start_pools": _water_records()}
+    with pytest.raises(FeatureRefusal, match=r"^tissue_water_missing: .*myelin water is missing \(20.000000%"):
+        refuse_unsupported_features(meta, "host")
+
+
+def test_a_missing_water_area_is_reported_without_a_share():
+    meta = {"requires": [FEATURE], "start_pools": _water_records()}
+    del meta["start_pools"]["pools"][0]["area"]
+    with pytest.raises(FeatureRefusal, match=r"^tissue_water_missing: .*sealed-lumen water.*share is unavailable") as exc:
+        refuse_unsupported_features(meta, "host")
+    assert "%" not in exc.value.detail
 
 
 # ---------------------------------------------------------------------------------------------------------------- .rpk
@@ -114,7 +137,7 @@ def test_an_rpk_listing_an_unimplemented_feature_is_refused_on_every_route(certi
         pytest.fail("a tensor was read before the header was refused")
 
     monkeypatch.setattr(container, "tensor_of", no_tensor)
-    with pytest.raises(FeatureRefusal, match=REFUSED) as exc:
+    with pytest.raises(FeatureRefusal, match=MISSING_WATER) as exc:
         opener(source, allow_uncertified=allow_uncertified)
     _assert_refused(exc, source, FEATURE)
     if kind in ("range", "prefix"):
@@ -147,6 +170,24 @@ def test_an_rpk_with_a_malformed_requires_is_refused_by_name(certified, tmp_path
     with pytest.raises(FeatureRefusal, match=INVALID) as exc:
         read_rpk(path, allow_uncertified=True)
     assert f": {path}: " in str(exc.value)
+
+
+@pytest.mark.parametrize("route", ["g menu", "weighted read", "weighted voxel read"])
+def test_in_memory_menu_and_weighted_reads_refuse_missing_tissue_water(certified, route):
+    pack = read_rpk(certified)
+    _set_requires([FEATURE])(pack.meta)
+    voxel = np.zeros(pack.n_walkers, int)
+    seq = dr.gre(1e-3)
+    with pytest.raises(FeatureRefusal, match=MISSING_WATER) as exc:
+        if route == "g menu":
+            pack.replay_g_menu_voxels(seq, voxel, n_voxels=1, request=[], tissue=dr.Tissue(chi_iso=1e-6), scanner=7.0)
+        else:
+            kw = dict(tissue=dr.Tissue(kappa_target=1e-5), v_budget=1.0, weights_tol=0.1)
+            if route == "weighted read":
+                pack.replay_weighted(seq, **kw)
+            else:
+                pack.replay_weighted_voxels(seq, voxel, n_voxels=1, **kw)
+    _assert_refused(exc, "g menu" if route == "g menu" else "weighted read", FEATURE)
 
 
 # ------------------------------------------------------------------------------------------------------- columnar layout
@@ -188,7 +229,7 @@ def test_a_columnar_layout_listing_an_unimplemented_feature_is_refused(tmp_path,
                                                                       fixture):
     path = _layout(fixture, tmp_path, [FEATURE], "requires")
     opened = _record_files(monkeypatch)
-    with pytest.raises(FeatureRefusal, match=REFUSED) as exc:
+    with pytest.raises(FeatureRefusal, match=MISSING_WATER) as exc:
         opener(str(path), allow_uncertified=allow_uncertified)          # the opt-in admits a floorless header, not this
     _assert_refused(exc, str(path), FEATURE)
     assert opened == ["manifest.json"]
@@ -214,7 +255,7 @@ def test_a_columnar_layout_with_an_empty_or_absent_requires_reads_as_before(tmp_
 def test_a_weight_column_of_a_layout_listing_an_unimplemented_feature_is_refused(tmp_path, monkeypatch):
     path = _layout(WEIGHTS, tmp_path, [FEATURE], "requires")
     opened = _record_files(monkeypatch)
-    with pytest.raises(FeatureRefusal, match=REFUSED) as exc:
+    with pytest.raises(FeatureRefusal, match=MISSING_WATER) as exc:
         wcol.open_weights(path)
     _assert_refused(exc, str(path), FEATURE)
     assert opened == ["manifest.json"]                                  # weights.json not read
@@ -239,7 +280,7 @@ def _segments(tmp_path, value, name):
 
 def test_a_time_segment_layout_listing_an_unimplemented_feature_is_refused(tmp_path, monkeypatch):
     root = _segments(tmp_path, [FEATURE], "requires")
-    with pytest.raises(FeatureRefusal, match=REFUSED) as exc:
+    with pytest.raises(FeatureRefusal, match=MISSING_WATER) as exc:
         TimeSegmentLayout(str(root))
     _assert_refused(exc, str(root), FEATURE)
 
@@ -255,7 +296,7 @@ def test_a_time_segment_layout_listing_an_unimplemented_feature_is_refused(tmp_p
 
     monkeypatch.setattr(hub, "_download", download)
     uri = "hf://owner/name/time_segments"
-    with pytest.raises(FeatureRefusal, match=REFUSED) as exc:
+    with pytest.raises(FeatureRefusal, match=MISSING_WATER) as exc:
         TimeSegmentLayout.open(uri)
     _assert_refused(exc, uri, FEATURE)
     assert asked == ["manifest.json"]                                    # no column fetched
@@ -280,9 +321,10 @@ def encoded():
 
 
 def test_a_weight_column_header_listing_an_unimplemented_feature_is_refused(encoded):
-    with pytest.raises(wc.CodecRefusal, match=REFUSED) as exc:
+    with pytest.raises(wc.CodecRefusal, match=MISSING_WATER) as exc:
         wc.check_header(dict(encoded.header, requires=[FEATURE]))
-    assert exc.value.name == "feature_not_supported" and FEATURE in str(exc.value) and dr.__version__ in str(exc.value)
+    assert exc.value.name == "tissue_water_missing" and FEATURE in str(exc.value) and dr.__version__ in str(exc.value)
+    assert "share is unavailable" in str(exc.value)
     for value in MALFORMED:
         with pytest.raises(wc.CodecRefusal, match=INVALID):
             wc.check_header(dict(encoded.header, requires=value))
@@ -329,15 +371,15 @@ def test_a_phantom_listing_an_unimplemented_feature_is_refused(embedded, tmp_pat
 
     monkeypatch.setattr(container, "tensor_of", no_tensor)
     for opener in (read_rph, Phantom.read):
-        with pytest.raises(FeatureRefusal, match=REFUSED) as exc:
+        with pytest.raises(FeatureRefusal, match=MISSING_WATER) as exc:
             opener(own)
         _assert_refused(exc, str(own), FEATURE)
-        with pytest.raises(FeatureRefusal, match=REFUSED) as exc:
+        with pytest.raises(FeatureRefusal, match=MISSING_WATER) as exc:
             opener(packs, allow_uncertified=True)
         _assert_refused(exc, f"{packs}: substrate 0 (windowed)", FEATURE)
     monkeypatch.undo()
     arrays, header = read_safetensors(packs)                             # a phantom held in memory, its pack opened
-    with pytest.raises(FeatureRefusal, match=REFUSED):
+    with pytest.raises(FeatureRefusal, match=MISSING_WATER):
         ReplayPhantom(arrays, json.loads(header["rph"]), source="mem").pack(0)
 
 
@@ -359,7 +401,7 @@ def test_a_phantom_with_an_empty_or_absent_requires_reads_as_before(embedded, tm
 
 def test_the_refusal_is_registered_and_pickles():
     import pickle
-    assert set(features.REFUSALS) == {"feature_not_supported", "requires_invalid"}
+    assert set(features.REFUSALS) == {"feature_not_supported", "requires_invalid", "tissue_water_missing"}
     with pytest.raises(KeyError):
         FeatureRefusal("no_such_refusal", "x", "y")
     err = FeatureRefusal("feature_not_supported", "x", "detail", (FEATURE,))

@@ -14,6 +14,8 @@ the project follows [Semantic Versioning](https://semver.org/).
   implementation counted unwalked plain-axon area as outside water in the voxel total. Composition now refuses
   that case because it has no signal for the plain axons. The new total is defined for one voxel covering the whole
   walked cell, where the whole-cell water shares apply.
+- An ordinary read of a pack that requires sealed-lumen or myelin-water reuse now explains the existing refusal as
+  `tissue_water_missing`. The message names the omitted water and reports its share when the header states the areas.
 - A plain `pack.replay(waveform)` may now return a different, less noisy value than in the last release. It uses
   the pack's declared symmetry when the read supports it. Check `result.estimator` to see which estimator ran
   and `result.se` for one standard error from that read's walkers. Pass `estimator="naive"` to get the previous

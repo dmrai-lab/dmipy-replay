@@ -500,8 +500,10 @@ def _refuse_similarity_view(meta, tissue=None):
 
 def _weighted_tissue(meta, tissue):
     from ...spec.tissue import Tissue
+    from ..features import PACK_ROUTE, refuse_unsupported_features
     from .pack import require_column_declaration
 
+    refuse_unsupported_features(meta, "weighted read", route=PACK_ROUTE)
     require_column_declaration(meta)
     if not isinstance(tissue, Tissue) or tissue.kappa_target is None:
         raise ValueError("a weighted read states its permeability: tissue=Tissue(kappa_target=...)")
