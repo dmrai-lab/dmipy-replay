@@ -194,6 +194,7 @@ class ReadPlan:
 
     uncertified: str | None = None               #: advisory inherited from an admitted pack
     cutoff_error: tuple[float, ...] = ()
+    estimator_note: str | None = None            #: why an automatic read took the plain mean where an average was possible in form
 
     @property
     def limit(self):

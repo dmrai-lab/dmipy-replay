@@ -1300,7 +1300,8 @@ def analytic_pose_response(form, waveform, keep=None, *, over=8, tol=1e-8, l_cap
     from ..acquisition.scanner_sequence import _gradient_profiles
 
     G = np.asarray(waveform.G_eff, np.float64)
-    axis, _, collinear = _gradient_profiles(G)
+    # the pose expansion keeps its own tolerance: its values are not changed by the replay's float32-aware one
+    axis, _, collinear = _gradient_profiles(G, rtol=1e-12)
     zonal = collinear & (getattr(form, "axially_symmetric_about_gradient", None) is True)
     unbounded_above = keep_l is None or limit < int(keep_l)
     band, eps = _declared_band(form, waveform, G.shape[0])

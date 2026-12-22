@@ -897,15 +897,32 @@ def _select_concomitant(key, value, rows, n, n_read):
     return tuple(tuple(float(v) for v in row) for row in a)
 
 
-def _gradient_profiles(G):
-    """Return each gradient row's direction, signed time profile and collinearity mask."""
+def collinearity_rtol(dtype, n_t):
+    """The relative residual up to which a gradient row stored in ``dtype`` on ``n_t`` samples is collinear.
+
+    A row along one axis, stored in floating point, differs from its best-fit line by the rounding of its three
+    components (each at most half the spacing, ``eps / 2``, of the dtype) and of the axis taken from its largest
+    sample: about ``2 eps`` of the sample's norm. Rows are built sample by sample (ramps, plateaus, gates), so the
+    rounding of a long waveform adds up as the square root of its length. ``4 eps sqrt(n_t)`` bounds both. For a
+    float32 waveform of 200 samples this is 6.7e-6, a direction wobble of that many radians; a float64 one is 6e-14.
+    A non-floating ``dtype`` is judged at float64."""
+    dtype = np.dtype(dtype)
+    eps = np.finfo(dtype if np.issubdtype(dtype, np.floating) else np.float64).eps
+    return 4.0 * float(eps) * float(np.sqrt(max(int(n_t), 1)))
+
+
+def _gradient_profiles(G, *, rtol):
+    """Return each gradient row's direction, signed time profile and collinearity mask.
+
+    A row is collinear when its largest departure from the line of its strongest sample is at most ``rtol`` of that
+    sample's norm; ``rtol`` has no default (see :func:`collinearity_rtol` for a stored waveform)."""
     axis = G[np.arange(G.shape[0]), np.argmax(np.linalg.norm(G, axis=-1), axis=1)]
     norm = np.linalg.norm(axis, axis=1)
     axis[norm == 0] = (0.0, 0.0, 1.0)  # zero gradient has the same phase along every direction
     axis /= np.linalg.norm(axis, axis=1, keepdims=True)
     profile = np.einsum("mtj,mj->mt", G, axis)
     residual = G - profile[..., None] * axis[:, None, :]
-    return axis, profile, np.linalg.norm(residual, axis=-1).max(axis=1) <= 1e-12 * norm
+    return axis, profile, np.linalg.norm(residual, axis=-1).max(axis=1) <= rtol * norm
 
 
 class Protocol(tuple):

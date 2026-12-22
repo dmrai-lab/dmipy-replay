@@ -36,7 +36,7 @@ contraction summed -- no new channel, no new walk (dmipy-sim#574).
 import functools
 import json
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as _replace_dataclass
 
 from functools import cached_property
 from typing import Any
@@ -50,7 +50,7 @@ from .planning import CONTINUOUS_BAND_CAP, PLAN_TOL, ReadPlan, planned, waveform
 
 from dmipy_analytic.constants import GAMMA
 
-from ..acquisition.scanner_sequence import Protocol, ScannerSequence, _gradient_profiles
+from ..acquisition.scanner_sequence import Protocol, ScannerSequence, _gradient_profiles, collinearity_rtol
 
 __all__ = ["ReplayPack", "read_rpk", "compile_scheme", "replay_signal", "replay_coefficients", "surface_logweight"]
 
@@ -1267,11 +1267,16 @@ class ReplayPack:
         scalar = dict(tissue=tissue, scanner=scanner, orientation=orientation if dist is None else None,
                       compartment=compartment, T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b)
         plan_args = dict(tol=tol, K=K, modes=modes)
+        kw_rows = dict(tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
+                       complex_signal=complex_signal, tol=tol, K=K, modes=modes, T2_b=T2_b, T1_b=T1_b,
+                       delta_omega_b=delta_omega_b)
         with _host_dither.serving("ReplayPack.replay"):
             if dist is None or (fod is not None and estimator in ("auto", "odf")):
                 P = self._prepare(waveform, read=plan_args, **scalar)
                 chosen = None if estimator == "naive" else self._symmetry_read(
                     waveform, P, estimator, fod, scalar, plan_args)
+                if chosen is not None and chosen[0] == "rows":
+                    return self._replay_by_rows(waveform, chosen[1], estimator, **kw_rows)
                 if chosen is not None:
                     name, P, E = chosen
                 elif dist is None:
@@ -1284,7 +1289,10 @@ class ReplayPack:
                     S = (ew[:, None] * E).sum(0) / P["norm"]
                     w, _ = self._select(compartment, P["w"], P["norm"], P["w"], P["ch"], P["n_w"])
                     se = walker_estimate(w, ew, E).se if P["norm"] > 0 and np.all(w >= 0) else np.full(S.shape, np.nan)
-                    return planned(S if complex_signal else np.abs(S), P["plan"], estimator=name, se=se)
+                    plan = P["plan"]
+                    if P.get("not_averaged") is not None and isinstance(plan, ReadPlan):
+                        plan = _replace_dataclass(plan, estimator_note=P["not_averaged"])
+                    return planned(S if complex_signal else np.abs(S), plan, estimator=name, se=se)
         if estimator not in ("auto", "naive"):
             raise ValueError(f"{estimator}: this pose distribution needs the pose expansion")
         S = self.pose_response(waveform, tissue=tissue, scanner=scanner, compartment=compartment).compose(dist)
@@ -1332,9 +1340,20 @@ class ReplayPack:
                 else:
                     return "axial", axial_P, _dither_corrected_signal(self._walker_phases(axial_P, waveform),
                                                                     axial_P, waveform) * factor
+        # the three averages below replace each walker's read by one over its orbit: they keep the expectation only
+        # where the weights are themselves invariant, which a weight that varies within a pool is not
+        weights_note = self._weights_vary_within_a_pool(P, compartment)
+        if weights_note is not None:
+            if not automatic:
+                raise ValueError(f"{requested}: {weights_note}")
+            P["not_averaged"] = weights_note
+            return None
+        rtol = collinearity_rtol(np.asarray(waveform.G).dtype, G.shape[1])
         if fod is not None and requested in ("auto", "odf"):
             if scopes is None and axis is not None:
-                directions, profile, collinear = _gradient_profiles(G)
+                directions, profile, collinear = _gradient_profiles(G, rtol=rtol)
+                if automatic and collinear.any() and not collinear.all():
+                    return "rows", collinear
                 if collinear.all():
                     from .odf_read import _odf_factors
 
@@ -1353,10 +1372,12 @@ class ReplayPack:
             fixed, cosine, sine = np.split(_band_phase(dict(P, G_eff_wf=contrasts, projections={})), 3, axis=1)
             field = self._walker_field_phase(P, waveform)
             averaged = orbit._axial_average(fixed if field is None else fixed + field, np.hypot(cosine, sine),
-                                            j0=orbit._numpy_j0)
+                                            j0=orbit._default_j0())
             return "axial-orbit", P, averaged * P["voxel"]
         if fod is None and sym[0] == "full" and requested in ("auto", "full-orbit"):
-            _, profile, collinear = _gradient_profiles(G)
+            _, profile, collinear = _gradient_profiles(G, rtol=rtol)
+            if automatic and collinear.any() and not collinear.all():
+                return "rows", collinear
             if collinear.all():
                 field = self._walker_field_phase(P, waveform)
                 averaged = orbit.full_orbit(_directional_phases(P, profile))
@@ -1364,6 +1385,48 @@ class ReplayPack:
         if not automatic:
             raise ValueError(f"{requested}: the waveform and declared symmetry do not support this estimator")
         return None
+
+    def _weights_vary_within_a_pool(self, P, compartment):
+        """``None`` when the pack's spin weights are constant within every selected pool (so the weighted ensemble is
+        invariant under the declared symmetry, each pool being a union of orbits), else the reason they are not.
+        Constant means equal to a relative 1e-12 of their size. A pack with no compartment channel is one pool."""
+        from .compression import occupancy_events
+
+        w, ch = np.asarray(P["w"], np.float64), P["ch"]
+        pools = np.zeros(w.shape[0], int)
+        if "compartment" in ch:
+            col = next(d for d in ch["compartment"]["columns"] if d["name"] == "comp")
+            pools = occupancy_events(self.arrays, col)[0].astype(int)
+        keep = np.ones(w.shape[0], bool) if compartment is None else pools == int(compartment)
+        for pool in np.unique(pools[keep]):
+            wp = w[keep & (pools == pool)]
+            if np.ptp(wp) > 1e-12 * np.abs(wp).max():
+                return (f"the pack's spin weights vary within pool {int(pool)} (from {wp.min():.6g} to {wp.max():.6g}), "
+                        "so its weighted ensemble is not invariant under the declared symmetry and an orbit average "
+                        "would estimate a different quantity than the weighted plain mean; read with the plain mean")
+        return None
+
+    def _replay_by_rows(self, waveform, collinear, estimator, **kw):
+        """A sequence some of whose rows allow the orbit average and some do not: the two groups of rows are read
+        as the two sequences of one :class:`Protocol` (each at its own rows, each with its own plan, ``se`` and
+        estimator), so one row that does not allow an average takes it from no other. ``estimator`` of the result is
+        one name per measurement in acquisition order and ``plan`` the tuple (averaged rows, other rows); the other rows
+        are read by the estimator the form falls back to, the plain mean (the pose expansion for an orientation distribution)."""
+        n = waveform.n_meas
+        rows = (np.flatnonzero(collinear), np.flatnonzero(~collinear))
+        parts = Protocol([waveform.select(r) for r in rows], rows=rows)
+        out = self.replay(parts, estimator=estimator, **kw)
+        names = np.empty(n, object)
+        for r, name in zip(rows, out.estimator):
+            names[r] = name
+        plans = list(out.plan)
+        if isinstance(plans[1], ReadPlan):
+            plans[1] = _replace_dataclass(plans[1], estimator_note=(
+                f"{rows[1].size} of {n} rows are not collinear within the waveform's own precision (rows "
+                f"{rows[1].tolist()}), so they are read by the fallback ({out.estimator[1]}), not averaged; the other "
+                "rows took the average"))
+        out.estimator, out.plan = tuple(names.tolist()), tuple(plans)
+        return out
 
     def replay_weighted(self, waveform, *, tissue, v_budget, weights_tol, scanner=None, orientation=None,
                         complex_signal=False, strata=None, tol=PLAN_TOL, K=None, modes=None, floor_max=None,
