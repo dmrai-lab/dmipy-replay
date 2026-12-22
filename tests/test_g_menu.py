@@ -93,6 +93,10 @@ def check_voxel(r, v, rv, echo=-1):
     assert (r.n_walkers[v], r.n_subset[v]) == (rv["n_all"], rv["n_subset"])
 
 
+def test_the_fixture_is_the_frozen_bytes(ref):
+    assert hashlib.sha256((DATA / "g_menu.rpk").read_bytes()).hexdigest() == ref["pack_sha256"]
+
+
 @pytest.fixture(scope="module")
 def exchange_pack():
     path = DATA / "exchange.rpk"

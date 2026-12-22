@@ -598,7 +598,7 @@ def _check_whole_cell_total(pack, voxel, n_voxels, members):
     except (KeyError, TypeError, ValueError, OverflowError):
         refuse("The walk's box and the voxel's bounds must be stated.")
     if (lo.shape != (3,) or hi.shape != (3,) or not np.isfinite([lo, hi]).all() or not np.all(hi > lo)
-            or not isinstance(boundary, (tuple, list)) or len(boundary) != 3
+            or not isinstance(boundary, (tuple, list)) or len(boundary) != lo.size
             or any(kind not in BOUNDARIES for kind in boundary)):
         refuse("The walk must state a finite three-dimensional box and boundaries.")
     center, size = np.asarray(grid.origin_m), np.asarray(grid.voxel_size_m)
