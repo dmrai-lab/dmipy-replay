@@ -79,6 +79,8 @@ def _read_rpk(path, source, *, allow_uncertified, manifest=None):
 
     def admit(meta, descriptors):
         refuse_unsupported_features(meta, source, route=PACK_ROUTE)
+        from .weighted_field import check_escape_requirement
+        check_escape_requirement(meta, descriptors)
         _host_dither.refuse_absent_field_requirement(meta, source)
         meta = _admit_fidelity(meta, source, allow_uncertified=allow_uncertified)
         check_column_declaration(meta, descriptors)
@@ -651,6 +653,8 @@ class ReplayPack:
                 from .codec import refuse_unknown
                 from .features import PACK_ROUTE, refuse_unsupported_features
                 refuse_unsupported_features(meta, path, route=PACK_ROUTE)
+                from .weighted_field import check_escape_requirement
+                check_escape_requirement(meta, names)
                 _refuse_predating(meta, path, tensors=names)
                 refuse_unknown(meta)
                 _admit_fidelity(meta, path, allow_uncertified=allow_uncertified)

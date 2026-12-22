@@ -472,6 +472,8 @@ class ColumnarPack:
         refuse_unsupported_format(m, uri)                       # before the meta, and outside allow_uncertified's try
         self.meta = m["meta"]
         refuse_unsupported_features(self.meta, uri, route=route)
+        from .weighted_field import check_escape_requirement
+        check_escape_requirement(self.meta, m.get("columns", {}) | m.get("sparse_columns", {}), unsupported_route=uri)
         self._manifest_sha256 = hashlib.sha256(manifest.encode("utf-8")).hexdigest()
         try:                                                    # certified: the header passes the refusal itself
             _admit_object_fidelity(self.meta, uri, m.get("format"))
