@@ -2,6 +2,8 @@
 1/2), the demyelinated bin, the neighbours' mean per Legendre degree and their second moment, the refusals by name,
 and the end-to-end path through the menu read on a hand-built pack (the menu fixture's sources, a one-rung pore ladder,
 a synthetic surface rung, hand-made pool tables). Gate 3.1 on the real cell is ``test_g_pools_gate.py``."""
+import copy
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -282,7 +284,7 @@ def test_the_menu_read_decodes_all_three_pools_end_to_end(tmp_path, menu):
     assert got.pools is not None
     assert plain.pools is None and plain.total == {} and set(plain.value) == {0} and plain.served == "request"
     for v in got.value:
-        np.testing.assert_array_equal(got.value[v], plain.value[v])               # the extra-axonal read is A2a's
+        np.testing.assert_array_equal(got.value[v], plain.value[v])
     nodes = g_menu.realise(GRequest.from_table(req, b), b)
     P = pack._prepare(seq, tissue=Tissue(chi_iso=ref["chi_iso"]), scanner=ref["scanner_B0"],
                       orientation=np.asarray(ref["rotation"]), compartment=None, read=dict(tol=None, K=None, modes=None))
@@ -347,7 +349,6 @@ def test_total_se_includes_the_independent_pool_errors(tmp_path, menu, monkeypat
 
 def test_a_pack_whose_walkers_start_in_a_lumen_is_still_refused(menu):
     pack, ref, voxel, _ = menu
-    import copy
     edited = copy.copy(pack)
     edited.meta = copy.deepcopy(pack.meta)
     edited.meta["substrate"]["seeding"]["pools"] = [0, 1]
@@ -355,3 +356,40 @@ def test_a_pack_whose_walkers_start_in_a_lumen_is_still_refused(menu):
         g_menu.replay_g_menu_voxels(edited, gre(2e-3, n_t=2 * ref["n_t_per_ms"] + 1), voxel, n_voxels=2,
                                     request=GRequest([([0.7], [1.0])] * 4), tissue=Tissue(chi_iso=ref["chi_iso"]),
                                     scanner=ref["scanner_B0"], orientation=np.asarray(ref["rotation"]))
+
+
+def test_composition_includes_the_walked_plain_axon_area(tmp_path):
+    path = MENU / "exchange.rpk"
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == path.with_suffix(".rpk.sha256").read_text().strip()
+    pack = read_rpk(path)
+    spec = pack.meta["substrate"]
+    b = np.asarray(pack.meta["compression"]["channels"]["susceptibility_grid"]["source"]["outer_radii"])
+    side = spec["domain"]["box_max"][0] - spec["domain"]["box_min"][0]
+    cell_area = side ** 2
+    meta, root = _members(tmp_path, b)
+    meta["g_pools"]["cell_area_m2"] = cell_area
+    members = _open(meta, root)
+    seq = gre(2e-3, n_t=201)
+    args = dict(n_voxels=1, request=GRequest([([0.73], [1.0])] * 4), tissue=Tissue(chi_iso=1e-6, chi_aniso=0.0),
+                scanner=7.0, orientation=np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]]),
+                pools=members, D_lumen=2e-9, D_water=2e-9)
+    voxel = np.zeros(pack.n_walkers, int)
+    mixed = pack.replay_g_menu_voxels(seq, voxel, **args)
+
+    plain_wall = next(w for w in spec["walls"] if w["inside_pool"] == mixed.start_pools[1])
+    plain_area = math.pi * plain_wall["surface"]["instances"]["radii"][0] ** 2
+    exchanging_area = cell_area - math.pi * np.dot(b, b)
+    outside_area = exchanging_area - plain_area
+
+    # Change just the declared starts to exercise the outside-only composition on the same decoded arrays.
+    outside = copy.copy(pack)
+    outside.meta = copy.deepcopy(pack.meta)
+    outside.meta["substrate"]["seeding"]["pools"] = [plain_wall["outside_pool"]]
+    outside_read = outside.replay_g_menu_voxels(seq, voxel, **args)
+    assert outside_read.water == "extra-axonal" and outside_read.advisory is None
+    for read, area in ((mixed, exchanging_area), (outside_read, outside_area)):
+        decoded = read.pools.pools
+        water = area + decoded.water
+        np.testing.assert_allclose(read.total[0], (area * read.value[0] + decoded.signal) / water, rtol=1e-14)
+        np.testing.assert_allclose(read.total_se[0], np.hypot(area * read.se[0], decoded.signal_se) / water, rtol=1e-14)
+    assert np.abs(mixed.total[0] - outside_read.total[0]).item() > 1e-5

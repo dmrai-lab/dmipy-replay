@@ -52,6 +52,21 @@ Pack readers require a certified per-voxel floor and grid. Pass `allow_uncertifi
 Its plans and views carry the advisory `"uncertified pack"`. Columnar planning on a layout without
 a floor requires the caller to supply `floor=`.
 
+## The g-ratio menu
+
+`pack.replay_g_menu_voxels(...)` reads all walkers in a voxel as one water signal. The result gives the signal
+and its standard error per echo, names the water in `water`, and lists the pack's starting pool IDs in
+`start_pools`. Starts outside give `extra-axonal` water. Starts in plain axons whose permeable walls face the
+outside give `exchanging (outside and plain axons)` water. A start in myelin, a sheathed lumen or a plain axon
+with an impermeable wall raises `g_pool_not_decoded`. When `pools=` is supplied, the total combines the
+walked water, the decoded sealed lumens and the decoded myelin water by their water shares.
+
+The published limits of the g menu were measured with impermeable walls and starts outside, and are being
+measured again for exchanging water. The RPK header can record exchange measurements for its menu limits
+with the optional boolean `g_promise.provenance.exchange_measured`. Set it to `true` only when the limits
+were measured with exchange for the pack's walked water. For exchanging water, an absent or false value
+leaves this measurement advisory in `result.advisory`.
+
 ## The knobs
 
 | knob | how | tier |
