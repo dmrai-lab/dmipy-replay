@@ -6,6 +6,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from jax_helpers import jax_x64
+
 pytest.importorskip("scipy")                    # the pose extra
 
 import dmipy_replay
@@ -25,7 +27,7 @@ def _numpy_step(x, L, N, c):
     xs = np.where(np.abs(x) < c.small_x, 1.0, x)
     hi, lo = np.zeros_like(xs), np.full_like(xs, c.seed)
     for l in range(N, L, -1):
-        hi, lo, _ = so3.miller_step(np, xs, hi, lo, l, c)
+        hi, lo, _, _ = so3.miller_step(np, xs, hi, lo, l, c)
     return hi, lo
 
 
@@ -40,7 +42,7 @@ def test_the_step_is_the_same_on_jax_and_torch():
     t = torch.as_tensor(xs)
     hi, lo = torch.zeros_like(t), torch.full_like(t, c.seed)
     for l in range(N, 8, -1):
-        hi, lo, _ = so3.miller_step(torch, t, hi, lo, l, c)
+        hi, lo, _, _ = so3.miller_step(torch, t, hi, lo, l, c)
     np.testing.assert_allclose(lo.numpy(), lo_np, rtol=1e-12, atol=0.0)
     np.testing.assert_allclose(hi.numpy(), hi_np, rtol=1e-12, atol=0.0)
     # jax in float32 is the numpy step in float32 (the device kernels' constants)
@@ -49,8 +51,8 @@ def test_the_step_is_the_same_on_jax_and_torch():
     hi_n, lo_n = np.zeros_like(x32), np.full_like(x32, c32.seed)
     jh, jl = jnp.zeros_like(x32), jnp.full_like(x32, c32.seed)
     for l in range(N, 8, -1):
-        hi_n, lo_n, _ = so3.miller_step(np, x32, hi_n, lo_n, l, c32)
-        jh, jl, _ = so3.miller_step(jnp, jnp.asarray(x32), jh, jl, l, c32)
+        hi_n, lo_n, _, _ = so3.miller_step(np, x32, hi_n, lo_n, l, c32)
+        jh, jl, _, _ = so3.miller_step(jnp, jnp.asarray(x32), jh, jl, l, c32)
     np.testing.assert_allclose(np.asarray(jl), lo_n, rtol=1e-5, atol=0.0)
 
 
@@ -88,17 +90,17 @@ def test_the_normalisation_is_the_same_on_every_backend():
     got_t = so3.miller_normalise(torch, torch.as_tensor(out), torch.as_tensor(xs), torch.as_tensor(small),
                                  torch.as_tensor(out[1]), c).numpy()
     np.testing.assert_allclose(got_t, want, rtol=1e-13, atol=1e-16)
-    import jax
-    with jax.experimental.enable_x64() if hasattr(jax.experimental, "enable_x64") else _null():
+    with jax_x64():
         got_j = np.asarray(so3.miller_normalise(jnp, jnp.asarray(out), jnp.asarray(xs), jnp.asarray(small),
                                                 jnp.asarray(out[1]), c))
+    assert got_j.dtype == np.float64
     np.testing.assert_allclose(got_j, want, rtol=1e-12, atol=1e-15)
     assert want[0, 0] == 1.0 and not want[1:, 0].any()                            # the limit at x ~ 0
 
 
-class _null:
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *a):
-        return False
+def test_jax_x64_refuses_when_the_flag_cannot_be_enabled(monkeypatch):
+    jax = pytest.importorskip("jax")
+    monkeypatch.setattr(jax.config, "read", lambda flag: False)
+    monkeypatch.setattr(jax.config, "update", lambda flag, value: None)
+    with pytest.raises(RuntimeError, match="jax_enable_x64"), jax_x64():
+        pytest.fail("the test ran with JAX x64 disabled")

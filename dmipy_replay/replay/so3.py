@@ -110,12 +110,12 @@ def miller_step(xp, xs, hi, lo, l, c):
 
     ``xp`` is the array namespace (``numpy``, ``jax.numpy`` or ``torch``), ``xs`` the arguments (zero replaced),
     ``hi`` / ``lo`` the carried ``j_{l+2}`` / ``j_{l+1}`` and ``c`` the constants (:data:`MILLER_F64`,
-    :data:`MILLER_F32`). Returns ``(hi', lo', big)``: the carry for the next order, ``lo'`` being ``j_l`` itself, and the
-    mask of the entries rescaled by ``c.rescale_by`` because ``j_l`` was about to overflow (the ratio is what
-    matters). Every value stored before this step is to be brought to the new scale for those entries."""
+    :data:`MILLER_F32`). Returns ``(hi', lo', big, cur)``: the carry for the next order, the mask of entries
+    rescaled by ``c.rescale_by``, and ``j_l`` before rescaling. Any earlier stored values must be brought to
+    the same scale for those entries."""
     cur = (2 * l + 3) / xs * lo - hi
     big = xp.abs(cur) > c.rescale_at
-    return xp.where(big, lo * c.rescale_by, lo), xp.where(big, cur * c.rescale_by, cur), big
+    return xp.where(big, lo * c.rescale_by, lo), xp.where(big, cur * c.rescale_by, cur), big, cur
 
 
 def miller_normalise(xp, out, xs, small, r1, c):
@@ -130,9 +130,9 @@ def miller_normalise(xp, out, xs, small, r1, c):
     den = xp.where(use1, r1, out[0])
     scale = xp.where(use1, j1, j0) / xp.where(den == 0, xp.ones_like(den), den)
     out = out * scale[None]
-    sm = xp.where(small, xp.ones_like(out[0]), xp.zeros_like(out[0]))
-    rows = [out[0] * (1.0 - sm) + sm] + [out[l] * (1.0 - sm) for l in range(1, out.shape[0])]
-    return xp.stack(rows)
+    first = xp.where(small, xp.ones_like(out[0]), out[0])
+    rest = xp.where(small[None], xp.zeros_like(out[1:]), out[1:])
+    return xp.concatenate((first[None], rest), axis=0)
 
 
 def spherical_jn_all(L, x, extra=MILLER_F64.extra):
@@ -149,7 +149,7 @@ def spherical_jn_all(L, x, extra=MILLER_F64.extra):
     hi, lo = np.zeros_like(xs), np.full_like(xs, c.seed)           # j_{N+1} := 0, j_N := tiny, then downward
     out = np.empty((L + 1,) + x.shape, np.float64)
     for l in range(N, -1, -1):
-        hi, lo, big = miller_step(np, xs, hi, lo, l, c)
+        hi, lo, big, _ = miller_step(np, xs, hi, lo, l, c)
         if l <= L:
             out[l] = lo
         if big.any():                                              # earlier orders to the new scale

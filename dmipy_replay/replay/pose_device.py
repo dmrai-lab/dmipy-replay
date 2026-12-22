@@ -231,7 +231,7 @@ def _spherical_jn_kernel(L, N):
 
         def body(carry, l):
             hi, lo, out = carry
-            hi, lo, big = so3.miller_step(jnp, xs, hi, lo, l, c)
+            hi, lo, big, _ = so3.miller_step(jnp, xs, hi, lo, l, c)
             out = jnp.where(big[None, :], out * c.rescale_by, out)                  # earlier orders to the new scale
             out = jnp.where((jnp.arange(out.shape[0]) == l)[:, None], lo[None, :], out)
             return (hi, lo, out), None
@@ -535,10 +535,12 @@ def spherical_jn_torch(L, x, N):
     n_at = torch.empty((L + 1,) + tuple(x.shape), dtype=torch.int32, device=x.device)
     n = torch.zeros(x.shape, dtype=torch.int32, device=x.device)        # rescalings so far, per entry
     for l in range(N, -1, -1):
-        hi, lo, m = so3.miller_step(torch, xs, hi, lo, l, c)
-        n = n + m.to(torch.int32)
+        hi, lo, m, cur = so3.miller_step(torch, xs, hi, lo, l, c)
         if l <= L:
-            out[l] = lo; n_at[l] = n                                   # stored at the scale counted so far
+            # Include this order's rescaling in the single multiplication by the final power below.
+            out[l] = cur
+            n_at[l] = n
+        n = n + m.to(torch.int32)
     out = out * torch.pow(torch.full_like(out, s), (n[None] - n_at).to(out.dtype))   # each order to the final scale
     return so3.miller_normalise(torch, out, xs, small, out[1] if L >= 1 else hi, c)
 
