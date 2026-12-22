@@ -324,8 +324,8 @@ def _labelled(events):
     return RFSchedule(out) or None
 
 
-def _excitation_time(f):
-    starts = f.block_starts()
+def _excitation_times(f, starts):
+    """The first excitation's start and centre on the Pulseq file's clock."""
     for bid, (_dur, rid, *_rest) in f.blocks.items():
         if not rid:
             continue
@@ -336,7 +336,8 @@ def _excitation_time(f):
             use = "excitation" if abs(np.sum(sig) * f.rf_raster) * 360.0 < 90.01 else "refocusing"
         if use in ("excitation", "undefined"):            # the reference reader's rule: an undefined pulse excites
             centre = r["center"] if r["center"] is not None else _rf_center(t, sig)
-            return starts[bid] + r["delay"] + centre
+            start = starts[bid] + r["delay"]
+            return start, start + centre
     return None
 
 
@@ -354,22 +355,25 @@ def from_pulseq(src, *, dt=None, readout_s=None):
     """A Pulseq ``.seq`` (a path, its text, a :class:`PulseqFile`, or a sequence object that writes one) as a
     :class:`~dmipy_replay.acquisition.scanner_sequence.ScannerSequence` of one measurement.
 
-    The grid is uniform at ``dt`` (the file's ``dmipy_dt``, else its gradient raster) from the first excitation's
-    centre (the file's ``t = 0`` when it excites nothing) to the file's end. For native RF, the grid starts earlier
-    when necessary to include the start of an offset pulse. The gradient on it is the file's own
+    The grid is uniform at ``dt`` (the file's ``dmipy_dt``, else its gradient raster) to the file's end. Without a
+    dmipy grid or RF schedule, it starts at the first excitation's start, or earlier to include a preceding offset
+    pulse. Without an excitation it starts at the file's ``t = 0``. The gradient on it is the file's own
     piecewise-linear function, zero between events. Every RF pulse is an event carrying the B1(t) it plays; a file
     dmipy wrote carries its exact schedule in ``dmipy_rf_events``, which is preferred (the blocks are its raster).
     The readout is the ADC's centre (``dmipy_echo_idx`` when stated). ``readout_s`` declares the span ``(t0, t1)``,
-    from the excitation, over which the gradient is the readout's rather than an encoding's, so a timing budget
+    from the excitation's centre, over which the gradient is the readout's rather than an encoding's, so a timing budget
     does not refuse it."""
     f = read_seq(src)
     defs = f.definitions
     dt = float(dt if dt is not None else defs.get("dmipy_dt", f.grad_raster))
-    t_exc = _excitation_time(f)
-    t0 = 0.0 if t_exc is None else float(t_exc)
     starts = f.block_starts()
+    excitation = _excitation_times(f, starts)
+    t_exc = excitation[1] if excitation is not None else 0.0  # lab: fallback-ok file clock with no excitation
+    t0 = t_exc
     meta_events = _decode_rf_events(defs.get("dmipy_rf_events"))
     if not meta_events and "dmipy_n_t" not in defs:
+        if excitation is not None:
+            t0 = excitation[0]
         # Preserve the whole frequency-selective pulse and its slice gradient on the walk.
         for bid, (_dur, rid, *_rest) in f.blocks.items():
             if rid and f.rf[rid]["freq"] != 0.0:
@@ -429,7 +433,7 @@ def from_pulseq(src, *, dt=None, readout_s=None):
     if defs.get("dmipy_readout_window"):
         readout_window = tuple(json.loads(_text(defs["dmipy_readout_window"])))
     elif readout_s is not None:
-        shift = float(t_exc) - t0 if t_exc is not None else -t0
+        shift = t_exc - t0
         readout_window = (float(readout_s[0]) + shift, float(readout_s[1]) + shift)
     return ScannerSequence(G=G[None], dt=dt, rf=rf_events, readout=(echo_idx,), timing=timing, family="pulseq",
                            prescription=prescription, readout_window=readout_window)

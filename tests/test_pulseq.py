@@ -1,34 +1,53 @@
-"""The native ``.seq`` reader against dmipy-sim's pypulseq-based one (the ``.seq`` files and readings of ``data/seq``, recorded with dmipy-sim and frozen): the same
-gradient on the same grid, the same readout, the same RF instants; and every pulse's flip as pypulseq computes it
-from the file's own samples, which sim's reader does not read (it takes 90 / 180 for an excitation / refocusing)."""
+"""Pulseq import against the frozen pypulseq-based readings and analytical signal and encoding checks."""
+import hashlib
 import json
 from pathlib import Path
 
 import numpy as np
 import pytest
+from dmipy_analytic.constants import GAMMA_BAR
 
+from dmipy_replay.replay.bloch import replay_bloch
 from dmipy_replay.sequences.pulseq import from_pulseq, read_seq, decompress_shape
 
 DATA = Path(__file__).parent / "data" / "seq"
 REF = np.load(DATA / "reference.npz")
 INDEX = json.loads((DATA / "reference.json").read_text())
 NAMES = sorted(INDEX)
+EXCITATION_LEAD_SAMPLES = {"foreign_arbitrary": 25, "foreign_block_se_150": 50, "foreign_sinc_se": 150}
+SEQ_SHA256 = dict(
+    export_ogse="1c639bd403c1fc8930c30219850bf220cd03664e2d3e7019b5fd2b6ee27add62",
+    export_pgse="272d3e79d698bac87b461e8195cbcd6989832e06543371187128dd9dbd71098b",
+    export_pgste="dcb0b0b1a822cf46f14c3e0f1a5b42c57787b5b0c8e7fe67bdbf685574e73f90",
+    foreign_arbitrary="92aa9a660fa744ed9fd9e1fd2be1aaf7743dd8e644635e89a11dcc4c16c01ce7",
+    foreign_block_se_150="e8986685a9398d3ffec60d6c47648d8a5feb05edef6494f36abac0a28049c0fb",
+    foreign_sinc_se="c3263da1a4f6b1f23ada4e4153c31dbe004ab0051cf1355cad8d1c2246df04ee",
+)
+
+
+def seq_path(name):
+    path = DATA / f"{name}.seq"
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == SEQ_SHA256[name]
+    return path
 
 
 @pytest.mark.parametrize("name", NAMES)
 def test_gradient_grid_readout(name):
-    s = from_pulseq(DATA / f"{name}.seq")
+    s = from_pulseq(seq_path(name))
+    lead = EXCITATION_LEAD_SAMPLES[name] if name in EXCITATION_LEAD_SAMPLES else 0
     assert s.dt == pytest.approx(float(REF[f"{name}/dt"]), rel=1e-12)
-    np.testing.assert_array_equal(np.asarray(s.readout), REF[f"{name}/readout"])
+    np.testing.assert_array_equal(np.asarray(s.readout), REF[f"{name}/readout"] + lead)
     G, G_ref = np.asarray(s.G, np.float64), REF[f"{name}/G"]
+    G_ref = np.pad(G_ref, ((0, 0), (lead, 0), (0, 0)))
     assert G.shape == G_ref.shape
     np.testing.assert_allclose(G, G_ref, rtol=0, atol=1e-6 * max(np.abs(G_ref).max(), 1e-12))
 
 
 @pytest.mark.parametrize("name", NAMES)
 def test_rf_instants_and_roles(name):
-    s = from_pulseq(DATA / f"{name}.seq")
-    np.testing.assert_allclose([e.t_s for e in s.rf], REF[f"{name}/rf_t"], atol=1e-9)
+    s = from_pulseq(seq_path(name))
+    shift = EXCITATION_LEAD_SAMPLES[name] * s.dt if name in EXCITATION_LEAD_SAMPLES else 0.0
+    np.testing.assert_allclose([e.t_s for e in s.rf], REF[f"{name}/rf_t"] + shift, atol=1e-9)
     assert [e.label for e in s.rf] == INDEX[name]["labels"]
 
 
@@ -37,13 +56,13 @@ def test_flips_are_the_files(name):
     """A foreign file's pulses carry their played B1: the flip is the nutation the file's samples play, pypulseq's
     sum of ``|signal| dt`` (an event's flip is ``gamma int |B1| dt``; a sinc's net on-resonance rotation is less, and
     the vector-Bloch route plays the lobes with their signs)."""
-    s = from_pulseq(DATA / f"{name}.seq")
+    s = from_pulseq(seq_path(name))
     assert all(e.envelope is not None for e in s.rf)
     np.testing.assert_allclose([e.flip_deg for e in s.rf], REF[f"{name}/nutation_pypulseq"], rtol=1e-6)
 
 
 def test_refocusing_phase_is_the_axis():
-    s = from_pulseq(DATA / "foreign_sinc_se.seq")
+    s = from_pulseq(seq_path("foreign_sinc_se"))
     assert s.rf[1].axis_deg == pytest.approx(90.0, abs=1e-3)              # the file writes the phase to its precision
 
 
@@ -56,5 +75,72 @@ def test_shape_decompression():
 
 
 def test_version_is_read():
-    f = read_seq(DATA / "foreign_sinc_se.seq")
+    f = read_seq(seq_path("foreign_sinc_se"))
     assert f.version[:2] >= (1, 4)
+
+
+@pytest.mark.parametrize("shape", [(1.0, 1.0, 1.0, 1.0), (0.5, 1.5, 1.5, 0.5)], ids=["block", "shaped"])
+def test_native_excitation_keeps_the_whole_pulse_and_starts_encoding_at_its_centre(shape):
+    mag = "\n".join(map(str, shape))
+    text = f"""[VERSION]
+major 1
+minor 5
+revision 0
+[DEFINITIONS]
+BlockDurationRaster 0.00001
+GradientRasterTime 0.00001
+RadiofrequencyRasterTime 0.00025
+[BLOCKS]
+1 110 1 1 0 0 0 0
+2 40 0 2 0 0 0 0
+3 40 0 3 0 0 0 0
+4 2810 0 0 0 0 0 0
+5 20 0 0 0 0 1 0
+[RF]
+1 250 1 2 0 500 100 0 0 0 0 e
+[TRAP]
+1 1000000 100 200 100 100
+2 1000000 100 200 100 0
+3 -1000000 100 200 100 0
+[ADC]
+1 20 10000 0 0 0 0 0 0
+[SHAPES]
+shape_id 1
+num_samples 4
+{mag}
+shape_id 2
+num_samples 4
+0
+0
+0
+0
+"""
+    seq = from_pulseq(text, readout_s=(0.0294, 0.0296))
+    pulse, = seq.rf
+    assert pulse.window == pytest.approx((0.0, 0.001), abs=1e-15)
+    assert pulse.flip_deg == pytest.approx(90.0)
+    assert seq.echo_idx * seq.dt == pytest.approx(0.030)
+    assert seq.readout_window == pytest.approx((0.0299, 0.0301))
+    assert np.any(seq.G[0, :50, 0])
+    assert not np.any(seq.G_eff[0, :50])
+
+    dt = 1e-5
+    lobe = np.r_[np.arange(10) / 10, np.ones(20), np.arange(10, 0, -1) / 10]
+    q = 2 * np.pi * 1e6 * dt * np.cumsum(np.r_[np.zeros(100), lobe, -lobe, 0.0])
+    assert seq.b()[0] == pytest.approx(dt * np.sum(q ** 2), rel=5e-8)
+    assert np.max(seq.G) == pytest.approx(1e6 / GAMMA_BAR)
+
+    # Exact constant-rate Bloch evolution of (transverse, longitudinal) on each RF raster interval.
+    # The static spin at the gradient origin accrues only RF rotation and T2 decay.
+    t2, step = 0.030, 0.00025
+    decay = 0.5 / t2
+    state = np.array([0.0, 1.0])
+    for magnitude in shape:
+        omega = 2 * np.pi * 250 * magnitude
+        nu = np.sqrt(omega ** 2 - decay ** 2)
+        generator = np.array([[-decay, omega], [-omega, decay]])
+        state = np.exp(-decay * step) * (np.cos(nu * step) * state + np.sin(nu * step) / nu * (generator @ state))
+    want = state[0] * np.exp(-(0.030 - 0.001) / t2)
+    walk = np.zeros((1, seq.echo_idx + 1, 3))
+    got = replay_bloch(walk, seq.dt, seq.G, seq.dt, seq.rf, T2=t2)
+    np.testing.assert_allclose(np.abs(got), want, rtol=2e-6, atol=0)
