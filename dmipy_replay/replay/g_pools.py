@@ -2,9 +2,8 @@
 
 A g request (:class:`~dmipy_replay.replay.g_menu.GRequest`) gives each fibre ``i`` (outer radius ``b_i``, fixed) a
 discrete distribution of its g-ratio, nodes ``(g_ij, w_ij)`` with ``sum_j w_ij = 1`` (:func:`~dmipy_replay.replay.
-g_menu.realise`; ``u = 1 - g^2``). The walked-water area is fixed with g. The menu reads that water, which may
-include permeable plain axons alongside the outside. Its field sources and their quartile masks refer to the
-sheathed fibres. Their sealed lumens and myelin change volume with g and are decoded bin by bin:
+g_menu.realise`; ``u = 1 - g^2``). The extra-axonal water does not change with g and is the menu read's. The lumen and
+the myelin water change volume with g, so they are decoded bin by bin:
 
 * **the pool shares** are the EXPECTED ones (:func:`expected_water`): the lumen water of fibre ``i`` is
   ``pi b_i^2 sum_j w_ij g_ij^2``, its myelin water ``WC pi b_i^2 sum_j w_ij (1 - g_ij^2)``, ``WC = d_w / d_s`` the

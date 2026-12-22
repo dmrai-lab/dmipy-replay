@@ -7,11 +7,12 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- The g-ratio menu reads outside water and water in plain axons with permeable membranes together. The
-  result names the walked water, lists its start pools and reports its standard error. Pool composition
-  includes the walked plain axons' area. The published limits were measured with impermeable walls and starts
-  outside, and are being measured again for exchanging water. An exchanging-water result carries this advisory
-  unless the pack records exchange measurements in `g_promise.provenance.exchange_measured`.
+- The g-ratio menu's limits were measured with impermeable walls and starts outside. It now refuses water that
+  can cross a wall, partial starts of exchanging water, and starts inside impermeable plain axons. Packs with
+  walker-specific permeabilities require a joint read because averaging those walkers without permeability weights
+  gives the signal of no single tissue. Release 0.3.4 had no g-ratio menu or `pools=` composition. The first menu
+  implementation counted unwalked plain-axon area as outside water in the voxel total. Composition now refuses
+  that case because it has no signal for the plain axons.
 - A plain `pack.replay(waveform)` may now return a different, less noisy value than in the last release. It uses
   the pack's declared symmetry when the read supports it. Check `result.estimator` to see which estimator ran
   and `result.se` for one standard error from that read's walkers. Pass `estimator="naive"` to get the previous

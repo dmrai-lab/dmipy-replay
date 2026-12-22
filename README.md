@@ -55,17 +55,15 @@ a floor requires the caller to supply `floor=`.
 ## The g-ratio menu
 
 `pack.replay_g_menu_voxels(...)` reads all walkers in a voxel as one water signal. The result gives the signal
-and its standard error per echo, names the water in `water`, and lists the pack's starting pool IDs in
-`start_pools`. Starts outside give `extra-axonal` water. Starts in plain axons whose permeable walls face the
-outside give `exchanging (outside and plain axons)` water. A start in myelin, a sheathed lumen or a plain axon
-with an impermeable wall raises `g_pool_not_decoded`. When `pools=` is supplied, the total combines the
-walked water, the decoded sealed lumens and the decoded myelin water by their water shares.
+and its standard error per echo, names the water as `extra-axonal`, and lists the pack's starting pool IDs in
+`start_pools`. The limits were measured with impermeable walls and starts outside. The menu refuses exchanging
+water (`g_limits_unmeasured`), a partial start of exchanging water (`g_partial_exchange_start`), and starts
+inside impermeable walls (`g_pool_not_decoded`). Packs with a permeability reference require a joint read
+(`g_read_needs_permeability`).
 
-The published limits of the g menu were measured with impermeable walls and starts outside, and are being
-measured again for exchanging water. The RPK header can record exchange measurements for its menu limits
-with the optional boolean `g_promise.provenance.exchange_measured`. Set it to `true` only when the limits
-were measured with exchange for the pack's walked water. For exchanging water, an absent or false value
-leaves this measurement advisory in `result.advisory`.
+With `pools=`, the total combines outside water, decoded sealed lumens and decoded myelin water by their water
+shares. A cell with unwalked plain axons raises `g_pool_composition_incomplete` because those axons contribute
+water that the composition cannot decode.
 
 ## The knobs
 

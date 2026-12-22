@@ -20,7 +20,7 @@ from dmipy_replay.replay import g_menu
 from dmipy_replay.replay.g_menu import (GNodes, GRequest, chi_eff_ppm, dephasing_t_ppm_ms, nearest_valid,
                                         quartile_edges, quartile_groups, realise, request_statistics, select_level,
                                         te_eff)
-from dmipy_replay.replay.g_read import _columns_phase, two_level
+from dmipy_replay.replay.g_read import two_level
 from dmipy_replay.replay.replay import ReplayPack
 from dmipy_replay.replay.weighted_field import (WeightedFieldRefused, descriptor, group_columns, salted_bucket_sign,
                                                 sketch_spec_grouped)
@@ -44,8 +44,10 @@ def arrays():
 
 
 @pytest.fixture(scope="module")
-def pack():
-    return read_rpk(DATA / "g_menu.rpk")
+def pack(ref):
+    path = DATA / "g_menu.rpk"
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == ref["pack_sha256"]
+    return read_rpk(path)
 
 
 @pytest.fixture(scope="module")
@@ -91,10 +93,6 @@ def check_voxel(r, v, rv, echo=-1):
     assert (r.n_walkers[v], r.n_subset[v]) == (rv["n_all"], rv["n_subset"])
 
 
-def test_the_fixture_is_the_frozen_bytes(ref):
-    assert hashlib.sha256((DATA / "g_menu.rpk").read_bytes()).hexdigest() == ref["pack_sha256"]
-
-
 @pytest.fixture(scope="module")
 def exchange_pack():
     path = DATA / "exchange.rpk"
@@ -102,102 +100,134 @@ def exchange_pack():
     return read_rpk(path)
 
 
-def _exchange_read(pack, ms, request):
-    seq = gre(ms * 1e-3, n_t=100 * ms + 1)
-    tissue = Tissue(chi_iso=1e-6)
-    voxel = np.zeros(pack.n_walkers, int)
-    read = pack.replay_g_menu_voxels(seq, voxel, n_voxels=1, request=request, tissue=tissue, scanner=7.0,
-                                     orientation=TRANSVERSE)
-    return read, seq, tissue
+def _small_menu_read(pack):
+    return pack.replay_g_menu_voxels(
+        gre(1e-3, n_t=101), np.zeros(pack.n_walkers, int), n_voxels=1,
+        request=GRequest([([0.73], [1.0])] * 4), tissue=Tissue(chi_iso=1e-6), scanner=7.0,
+        orientation=TRANSVERSE,
+    )
 
 
-@pytest.mark.parametrize(("ms", "level"), [(1, "A"), (2, "B"), (4, "C")])
-def test_exchange_menu_sums_all_walkers_and_their_standard_error(exchange_pack, ms, level):
-    req = GRequest([([0.72, 0.74], [0.5, 0.5])] * 4)
-    pack = exchange_pack
-    result, seq, tissue = _exchange_read(pack, ms, req)
-    assert result.level == level and result.served == "request"
-    assert result.water == "exchanging (outside and plain axons)"
-    assert result.start_pools == tuple(pack.meta["substrate"]["seeding"]["pools"])
-    assert result.advisory == ("The published limits of the g menu were measured with impermeable walls and starts "
-                               "outside, and are being measured again for exchanging water.")
-
-    plain = next(w for w in pack.meta["substrate"]["walls"] if w["inside_pool"] == result.start_pools[1])
-    surface = plain["surface"]["instances"]
-    distance = np.linalg.norm(pack.r0[:, :2] - np.asarray(surface["centers"][0])[:2], axis=1)
-    in_plain = distance < surface["radii"][0]
-    assert in_plain.any() and (~in_plain).any()
-
-    # There is one source at each endpoint of the radius range. Only its bucket in quartile 0 or 3 holds phase.
-    P = pack._prepare(seq, tissue=tissue, scanner=7.0, orientation=TRANSVERSE, compartment=None,
-                      read=dict(tol=None, K=None, modes=None))
-    u_walk = 1 - 0.75 ** 2
-    host = np.asarray(pack._walker_phases(P, seq), np.float64)[:, 0] / u_walk
-    _, dense = _columns_phase(pack, P, seq, 0, u_walk)
-    _, sparse = _columns_phase(pack, P, seq, 1, u_walk)
-    keys = pack.arrays["weighted_field_g1_keys"]
-    buckets, _ = salted_bucket_sign(keys, np.arange(2), 4, rule="salted-hash/2")
-    rows = np.arange(pack.n_walkers)
-    p2 = sparse[rows[:, None], buckets + [0, 12]] ** 2
-    u = 1 - np.array([0.72, 0.74]) ** 2
-    basis = np.polynomial.legendre.legvander([-1.0, 1.0], 5)
-    coef = np.linalg.lstsq(basis, np.repeat(u.mean(), 2), rcond=None)[0]
-    phase = coef[0] * host + np.column_stack((dense, sparse[:, 16:])) @ coef[1:]
-    spread = 0.5 * u.var() * p2
-    walkers = np.exp(1j * phase - np.sum(spread + spread ** 2 / 4, axis=1)) / result.attenuation[0][1]
-    expected = walkers.mean()
-    assert abs(expected - walkers[~in_plain].mean()) > 1e-6
-    np.testing.assert_allclose(result[0], expected, rtol=1e-13)
-    np.testing.assert_allclose(result.se[0], np.std(walkers) / np.sqrt(len(walkers)), rtol=1e-12)
-    assert result.n_walkers[0] == result.n_subset[0] == pack.n_walkers
+def _plain_wall(meta):
+    walls = meta["substrate"]["walls"]
+    inside = {w["inside_pool"] for w in walls}
+    enclosing = {w["outside_pool"] for w in walls}
+    return next(w for w in walls if w["inside_pool"] not in enclosing and w["outside_pool"] not in inside)
 
 
-def test_exchange_read_refuses_a_request_outside_the_menu(exchange_pack):
-    result, _, _ = _exchange_read(exchange_pack, 4, GRequest([([0.55, 0.85], [0.5, 0.5])] * 4))
-    assert result.level == "C" and "max_spread" in result.crossed
-    assert result.value == {} and result.se == {} and result.advisory
-    with pytest.raises(ValueError, match="^g_request_outside_menu: "):
-        result[0]
+def _start_at(meta, side):
+    meta["substrate"]["seeding"]["pools"] = [_plain_wall(meta)[f"{side}_pool"]]
 
 
-@pytest.mark.parametrize("measured", [False, True])
-def test_only_exchange_measurement_removes_the_advisory(exchange_pack, measured):
-    edited = _edited(exchange_pack, lambda m: _promise(m)["provenance"].update(exchange_measured=measured))
-    result, _, _ = _exchange_read(edited, 1, GRequest([([0.73], [1.0])] * 4))
-    assert (result.advisory is None) is measured
+@pytest.mark.parametrize("record", ["channel", "header", "envelope"])
+def test_a_permeability_reference_is_refused(pack, ref, arrays, record):
+    path = DATA.parent / "seeded_reference" / "seeded_reference.rpk"
+    checksums = {name: digest for digest, name in map(str.split, path.with_name("SHA256SUMS").read_text().splitlines())}
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == checksums[path.name]
+    reference = read_rpk(path, allow_uncertified=True).meta
+
+    def add_reference(meta):
+        if record == "envelope":
+            meta["replay_envelope"]["permeability_weights"] = reference["replay_envelope"]["permeability_weights"]
+        else:
+            channel = reference["compression"]["channels"]["permeability_weights"]
+            meta["compression"]["channels"]["permeability_weights"] = (
+                channel if record == "channel" else {"header": channel["header"]}
+            )
+
+    edited = _edited(pack, add_reference)
+    with pytest.raises(WeightedFieldRefused, match="^g_read_needs_permeability: .*signal of no tissue"):
+        read(edited, ref, arrays, gate("fid4", ref), request(ref, "table"))
 
 
-@pytest.mark.parametrize(("starts", "permeability", "detail"), [
-    ((11, 12), 1e-4, None),
-    ((12,), 1e-4, None),
-    ((11, 12), 0.0, "impermeable wall; its water does not exchange"),
-    ((11, 13), 1e-4, "enclosed by a sheath"),
-    ((11, 14), 1e-4, "myelin"),
-])
-def test_single_sheathed_axon_and_plain_axon_start_pools(starts, permeability, detail):
-    def wall(inside, outside, rate):
-        return dict(inside_pool=inside, outside_pool=outside, permeability=dict(in_to_out=rate, out_to_in=rate))
+def test_exchanging_water_is_refused_before_judging_the_request(exchange_pack):
+    def relabel(meta):
+        sub = meta["substrate"]
+        ids = {pool["id"]: 23 - pool["id"] for pool in sub["pools"]}
+        for pool in sub["pools"]:
+            pool.update(id=ids[pool["id"]], name="water")
+        for wall in sub["walls"]:
+            wall.update(inside_pool=ids[wall["inside_pool"]], outside_pool=ids[wall["outside_pool"]], name="wall")
+        sub["walls"].reverse()
+        sub["seeding"]["pools"] = [ids[pool] for pool in sub["seeding"]["pools"]]
 
-    # Deliberately use pool IDs and wall order unrelated to the writer's conventions.
-    spec = dict(pools=[dict(id=p) for p in (13, 14, 12, 11)], seeding=dict(pools=starts),
-                walls=[wall(12, 11, permeability), wall(14, 11, 0.0), wall(13, 14, 0.0)])
-    if detail is None:
-        assert g_menu._check_pools({"substrate": spec}) == (starts, True, [])
-    else:
-        with pytest.raises(ValueError, match=f"^g_pool_not_decoded: .*{detail}"):
-            g_menu._check_pools({"substrate": spec})
+    with pytest.raises(WeightedFieldRefused, match="^g_limits_unmeasured: .*impermeable walls and starts outside"):
+        _small_menu_read(_edited(exchange_pack, relabel))
 
 
-def test_positive_wall_bound_cannot_hide_a_sealed_plain_axon(exchange_pack):
+def test_outside_starts_beside_a_permeable_axon_are_refused(exchange_pack):
+    edited = _edited(exchange_pack, lambda m: _start_at(m, "outside"))
+    with pytest.raises(WeightedFieldRefused, match="^g_partial_exchange_start: "):
+        _small_menu_read(edited)
+
+
+def test_plain_axon_starts_alone_are_refused(exchange_pack):
+    edited = _edited(exchange_pack, lambda m: _start_at(m, "inside"))
+    with pytest.raises(WeightedFieldRefused, match="^g_partial_exchange_start: "):
+        _small_menu_read(edited)
+
+
+def test_outside_starts_beside_a_permeable_sheath_are_refused(pack, ref, arrays):
+    def open_sheath(meta):
+        sub = meta["substrate"]
+        outside, = sub["seeding"]["pools"]
+        wall = next(w for w in sub["walls"] if w["outside_pool"] == outside)
+        wall["permeability"].update(in_to_out=1e-4, out_to_in=1e-4)
+
+    edited = _edited(pack, open_sheath)
+    with pytest.raises(WeightedFieldRefused, match="^g_limits_unmeasured: .*impermeable walls and starts outside"):
+        read(edited, ref, arrays, gate("fid4", ref), request(ref, "table"))
+
+
+def test_an_impermeable_plain_axon_start_is_outside_the_measured_scope(exchange_pack):
+    def seal_plain_axon(meta):
+        _start_at(meta, "inside")
+        _plain_wall(meta)["permeability"].update(in_to_out=0.0, out_to_in=0.0)
+
+    edited = _edited(exchange_pack, seal_plain_axon)
+    with pytest.raises(WeightedFieldRefused, match="^g_pool_not_decoded: .*outside the measured scope"):
+        _small_menu_read(edited)
+
+
+@pytest.mark.parametrize("direction", ["in_to_out", "out_to_in"])
+def test_a_one_way_wall_is_refused(exchange_pack, direction):
+    def close_one_way(meta):
+        _start_at(meta, "outside")
+        _plain_wall(meta)["permeability"][direction] = 0.0
+
+    edited = _edited(exchange_pack, close_one_way)
+    with pytest.raises(WeightedFieldRefused, match="^g_wall_one_way: .*only one direction"):
+        _small_menu_read(edited)
+
+
+def test_a_wall_without_an_outside_pool_is_refused(exchange_pack):
+    edited = _edited(exchange_pack, lambda m: _plain_wall(m).pop("outside_pool"))
+    with pytest.raises(WeightedFieldRefused, match="^g_wall_pool_missing: .*outside_pool"):
+        _small_menu_read(edited)
+
+
+def test_a_single_open_wall_instance_is_enough_to_refuse(exchange_pack):
     def seal_one_instance(meta):
-        wall = next(w for w in meta["substrate"]["walls"] if w["inside_pool"] == 3)
+        wall = _plain_wall(meta)
         for key in ("centers", "radii"):
             wall["surface"]["instances"][key] *= 2
         wall["permeability_table"] = dict(breakpoints=[], in_to_out=[[2e-4, 0.0]], out_to_in=[[2e-4, 0.0]])
 
     edited = _edited(exchange_pack, seal_one_instance)
-    with pytest.raises(ValueError, match="^g_pool_not_decoded: .*impermeable wall"):
-        _exchange_read(edited, 1, GRequest([([0.73], [1.0])] * 4))
+    with pytest.raises(WeightedFieldRefused, match="^g_limits_unmeasured: "):
+        _small_menu_read(edited)
+
+
+def test_opposite_one_way_instances_do_not_make_a_two_way_wall(exchange_pack):
+    def split_directions(meta):
+        wall = _plain_wall(meta)
+        for key in ("centers", "radii"):
+            wall["surface"]["instances"][key] *= 2
+        rate = wall["permeability"]["in_to_out"]
+        wall["permeability_table"] = dict(breakpoints=[], in_to_out=[[rate, 0.0]], out_to_in=[[0.0, rate]])
+
+    with pytest.raises(WeightedFieldRefused, match="^g_wall_one_way: "):
+        _small_menu_read(_edited(exchange_pack, split_directions))
 
 
 # ---- the layout ----------------------------------------------------------------------------------------------------
@@ -512,7 +542,7 @@ def test_accept_nearest_serves_the_nearest_and_records_it(pack, ref, arrays, rad
 def test_a_served_request_inside_the_limits_carries_no_nearest(pack, ref, arrays):
     r = read(pack, ref, arrays, gate("se4", ref), request(ref, "steps"), accept_nearest=True)
     assert r.served == "request" and r.nearest is None and r.report is None and r.crossed == ()
-    assert r.water == "extra-axonal" and r.start_pools == (0,) and r.advisory is None
+    assert r.water == "extra-axonal" and r.start_pools == (0,)
 
 
 # ---- refusals by name ----------------------------------------------------------------------------------------------
@@ -547,7 +577,6 @@ READ_REFUSALS = {
     "g_promise_rule/unbounded": lambda m: _promise(m)["levels"][0].update(max_dephasing=None),
     "g_promise_rule/refused": lambda m: _promise(m)["refused"].update({"0": ["D"]}),
     "g_promise_rule/provenance": lambda m: _promise(m)["provenance"].pop("freeze_sha256"),
-    "g_promise_rule/exchange_measured": lambda m: _promise(m)["provenance"].update(exchange_measured="true"),
     "g_layout_edges": lambda m: _set_edges(m, [9.6e-7, 1.0914285714285714e-06, 1.25e-06]),
     "weighted_field_sketch_digest": lambda m: _weights(m)["sketch"].update(edges_sha256="0" * 64),
     "g_weights_digest": lambda m: _weights(m).update(sha256="0" * 64),

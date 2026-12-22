@@ -17,6 +17,7 @@ from dmipy_replay import Tissue, gre, mgre, read_rpk
 from dmipy_replay.replay import g_menu, g_pools as gp, reuse as ru, surface_read as sr
 from dmipy_replay.replay.g_menu import GNodes, GRequest
 from dmipy_replay.replay.g_pools import GPoolRefusal
+from dmipy_replay.replay.weighted_field import WeightedFieldRefused
 
 DATA = Path(__file__).parent / "data"
 MENU = DATA / "g_menu"
@@ -232,7 +233,9 @@ def menu():
     ref = json.loads((MENU / "reference.json").read_text())
     with np.load(MENU / "reference.npz") as z:
         voxel = z["voxel"]
-    pack = read_rpk(MENU / "g_menu.rpk")
+    path = MENU / "g_menu.rpk"
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == ref["pack_sha256"]
+    pack = read_rpk(path)
     b = np.asarray(pack.meta["compression"]["channels"]["susceptibility_grid"]["source"]["outer_radii"])
     return pack, ref, voxel, b
 
@@ -358,7 +361,7 @@ def test_a_pack_whose_walkers_start_in_a_lumen_is_still_refused(menu):
                                     scanner=ref["scanner_B0"], orientation=np.asarray(ref["rotation"]))
 
 
-def test_composition_includes_the_walked_plain_axon_area(tmp_path):
+def test_composition_refuses_unwalked_plain_axons(tmp_path):
     path = MENU / "exchange.rpk"
     assert hashlib.sha256(path.read_bytes()).hexdigest() == path.with_suffix(".rpk.sha256").read_text().strip()
     pack = read_rpk(path)
@@ -374,22 +377,11 @@ def test_composition_includes_the_walked_plain_axon_area(tmp_path):
                 scanner=7.0, orientation=np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]]),
                 pools=members, D_lumen=2e-9, D_water=2e-9)
     voxel = np.zeros(pack.n_walkers, int)
-    mixed = pack.replay_g_menu_voxels(seq, voxel, **args)
+    plain = next(w for w in spec["walls"] if w["permeability"]["in_to_out"] > 0)
+    spec["seeding"]["pools"] = [plain["outside_pool"]]
+    plain["permeability"].update(in_to_out=0.0, out_to_in=0.0)
 
-    plain_wall = next(w for w in spec["walls"] if w["inside_pool"] == mixed.start_pools[1])
-    plain_area = math.pi * plain_wall["surface"]["instances"]["radii"][0] ** 2
-    exchanging_area = cell_area - math.pi * np.dot(b, b)
-    outside_area = exchanging_area - plain_area
-
-    # Change just the declared starts to exercise the outside-only composition on the same decoded arrays.
-    outside = copy.copy(pack)
-    outside.meta = copy.deepcopy(pack.meta)
-    outside.meta["substrate"]["seeding"]["pools"] = [plain_wall["outside_pool"]]
-    outside_read = outside.replay_g_menu_voxels(seq, voxel, **args)
-    assert outside_read.water == "extra-axonal" and outside_read.advisory is None
-    for read, area in ((mixed, exchanging_area), (outside_read, outside_area)):
-        decoded = read.pools.pools
-        water = area + decoded.water
-        np.testing.assert_allclose(read.total[0], (area * read.value[0] + decoded.signal) / water, rtol=1e-14)
-        np.testing.assert_allclose(read.total_se[0], np.hypot(area * read.se[0], decoded.signal_se) / water, rtol=1e-14)
-    assert np.abs(mixed.total[0] - outside_read.total[0]).item() > 1e-5
+    outside = pack.replay_g_menu_voxels(seq, voxel, **{**args, "pools": None})
+    assert outside.served == "request" and outside.water == "extra-axonal" and 0 in outside.value
+    with pytest.raises(WeightedFieldRefused, match="^g_pool_composition_incomplete: .*unwalked plain-axon pools"):
+        pack.replay_g_menu_voxels(seq, voxel, **args)

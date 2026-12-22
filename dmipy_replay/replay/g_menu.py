@@ -22,7 +22,7 @@ quartile ``q``'s sources of ``Var[u_i]``; per walker, under the gate, every phas
 :func:`~dmipy_replay.replay.g_read.two_level` (``P0 + P1`` on every walker, the subset correction) with its standard
 error. A multi-echo acquisition is read echo by echo: echo ``k`` is the acquisition up to its ``k``-th readout.
 The Legendre moments and quartile masks are over the field sources. The voxel estimator uses all the stored walkers
-of each voxel, with the same uniform spin-weight requirement for outside-only and exchanging-water reads.
+of each voxel, with uniform spin weights.
 
 **The limits** (``g_promise``, rule ``g-promise/2``): levels ordered by ``max_dephasing``, each with the largest
 request statistics it serves (``null``: no limit at that level; the last level's ``max_dephasing`` ``null``:
@@ -52,14 +52,13 @@ The read of the g columns divides out the subtractive dither's attenuation of it
 The sealed-lumen and myelin water under a g request are decoded from the pack's pool members, never from walkers that
 start there (:mod:`~dmipy_replay.replay.g_pools`: per (fibre, bin) from the pore and surface ladders, at the expected
 pool shares, in the own and the neighbours' field with the neighbours' second moment). With ``pools=`` the read composes
-these signals with the walked-water signal by their water shares. Outside water and the water in plain axons whose
-permeable walls face the outside directly are read as one exchanging pool. Starts in a sheathed lumen, myelin, or
-a plain axon with an impermeable wall are refused (``g_pool_not_decoded``).
+these signals with the outside-water signal by their water shares. Composition requires that these signals account
+for all water, so it refuses cells with unwalked plain axons (``g_pool_composition_incomplete``).
 
-The published limits of the g menu were measured with impermeable walls and starts outside, and are being measured
-again for exchanging water. In the RPK's ``g_promise.provenance``, the optional boolean ``exchange_measured`` records
-whether the limits were measured with exchange for the pack's walked water. An exchanging-water read carries an
-advisory unless this is explicitly true.
+The published limits were measured with impermeable walls and starts outside. The menu refuses exchanging water
+(``g_limits_unmeasured``), including partial starts of the outside and plain-axon water
+(``g_partial_exchange_start``), and starts inside impermeable walls (``g_pool_not_decoded``). Packs with a
+permeability reference require a joint read (``g_read_needs_permeability``).
 """
 
 from __future__ import annotations
@@ -94,8 +93,6 @@ UNITS = {"max_dephasing": "T x ppm x ms", "max_shift": "g", "max_spread": "g", "
          "max_skew_u": "u^3"}
 LIMITS = ("max_shift", "max_spread", "max_unevenness", "max_skew_u")
 PROVENANCE = ("fit_seed", "test_seed", "freeze_sha256", "miss_rule", "worst_cell", "scope")
-EXCHANGE_ADVISORY = ("The published limits of the g menu were measured with impermeable walls and starts outside, "
-                     "and are being measured again for exchanging water.")
 G_MIN, G_MAX = 0.4, 1.0
 _W_ATOL = 1e-12                  # a histogram's weights sum to 1 within this
 _SAFE = 1e-12                    # a nearest-valid factor sits this far (relative) inside its bound, against rounding
@@ -467,8 +464,6 @@ def _promise(meta):
     provenance = promise.get("provenance")
     if not isinstance(provenance, dict) or any(k not in provenance for k in PROVENANCE):
         bad(f"provenance states {', '.join(PROVENANCE)}")
-    if "exchange_measured" in provenance and not isinstance(provenance["exchange_measured"], bool):
-        bad("provenance.exchange_measured must be a boolean")
     refused = promise.get("refused")
     if (not isinstance(refused, dict)
             or not all(isinstance(v, list) and all(n in names for n in v) for v in refused.values())):
@@ -515,50 +510,68 @@ def _layout(meta):
 
 
 def _permeable(wall):
-    """Whether every instance of the wall permits crossing during the walk."""
-    directions = ("in_to_out", "out_to_in")
+    """Whether any instance permits crossing, with a named refusal for a one-way opening."""
+    directions = ("out_to_in", "in_to_out")
     rates = wall.get("permeability")
+    where = f"wall between pools {wall['inside_pool']} and {wall['outside_pool']}"
     if not isinstance(rates, dict) or not all(_number(rates.get(k)) for k in directions):
-        _refuse("g_pool_not_decoded", f"start pool {wall['inside_pool']} requires the wall's "
-                "permeability.in_to_out and permeability.out_to_in")
+        _refuse("g_pool_not_decoded", f"{where} requires permeability.in_to_out and permeability.out_to_in")
     table = wall.get("permeability_table")
-    if table is not None:
+    if table is None:
+        inward, outward = (np.asarray(rates[k]) for k in directions)
+    else:
         if not isinstance(table, dict) or any(k not in table for k in directions):
-            _refuse("g_pool_not_decoded", f"start pool {wall['inside_pool']} requires the wall's "
-                    "permeability_table.in_to_out and permeability_table.out_to_in")
-        opened = (np.asarray(table["in_to_out"]) > 0) | (np.asarray(table["out_to_in"]) > 0)
-        return bool(np.any(opened, axis=0).all())
-    return rates["in_to_out"] > 0 or rates["out_to_in"] > 0
+            _refuse("g_pool_not_decoded", f"{where} requires permeability_table.in_to_out and "
+                    "permeability_table.out_to_in")
+        inward, outward = (np.asarray(table[k]) for k in directions)
+    if np.any((inward > 0) != (outward > 0)):
+        _refuse("g_wall_one_way", f"{where} permits crossing in only one direction")
+    return bool(np.any(inward > 0))
 
 
-def _check_pools(meta):
-    """Return the start pools, whether they include plain axons, and the unwalked outer walls besides sheaths."""
+def _check_pools(meta, *, compose):
+    """Check the menu's measurement scope against the walls and return the outside start pools."""
     sub = meta.get("substrate") or {}
-    seeded = tuple(sorted(set((sub.get("seeding") or {}).get("pools") or ())))
+    seeded = set((sub.get("seeding") or {}).get("pools") or ())
     walls = sub.get("walls") or ()
+    for wall in walls:
+        for key in ("inside_pool", "outside_pool"):
+            if key not in wall:
+                _refuse("g_wall_pool_missing", f"wall {wall.get('name')!r} is missing {key}")
     inside = {w["inside_pool"] for w in walls}
     enclosing = {w["outside_pool"] for w in walls}
     defined = {p["id"] for p in sub.get("pools") or ()}
     outside = (defined & enclosing) - inside
-    if not seeded or not set(seeded) <= outside | inside:
-        _refuse("g_pool_not_decoded", f"the walls must identify the pack's start pools; got {seeded}")
+    if not seeded or not seeded <= outside | inside:
+        _refuse("g_pool_not_decoded", f"the walls must identify the pack's start pools; got {sorted(seeded)}")
 
-    unwalked = []
-    exchanging = False
+    plain = set()
+    exchange = False
+    partial = set()
     for wall in walls:
-        pool = wall["inside_pool"]
-        plain = wall["outside_pool"] in outside and pool not in enclosing
-        if pool not in seeded:
-            if plain:
-                unwalked.append(wall)
-            continue
-        if not plain:
-            _refuse("g_pool_not_decoded", f"start pool {pool} is enclosed by a sheath, or is myelin; "
-                    "the menu requires an outside start or a plain axon facing the outside")
-        if not _permeable(wall):
-            _refuse("g_pool_not_decoded", f"start pool {pool} has an impermeable wall; its water does not exchange")
-        exchanging = True
-    return seeded, exchanging, unwalked
+        inner, outer = wall["inside_pool"], wall["outside_pool"]
+        is_plain = outer in outside and inner not in enclosing
+        if is_plain:
+            plain.add(inner)
+        pair = {inner, outer}
+        if seeded & pair and _permeable(wall):
+            exchange = True
+            if is_plain and pair - seeded:
+                partial.update(pair)
+    if partial:
+        _refuse("g_partial_exchange_start", f"start pools {sorted(seeded)} cover only part of the exchanging water "
+                f"in pools {sorted(partial)}. The g menu limits were measured with impermeable walls and starts outside")
+    if exchange:
+        _refuse("g_limits_unmeasured", "the g menu limits were measured with impermeable walls and starts outside")
+    if seeded & plain:
+        _refuse("g_pool_not_decoded", f"plain-axon start pools {sorted(seeded & plain)} are outside the measured "
+                "scope of the g menu limits, which used starts outside and impermeable walls")
+    if seeded & inside:
+        _refuse("g_pool_not_decoded", f"start pools {sorted(seeded & inside)} are enclosed by a sheath or are myelin")
+    if compose and plain:
+        _refuse("g_pool_composition_incomplete", f"unwalked plain-axon pools {sorted(plain)} contribute water that "
+                "the voxel composition does not decode")
+    return tuple(sorted(seeded))
 
 
 def _echo_sequences(waveform):
@@ -652,8 +665,7 @@ class GMenuVoxels:
     one entry per echo) and ``total[v]`` the voxel's three signals composed by their water: ``(A_w value[v] + lumen
     signal + myelin signal) / (A_w + lumen water + myelin water)``, ``A_w`` the area of the walked water.
     ``total_se[v]`` combines the water-weighted standard errors of the independent pools in quadrature.
-    ``water`` names the walked water, ``start_pools`` gives its pool IDs, and ``advisory`` describes the measurement
-    scope of the published limits on an exchanging-water read whose promise lacks exchange measurements."""
+    ``water`` names the outside water and ``start_pools`` gives its pool IDs."""
     level: str
     dephasing_t_ppm_ms: float
     chi_eff_ppm: float
@@ -675,7 +687,6 @@ class GMenuVoxels:
     n_subset: dict
     water: str
     start_pools: tuple[int, ...]
-    advisory: str | None
     refused: tuple = field(default=())
     attenuation: tuple = ()
     uncorrected: dict = field(default_factory=dict)
@@ -706,14 +717,18 @@ def replay_g_menu_voxels(pack, waveform, voxel, *, n_voxels, request, tissue, sc
     :class:`~dmipy_replay.replay.g_pools.GPoolMembers`, with the lumen and myelin water's diffusivities ``D_lumen``
     and ``D_water``) decodes the lumen and myelin-water pools of the served request from the pack's ladders and tables
     (:func:`~dmipy_replay.replay.g_pools.read_g_pools`) and composes the voxel (``total``)."""
+    meta = pack.meta
+    channels = (meta.get("compression") or {}).get("channels") or {}
+    envelope = meta.get("replay_envelope") or {}
+    if "permeability_weights" in channels or envelope.get("permeability_weights") is True:
+        _refuse("g_read_needs_permeability", "an unweighted g read on this pack averages over permeabilities "
+                "and is the signal of no tissue")
     if pools is not None:
         from .columnar import refuse_per_pool_read
-        refuse_per_pool_read(pack.meta)
-    promise = _promise(pack.meta)
-    b, x, u0, thresholds, q = _layout(pack.meta)
-    start_pools, exchanging, unwalked = _check_pools(pack.meta)
-    water = "exchanging (outside and plain axons)" if exchanging else "extra-axonal"
-    advisory = EXCHANGE_ADVISORY if exchanging and promise["provenance"].get("exchange_measured") is not True else None
+        refuse_per_pool_read(meta)
+    promise = _promise(meta)
+    b, x, u0, thresholds, q = _layout(meta)
+    start_pools = _check_pools(meta, compose=pools is not None)
     waveform, voxel, sub_rows, keys = _read_inputs(pack, waveform, voxel, n_voxels, tissue, thresholds)
     kind, t_eff = te_eff(waveform)
 
@@ -786,7 +801,7 @@ def replay_g_menu_voxels(pack, waveform, voxel, *, n_voxels, request, tissue, sc
         refused.extend(first_refused)                       # a voxel's refusal does not depend on the echo
         if pools is not None:
             pool_read, total_of = _pools(pools, pack.meta, P_all, echoes, nearest if served == "nearest" else nodes,
-                                         coef, k2q, b, D_lumen, D_water, unwalked)
+                                         coef, k2q, b, D_lumen, D_water)
         for v in per_echo[0][0]:
             value[v] = np.array([e[0][v] for e in per_echo], np.complex128)
             se[v] = np.array([e[1][v] for e in per_echo], np.float64)
@@ -801,10 +816,10 @@ def replay_g_menu_voxels(pack, waveform, voxel, *, n_voxels, request, tissue, sc
                        report=report, conversion=conversion, coef=coef, k2q=k2q, value=value, se=se, n_walkers=n_all,
                        n_subset=n_sub, refused=tuple(sorted(refused, key=lambda r: r.voxel)),
                        attenuation=tuple(attenuation), uncorrected=uncorrected, pools=pool_read, total=total,
-                       total_se=total_se, water=water, start_pools=start_pools, advisory=advisory)
+                       total_se=total_se, water="extra-axonal", start_pools=start_pools)
 
 
-def _pools(members, meta, P, echoes, nodes, coef, k2q, b, D_lumen, D_water, unwalked):
+def _pools(members, meta, P, echoes, nodes, coef, k2q, b, D_lumen, D_water):
     """``(GPoolRead, total_of)``: the pool decode of the served nodes at every echo and the voxel's composition of a
     per-echo walked-water value with it."""
     from .g_pools import GPoolRefusal, read_g_pools
@@ -825,15 +840,7 @@ def _pools(members, meta, P, echoes, nodes, coef, k2q, b, D_lumen, D_water, unwa
     field = FieldSetting(float(P["B0"]), tuple(h / np.linalg.norm(h)), float(P["chi_iso"]), float(P["chi_aniso"]))
     read = read_g_pools(members, echoes, nodes, coef=coef, k2q=k2q, field=field, D_lumen=D_lumen, D_water=D_water,
                         b=b)
-    # Field sources contribute the sheaths' outer areas. Plain axons have no field-source column.
     walked_area = members.cell_area - math.pi * float(np.sum(b ** 2))
-    for wall in unwalked:
-        surface = wall["surface"]
-        if surface["kind"] != "cylinder":
-            raise GPoolRefusal("g_pool_members_invalid", "walked-water area requires cylindrical outer walls")
-        instances = surface.get("instances") or {}
-        radii = instances["radii"] if "radii" in instances else [surface["radius"]]
-        walked_area -= math.pi * float(np.sum(np.asarray(radii, np.float64) ** 2))
     if not walked_area > 0:
         raise GPoolRefusal("g_pool_members_invalid", f"the cell's area {members.cell_area!r} m^2 leaves no "
                                                      "walked water")

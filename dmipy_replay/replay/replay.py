@@ -1418,8 +1418,8 @@ class ReplayPack:
         """The g-ratio MENU read of a position-free ``request`` per voxel of the walk, off the released grouped
         g-channel layout of the pack's weighted field: per walker the request's Legendre lead and the four quartile
         sketches' Gaussian read with their Jensen term, per voxel the two-level mean with its standard error, one per
-        echo. The estimate uses all walked water, including starts in plain axons with permeable walls facing the
-        outside. The result names the water and lists the start pools. ``request`` is a
+        echo. The limits were measured with impermeable walls and starts outside. The result names the outside water
+        and lists the start pools. ``request`` is a
         :class:`~dmipy_replay.replay.g_menu.GRequest` (per outer-radius quartile a histogram of
         g, an optional drift) or a per-cylinder table, read only as its quartiles' histograms. The request is judged
         at the level of the pack's ``g_promise`` its dephasing selects; outside a limit it is refused by name with the
