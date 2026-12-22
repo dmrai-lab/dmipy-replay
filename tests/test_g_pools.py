@@ -405,18 +405,26 @@ def test_total_refuses_two_voxels_with_different_water_shares(tmp_path, menu, mo
         pack.replay_g_menu_voxels(seq, voxel, pools=members, D_lumen=2e-9, D_water=2e-9, **kw)
 
 
-@pytest.mark.parametrize("defect", ["crop", "assignment"])
+@pytest.mark.parametrize("defect", ["crop", "assignment", "smaller than the cell around every start"])
 def test_total_requires_whole_cell_coverage_and_assignments(tmp_path, whole_menu, defect):
     pack, ref, voxel, b = whole_menu
     meta = copy.deepcopy(pack.meta)
     if defect == "crop":
         meta["fidelity"]["per_voxel"]["grid"]["voxel_size_m"][0] /= 2
+    elif defect == "smaller than the cell around every start":        # as a walk seeded in a part of the cell
+        r0 = np.asarray(pack.r0, np.float64)
+        lo, hi = (np.asarray(meta["substrate"]["domain"][key], np.float64) for key in ("box_min", "box_max"))
+        low, high = lo.copy(), hi.copy()
+        low[0], high[0] = (lo[0] + r0[:, 0].min()) / 2, (hi[0] + r0[:, 0].max()) / 2
+        assert lo[0] < low[0] < r0[:, 0].min() and r0[:, 0].max() < high[0] < hi[0]
+        meta["fidelity"]["per_voxel"]["grid"] = Grid(shape=(1, 1, 1), voxel_size_m=high - low, origin_m=(high + low) / 2).to_meta()
     else:
         voxel = voxel.copy()
         voxel[0] = -1
     edited = ReplayPack(dict(pack.arrays), meta)
     pool_meta, root = _members(tmp_path, b)
-    with pytest.raises(WeightedFieldRefused, match="^g_pool_total_needs_whole_cell: "):
+    why = "Every walker must be assigned" if defect == "assignment" else "do not cover the walk's box"
+    with pytest.raises(WeightedFieldRefused, match=f"^g_pool_total_needs_whole_cell: .*{why}"):
         edited.replay_g_menu_voxels(gre(2e-3, n_t=2 * ref["n_t_per_ms"] + 1), voxel, n_voxels=1,
                                     request=np.asarray(ref["requests"]["table"]["table"]),
                                     tissue=Tissue(chi_iso=ref["chi_iso"]), scanner=ref["scanner_B0"],

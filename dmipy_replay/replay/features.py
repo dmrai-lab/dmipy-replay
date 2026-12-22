@@ -91,6 +91,9 @@ def _water_areas(header):
 
 def _missing_water_detail(header, missing):
     areas = _water_areas(header)
+    reused = {role for _, role in _REUSED_WATER.values()}
+    if areas is not None and not any(value > 0 for role, value in areas.items() if role not in reused):
+        areas = None                    # only the missing waters are stated: their sum is not the tissue's water
     detail = []
     for feature in missing:
         water, role = _REUSED_WATER[feature]

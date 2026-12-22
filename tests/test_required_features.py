@@ -104,6 +104,18 @@ def test_a_missing_water_area_is_reported_without_a_share():
     assert "%" not in exc.value.detail
 
 
+@pytest.mark.parametrize("required", [[FEATURE], [FEATURE, "myelin_water_reuse/1"]], ids=["lumens", "lumens and myelin"])
+def test_no_share_is_stated_when_the_header_lists_only_the_missing_water(required):
+    """The sum of the missing waters is not the tissue's water: a share of it would say 100 %."""
+    meta = {"requires": required, "start_pools": _water_records()}
+    pools = meta["start_pools"]["pools"]
+    pools[:] = [p for p in pools if p["role"] in ("sealed_pore_reused", "sheath_water_reused")]
+    assert len(pools) >= 2
+    with pytest.raises(FeatureRefusal, match=r"^tissue_water_missing: .*share is unavailable") as exc:
+        refuse_unsupported_features(meta, "host")
+    assert "%" not in exc.value.detail
+
+
 # ---------------------------------------------------------------------------------------------------------------- .rpk
 @pytest.fixture
 def certified(tmp_path):
