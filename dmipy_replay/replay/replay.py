@@ -720,6 +720,11 @@ class ReplayPack:
             raise IndexError(f"window {i} of a pack that stores {n}")
         if n == 1:
             return self
+        cut = (self.meta.get("provenance") or {}).get("window") or {}
+        if "index" not in cut and "t0" in cut and float(cut["t0"]) != 0.0:
+            raise ValueError(f"window_clocks_mixed: this pack was cut from a longer walk at {float(cut['t0']):g} s and then continued: "
+                             "the event times of its first windows are on that walk's clock and those of the continuation on this "
+                             "pack's, and the header does not say where one ends")
         meta = copy.deepcopy(self.meta, _host_dither.shared_records(self.meta))   # the read-only dither records shared
         wp = meta["walk_params"]
         T_seg = float(seg["T"])

@@ -104,8 +104,10 @@ the project follows [Semantic Versioning](https://semver.org/).
 - A relaxation read of a later window taken on its own (`pack.window(i)` with `i > 0`, or a pack that dmipy-sim cut from a
   longer walk at `t0 > 0`) applied no T1 or T2 to walkers whose pool is stored as events: it returned 1 where, for example,
   0.56 is exact. The whole pack and its first window were read correctly.
-- The default axial read's J0 is a table on numpy alone, exact to 1e-14 and as fast as SciPy's; `orbit.axial_orbit` no longer
+- The default axial read's J0 is a table on numpy alone, exact to 1e-14 for arguments up to 10,000; `orbit.axial_orbit` no longer
   needs the `pose` extra. The default read of 100,000 walkers in 64 directions takes about 1.5 times as long as the plain mean.
+- A pack that was cut from the middle of a longer walk and then continued is refused when its windows are read
+  (`window_clocks_mixed`): the event times of its parts are on two clocks. A pack cut from the start of a walk is not affected.
 
 - The analytic pose projection (`analytic_pose_response`) no longer reports a bound a kernel can exceed: a response
   sampled at finitely many poses cannot bound its own content between the samples, so the declared angular band and its `eps`
