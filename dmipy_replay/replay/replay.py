@@ -2813,7 +2813,7 @@ def _channel_weights(n_names, b0_dir, B0, chi_iso, chi_aniso):
     return W
 
 
-def _dither_attenuation(P, waveform):
+def _dither_attenuation(P, waveform, *, field_scale=None):
     """``A`` ``(n_w, n_meas)``, or ``(1, n_meas)`` where every walker is in one block: the attenuation of the prepared
     read ``P`` by the subtractive dither of the host positions and field it decodes
     (:mod:`~dmipy_replay.replay.host_dither`), or None when it decodes no dithered value. Per window, the position bands
@@ -2822,7 +2822,7 @@ def _dither_attenuation(P, waveform):
     weight of each channel, a linked channel's folded onto its source). The projections are the read's own
     (``P["projections"]``); each attenuation is the pack's form read once per block
     (:func:`~dmipy_replay.replay.dither.attenuation`), the windows' factors multiplied per block and each walker given
-    its block's product once."""
+    its block's product once. ``field_scale`` multiplies the field phase weight when a read uses a scaled host phase."""
     from .field import _susc_path_expanded_names, gate_projection, path_mode_count
     factors = []                                                       # (A_b (n_blocks, n_meas or 1), blocks or None)
     if P.get("W") is None and np.any(P["G_eff_wf"]):                               # the bands _band_phase reads
@@ -2840,6 +2840,8 @@ def _dither_attenuation(P, waveform):
         for seg, t0, T_s in P["windows"]:
             M = path_mode_count(seg.arrays, pm) if P.get("M_use") is None else int(P["M_use"])
             g = gate_projection(P.setdefault("projections", {}), waveform, T_s, M, t0=t0)
+            if field_scale is not None:
+                g = g * field_scale
             if pm.get("origin_dither"):
                 a = _host_dither.origin_field_attenuation(seg.arrays, pm["origin_dither"], g, W, names)
                 factors.append((a[:, None], None))

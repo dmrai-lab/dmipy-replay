@@ -19,6 +19,17 @@ and per voxel the two-level estimate ``S = mean_all exp(i (coef_0 M0 + coef_1 P1
 exp(i (coef_0 M0 + coef_1 P1))]``, its standard error from both levels and their covariance (the subset is a hash
 draw of the voxel's walkers): ``SE^2 = s_A^2 / N + s_D^2 / n + 2 c_AD / N``, population moments.
 
+**Host dither.** Let ``u0`` be the walked value of ``u``, and let ``w_{jck}`` be the host field's contraction weight
+for window ``j``, channel ``c`` and mode ``k``, including the gate and field direction. A linked channel with factor
+``f`` shares its source's error, so its contribution ``f w_link`` is added to ``w_src`` before computing attenuation.
+With independent uniform errors on ``[-step/2, step/2]`` in the stored coefficients, the host dither adds
+``sum(w_eff * error) / u0`` to ``M0``. Both levels contain ``M0`` only through ``i coef_0 M0``. The second moment
+``p2hat = sum Q_c^2`` and the Jensen term ``p2hat^2`` depend only on the separately stored sketch, so neither changes
+the host weights. Thus the expectation of either phase factor is its float-host value times the walker's attenuation
+``A = product sinc(coef_0 * w_eff * step / (2 u0))`` (here ``sinc(x) = sin(x) / x``). Divide both phase factors
+by their respective walkers' ``A`` before taking the subset difference or computing the standard error. The one gate
+has zero gradient, so no position bands are decoded.
+
 **Per unit u.** A sheath's outside field is proportional to ``b^2 - a^2 = b^2 u``, so every stored phase is the walked
 ``u`` times the phase the law weighs. The pack's walked ``u_i = 1 - (a_i / b_i)^2`` (its field source record) must be
 one number, which every phase is divided by; a pack walked at several g-ratios has no exact read and is refused
@@ -41,6 +52,8 @@ from hashlib import sha256
 
 import numpy as np
 
+from . import host_dither
+from .dither import check_floor
 from .weighted_field import (WeightedFieldRefused, decode_group, descriptor, group_columns, group_rows,
                              host_components, salted_bucket_sign, subset_selected)
 
@@ -324,6 +337,8 @@ def replay_g_law_voxels(pack, waveform, voxel, *, n_voxels, cell, tissue, scanne
     or surface term: the read is the field term of the gate), ``scanner`` its field, ``orientation`` the pose. The
     read is the module docstring's; a rule it relies on that the pack does not keep is refused by name, raised; a voxel
     the certificate does not serve the cell in is listed in ``refused`` and never computed."""
+    from .replay import _dither_attenuation
+
     law = _cell_law(cell)
     promise = _promise(pack.meta)
     b, x, u0, thresholds = _layout(pack.meta)
@@ -347,7 +362,9 @@ def replay_g_law_voxels(pack, waveform, voxel, *, n_voxels, cell, tissue, scanne
                           read=dict(tol=None, K=None, modes=None))
         if P["B0"] is None:
             _refuse("g_read_no_field", "this tissue and scanner give no field term, so no g-ratio is read")
-        M0 = np.asarray(pack._walker_phases(P, waveform), np.float64)[:, 0] / u0     # the host's total field phase
+        with host_dither.serving("ReplayPack.replay_g_law_voxels"):
+            M0 = np.asarray(pack._walker_phases(P, waveform), np.float64)[:, 0] / u0
+        attenuation = _dither_attenuation(P, waveform, field_scale=coef[0] / u0)
         _, dense = _columns_phase(pack, P, waveform, 0, u0)
         _, sparse = _columns_phase(pack, P, waveform, 1, u0)
         P1 = dense[:, 0]
@@ -357,6 +374,10 @@ def replay_g_law_voxels(pack, waveform, voxel, *, n_voxels, cell, tissue, scanne
         Q = np.where(held, Q, 0.0)
         base = np.exp(1j * (coef[0] * M0 + coef[1] * P1))
         log_s = law_log_terms(M0[sub_rows], np.column_stack([P1[sub_rows], Pk]), Q, coef, k2)
+        if attenuation is not None:
+            A = check_floor(attenuation[:, 0], what="the g read's host field")
+            base = base / A
+            log_s = log_s - np.log(np.broadcast_to(A, M0.shape)[sub_rows])
         value, se, n_all, n_sub = _voxel_reads(pack, voxel, sub_rows, serve, base, log_s, refused)
     return GLawVoxels(cell=cell, law=law, coef=coef, k2=k2, value=value, se=se, n_walkers=n_all, n_subset=n_sub,
                       refused=tuple(sorted(refused, key=lambda r: r.voxel)))

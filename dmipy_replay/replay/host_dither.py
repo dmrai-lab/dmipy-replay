@@ -27,8 +27,9 @@ times ``A_w = prod sinc(w step / 2)`` over the dithered values it reads (:mod:`~
 read's weight of each value. The read divides by ``A_w`` (:func:`~dmipy_replay.replay.dither.correct`), and refuses it by
 name below :data:`~dmipy_replay.replay.dither.ATTENUATION_FLOOR` (``dither_attenuation_too_strong``). Only a route that
 divides by ``A_w`` may decode a dithered pack (:func:`serving`): :meth:`~dmipy_replay.replay.replay.ReplayPack.replay`
-at one pose, :meth:`~dmipy_replay.replay.replay.ReplayPack.walker_signals` without the RF-aware route, the plan, and the
-decode-only reads of this module (:func:`decode_positions`, :func:`decode_position_coeffs`, :func:`decode_field`).
+at one pose, :meth:`~dmipy_replay.replay.replay.ReplayPack.walker_signals` without the RF-aware route,
+:meth:`~dmipy_replay.replay.replay.ReplayPack.replay_g_law_voxels`, the plan, and the decode-only reads of this module
+(:func:`decode_positions`, :func:`decode_position_coeffs`, :func:`decode_field`).
 Columnar images use the same walker signal read after resolving their rows to source shards.
 
 **Linked channels.** A field descriptor may store ``iso_P_{xx,yy,xy}`` alone and declare
@@ -422,8 +423,8 @@ def require_serving(what):
     if _SERVING.get() is None:
         raise HostCodingRefusal("host_dither_route", f"{what} of this pack are stored with subtractive dither "
                                 f"({FEATURE_HOST_DITHER}), and this route reads them without dividing by the dither's "
-                                "attenuation. Read the pack with ReplayPack.replay at one pose or ReplayPack.walker_signals "
-                                "without the RF-aware route; the other routes are not implemented for it")
+                                "attenuation. Use ReplayPack.replay at one pose, ReplayPack.walker_signals without the "
+                                "RF-aware route, or ReplayPack.replay_g_law_voxels for the g-law layout")
 
 
 def subtract(C, keys, steps, blocks, n_ch, K, lo, channel_index):

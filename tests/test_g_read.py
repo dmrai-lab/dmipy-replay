@@ -6,6 +6,7 @@ Frozen beside the pack: the writer's own decode of every group, the walk's float
 (``law_terms``, 8 salted buckets, moments P0..P5, the Jensen term) with the released sketch rule, run on per-source
 phases whose layout projections are the pack's columns -- per walker and per voxel."""
 import copy
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
@@ -13,8 +14,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from dmipy_replay import Tissue, gre, pgse, read_rpk
-from dmipy_replay.replay import g_read
+from dmipy_analytic.constants import GAMMA
+from dmipy_replay import ScannerLimits, Tissue, gre, pgse, read_rpk
+from dmipy_replay.replay import compression, g_read, host_dither
+from dmipy_replay.replay.dither import DitherRefusal
+from dmipy_replay.replay.field import CHANNEL_NAMES, contract, path_gate_projection, susc_path_coeffs
 from dmipy_replay.replay.g_read import law_coefficients, law_log_terms, layout_projections
 from dmipy_replay.replay.replay import ReplayPack
 from dmipy_replay.replay.weighted_field import (WeightedFieldRefused, decode_group, descriptor, group_columns,
@@ -250,3 +254,106 @@ def test_law_read_refuses_a_gradient(pack, ref, arrays):
     with pytest.raises(WeightedFieldRefused, match="^g_read_gradient: "):
         pack.replay_g_law_voxels(seq, arrays["voxel"], n_voxels=2, cell="SE 4 ms | 1 chi | A",
                                  tissue=Tissue(chi_iso=ref["chi_iso"]), scanner=ref["scanner_B0"])
+
+
+@pytest.fixture(scope="module")
+def linked_host():
+    path = DATA.parent / "host_dither" / "cell_dither_linked.rpk"
+    sums = dict(line.split()[::-1] for line in (path.parent / "SHA256SUMS").read_text().splitlines())
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == sums[path.name]
+    return _host_channel(read_rpk(path, allow_uncertified=True).meta)
+
+
+def _host_channel(meta):
+    return meta["compression"]["channels"]["susc_field_basis"]
+
+
+def _host_pack(pack, modes, names, *, coding=None, step=None, seed=None, linked=False):
+    """Replace the fixture's host modes while holding its g columns and walker rows fixed."""
+    meta = copy.deepcopy(pack.meta)
+    pm = _host_channel(meta)
+    pm.pop("container")
+    pm.update(channels=list(names), n_ch=len(names), bits=None, dtype="float64")
+    tensors = {k: v for k, v in pack.arrays.items() if not k.startswith("susc_path_")}
+    if coding is not None:
+        meta["requires"] = ["host_dither/1"]
+        record = dict(coding["dither"], runs=[[seed, 0, len(modes)]])
+        pm.update(bits=8, dtype="int8", dither=record)
+        if linked:
+            meta["requires"].append("linked_channels/1")
+            pm.update(linked=coding["linked"], linked_check=coding["linked_check"])
+        keys = host_dither.row_keys(record, len(modes), 0, "test field")
+        u = host_dither.stream(keys, *modes.shape[1:])
+        codes = np.rint(modes / step + u)
+        assert np.max(np.abs(codes)) < 127
+        tensors["susc_path_dct"] = codes.astype(np.int8)
+        tensors["susc_path_scale"] = np.full(modes.shape[1:], step)
+    else:
+        tensors["susc_path_dct"] = modes
+    return ReplayPack(tensors, meta)
+
+
+def _stored_host(pack):
+    pm = _host_channel(pack.meta)
+    modes, names = susc_path_coeffs(pack.arrays, pm)
+    return modes[:, [names.index(name) for name in pm["channels"]]], pm["channels"]
+
+
+def test_g_host_dither_mean_matches_float_host(pack, ref, arrays, linked_host):
+    modes, names = _stored_host(pack)
+    cell = "FID 4 ms | 1 chi | D"
+    expected = read(_host_pack(pack, modes, names), ref, arrays, cell)
+    # A coarse step attenuates this law's host phase by about 2%, with a different factor at unit weight.
+    samples = [read(_host_pack(pack, modes, names, coding=linked_host, step=0.0107, seed=int(seed)),
+                    ref, arrays, cell).value
+               for seed in np.random.default_rng(16).integers(0, 2**64, size=384, dtype=np.uint64)]
+    for voxel, target in expected.value.items():
+        draws = np.array([sample[voxel] for sample in samples])
+        for observed, want in ((draws.real, target.real), (draws.imag, target.imag)):
+            se = observed.std(ddof=1) / np.sqrt(len(observed))
+            assert abs(observed.mean() - want) < 4 * se
+
+
+def test_g_host_dither_folds_linked_channel_weights(pack, ref, arrays, linked_host, monkeypatch):
+    def forbid_positions(*args, **kwargs):
+        pytest.fail("the zero-gradient g read decoded position bands")
+
+    monkeypatch.setattr(compression, "read_position_coeffs", forbid_positions)
+    original, names = _stored_host(pack)
+    stored = linked_host["channels"]
+    modes = original[:, [names.index(name) for name in stored]]
+    step = 0.016
+    dithered = _host_pack(pack, modes, stored, coding=linked_host, step=step, seed=190, linked=True)
+
+    chi = ref["chi_iso"] / 4
+    b0 = ref["scanner_B0"]
+    axis = np.array([1., 1., 0.]) / np.sqrt(2)
+    scanner = replace(ScannerLimits.of("connectom"), field_T=b0, b0_axis=tuple(axis))
+    kw = dict(tissue=Tissue(chi_iso=chi, chi_aniso=-3 * chi), scanner=scanner, orientation=np.eye(3))
+    cell = "FID 4 ms | 1 chi | A"
+    corrected = read(dithered, ref, arrays, cell, **kw)
+
+    # Independent expansion and exact sinc product for the stored source plus its shared error.
+    u = host_dither.stream(dithered.arrays[host_dither.FIELD_KEY], *modes.shape[1:])
+    decoded = (dithered.arrays["susc_path_dct"] - u) * step
+    plain = _host_pack(pack, np.concatenate([decoded, -decoded / 6], axis=1), names)
+    raw = read(plain, ref, arrays, cell, **kw)
+    basis = np.eye(len(CHANNEL_NAMES))
+    weights = contract(basis, axis, B0=b0, chi_iso=chi, chi_aniso=-3 * chi)
+    sources = [CHANNEL_NAMES.index(name) for name in stored]
+    links = [CHANNEL_NAMES.index(name) for name in ("aniso_G_xx", "aniso_G_yy", "aniso_G_xy")]
+    effective = weights[sources] - weights[links] / 6
+    g = path_gate_projection(gate("fid", ref), ref["TE"], modes.shape[-1], t0=0.)
+    x = GAMMA * np.outer(effective, g) * step * corrected.coef[0] / (2 * ref["u_walk"])
+    attenuation = np.prod(np.sinc(x / np.pi))
+    for voxel in raw.value:
+        assert corrected[voxel] == pytest.approx(raw[voxel] / attenuation, rel=RTOL)
+        assert corrected.se[voxel] == pytest.approx(raw.se[voxel] / attenuation, rel=RTOL)
+
+
+def test_g_host_dither_refuses_below_the_floor(pack, ref, arrays, linked_host):
+    modes, names = _stored_host(pack)
+    coarse = _host_pack(pack, modes, names, coding=linked_host, step=0.028, seed=5)
+    with pytest.raises(DitherRefusal, match="^dither_attenuation_too_strong:") as err:
+        read(coarse, ref, arrays, "FID 4 ms | 1 chi | D")
+    assert err.value.name == "dither_attenuation_too_strong"
