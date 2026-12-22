@@ -4,8 +4,8 @@ Oracles: (1) each form against dense angle quadrature of ``exp(i n . M)`` over i
 an isolated cylinder (``tests/data/cylinder.rpk``) and on an isolated sphere (``tests/data/sphere.rpk``) against the
 exact matrix-method signal of dmipy-analytic, within the sampling error of the walkers plus the packs' stated
 truncation; (3) the phase vectors against the pack's own oblique-direction phases (the one band contraction).
-The J0 forms and the matrix-method oracles need scipy (the ``pose`` extra: the extras lane runs them); the sinc form
-and the plumbing run on numpy alone."""
+The matrix-method oracles need scipy (the ``pose`` extra: the extras lane runs them); both forms and the plumbing run on
+numpy alone."""
 import hashlib
 import subprocess
 import sys
@@ -65,7 +65,6 @@ def test_full_orbit_matches_sphere_quadrature():
 
 
 def test_axial_orbit_matches_azimuth_quadrature():
-    pytest.importorskip("scipy")
     rng = np.random.default_rng(2)
     M = _vectors(rng, [1e-9, 1e-3, 0.4, 1.0, 3.0, 9.0, 25.0, 80.0, 200.0, 300.0])
     for axis in ((0.0, 0.0, 1.0), tuple(np.array([2.0, -1.0, 2.0]) / 3.0)):
@@ -79,7 +78,7 @@ def test_default_axial_orbit_kernel_agrees_with_azimuth_quadrature():
     radii = np.array([0.0, 1e-6, 1.0, 2.4, 17.0, 31.999, 32.0, 32.001, 50.0, 100.0, 300.0])
     angles = np.arange(4096) * (2 * np.pi / 4096)
     expected = np.cos(radii[:, None] * np.cos(angles)).mean(axis=1)
-    np.testing.assert_allclose(orbit._numpy_j0(radii), expected, atol=1e-14, rtol=0)
+    np.testing.assert_allclose(orbit.j0(radii), expected, atol=1e-14, rtol=0)
 
 
 def test_axial_orbit_pieces_each_have_their_own_check():
@@ -140,18 +139,17 @@ def test_refusals():
         orbit.axial_orbit(np.zeros(3), 0.5)                                       # the axis has no default
 
 
-def test_the_j0_form_names_the_pose_extra_and_the_sinc_form_needs_no_scipy():
+def test_both_orbit_forms_need_numpy_alone():
     code = ("import sys\nsys.path.insert(0, %r)\n"
             "for m in ('scipy', 'scipy.special'):\n    sys.modules[m] = None\n"
             "import numpy as np\nfrom dmipy_replay.replay import orbit\n"
             "print(orbit.full_orbit(np.array([[3.0, 0, 0]]))[0])\n"
-            "try:\n    orbit.axial_orbit(np.zeros(3), 0.5, axis=(0, 0, 1))\nexcept ImportError as e:\n    print(e)\n"
+            "print(orbit.axial_orbit(np.array([3.0, 0, 0]), np.pi / 2, axis=(0, 0, 1)).real)\n"
             % str(ROOT))
     r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
-    first, second = r.stdout.strip().splitlines()
-    assert abs(float(first) - np.sin(3.0) / 3.0) < 1e-16
-    assert "pip install 'dmipy-replay[pose]'" in second
+    first, second = map(float, r.stdout.split())
+    assert abs(first - np.sin(3.0) / 3.0) < 1e-16 and abs(second - -0.2600519549019334) < 1e-15
 
 
 # ---------------------------------------------------------------- the plug-in: the pack's one band contraction

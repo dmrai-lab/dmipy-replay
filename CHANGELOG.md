@@ -83,8 +83,8 @@ the project follows [Semantic Versioning](https://semver.org/).
 - A relaxation read of a later window taken on its own (`pack.window(i)` with `i > 0`, or a pack that dmipy-sim cut from a
   longer walk at `t0 > 0`) applied no T1 or T2 to walkers whose pool is stored as events: it returned 1 where, for example,
   0.56 is exact. The whole pack and its first window were read correctly.
-- The default axial read evaluates `scipy.special.j0` where SciPy is installed and the 32-point quadrature otherwise; the two
-  agree to 1e-14 absolute (2e-15 measured), and SciPy's is about thirteen times faster on a large read.
+- The default axial read's J0 is a table on numpy alone, exact to 1e-14 and as fast as SciPy's; `orbit.axial_orbit` no longer
+  needs the `pose` extra. The default read of 100,000 walkers in 64 directions takes about 1.5 times as long as the plain mean.
 
 - The analytic pose projection (`analytic_pose_response`) no longer reports a bound a kernel can exceed: a response
   sampled at finitely many poses cannot bound its own content between the samples, so the declared angular band and its `eps`
@@ -169,8 +169,8 @@ the project follows [Semantic Versioning](https://semver.org/).
   walkers' phase vectors `M`, which `phase_vectors(pack, build, bvalues)` forms from `ReplayPack.walker_phases` (the one
   band contraction) at the three coordinate directions. The mean over walkers of the average has the expectation of the
   mean over walkers of `exp(i n . M)` at one direction, with less variance. `tools/measure_orbit_variance.py` measures
-  the saving on an isolated sphere and cylinder; `tools/make_orbit_packs.py` walks them. The J0 form needs scipy (the
-  `pose` extra); the sinc form needs numpy alone. `phase_vectors` serves the gradient term only: a read that carries a
+  the saving on an isolated sphere and cylinder; `tools/make_orbit_packs.py` walks them. Both forms need numpy
+  alone. `phase_vectors` serves the gradient term only: a read that carries a
   susceptibility-field term (`ReplayPack.field_term_active`, e.g. an unrefocused gradient echo with a tissue chi and a
   scanner B0) is refused by name, because that term is the same for every direction and `n . M` would count it `sum(n)` times.
 - `mde(directions, delta, Delta, mixing_times, *, G=None, bvalues=None, dt, slew_rate=np.inf, timing=None, TE=None)`:

@@ -9,15 +9,14 @@ plain mean where it does not. These tests pin what decides it:
 * pack spin weights that vary within a pool are not orbit-averaged, and the plan says why (M2);
 * a walker mask is never averaged by default; the rows of a protocol of several sequences keep each their own value,
   ``.se``, ``.cutoff_error``, plan and estimator (M4);
-* ``scipy.special.j0`` serves the axial read where SciPy is installed, the quadrature else, within 1e-14 (M3).
+* the axial read's J0 is exact to 1e-14, 1 at zero, and needs numpy alone (M3).
 
 The fixtures are the committed ``cylinder.rpk`` and ``sphere.rpk`` (sha256 checked). Each assertion on a row compares the
 mixed call with the same rows read alone, on rows that differ, so a swapped or shared value cannot pass.
 """
 import dataclasses
 import hashlib
-import sys
-import types
+import math
 from pathlib import Path
 
 import numpy as np
@@ -265,34 +264,15 @@ def test_a_protocol_of_sequences_that_choose_different_estimators_names_each():
 
 # ------------------------------------------------------------------------------------ M3: the cost of J0
 
-def test_the_quadrature_j0_agrees_with_scipys_within_1e_14_across_its_join():
-    special = pytest.importorskip("scipy.special")
-    x = np.concatenate([np.linspace(0.0, 400.0, 100001), [31.999999, 32.0, 32.000001],
-                        np.random.default_rng(0).uniform(0.0, 2000.0, 50000)])
-    assert np.max(np.abs(orbit._numpy_j0(x) - special.j0(x))) < 1e-14
-
-
-def test_j0_is_scipys_where_scipy_is_installed_and_the_quadrature_else(monkeypatch):
-    fake = types.SimpleNamespace(j0=lambda x: "scipy's")
-    monkeypatch.setitem(sys.modules, "scipy", types.ModuleType("scipy"))
-    monkeypatch.setitem(sys.modules, "scipy.special", fake)
-    assert orbit._default_j0() is fake.j0
-    monkeypatch.setitem(sys.modules, "scipy.special", None)   # an import that fails
-    assert orbit._default_j0() is orbit._numpy_j0
-
-
-def test_the_default_axial_read_uses_the_j0_that_default_j0_names(monkeypatch):
-    pack = pack_of("cylinder.rpk")
-    seq = pgse(oblique(3), 3e9)
-    calls = []
-
-    def counting(x):
-        calls.append(np.shape(x))
-        return orbit._numpy_j0(x)
-    monkeypatch.setattr(orbit, "_default_j0", lambda: counting)
-    got = pack.replay(seq, complex_signal=True, K=pack.K)
-    assert got.estimator == "axial-orbit" and len(calls) == 1
-    assert calls[0] == (pack.n_walkers, 3)
+def test_j0_is_the_circles_mean_to_1e_14_on_both_sides_of_its_join():
+    # The mean of cos(x cos(angle)) over 16384 points of the circle, summed without rounding, against the function.
+    nodes = np.cos((np.arange(4096) + 0.5) * np.pi / 8192)
+    inside = np.random.default_rng(0).uniform(0.0, 32.0, 200)
+    x = np.concatenate([[1e-9, 2.404825557695773, 31.999999999999996, 32.0, 32.00000000000001, 57.3, 1234.5], inside])
+    want = np.array([math.fsum(np.cos(v * nodes)) / nodes.size for v in x])
+    assert np.max(np.abs(orbit.j0(x) - want)) < 1e-14
+    np.testing.assert_array_equal(orbit.j0(-x), orbit.j0(x))
+    assert orbit.j0(0.0) == 1.0 and np.isnan(orbit.j0(np.nan))
 
 
 def test_the_averaged_axial_read_holds_a_block_of_temporaries_and_equals_the_whole_array_form():
@@ -301,15 +281,15 @@ def test_the_averaged_axial_read_holds_a_block_of_temporaries_and_equals_the_who
     n, m = 5000, 64
     phase, cosine, sine = (rng.normal(size=(n, m)) for _ in range(3))
     field = rng.normal(size=(n, 1))
-    whole = orbit._axial_average(phase + field, np.hypot(cosine, sine), j0=orbit._numpy_j0)
+    whole = orbit._axial_average(phase + field, np.hypot(cosine, sine))
     for block in (1, 7, 4096, 10000):
         np.testing.assert_array_equal(
-            orbit._axial_average_blocked(phase, cosine, sine, field, j0=orbit._numpy_j0, block=block), whole)
+            orbit._axial_average_blocked(phase, cosine, sine, field, block=block), whole)
     np.testing.assert_array_equal(
-        orbit._axial_average_blocked(phase, cosine, sine, None, j0=orbit._numpy_j0),
-        orbit._axial_average(phase, np.hypot(cosine, sine), j0=orbit._numpy_j0))
+        orbit._axial_average_blocked(phase, cosine, sine, None),
+        orbit._axial_average(phase, np.hypot(cosine, sine)))
     tracemalloc.start()
-    orbit._axial_average_blocked(phase, cosine, sine, field, j0=orbit._numpy_j0, block=250)
+    orbit._axial_average_blocked(phase, cosine, sine, field, block=250)
     peak = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
     assert peak < 1.5 * n * m * 16                            # the result (complex128) plus a block; the whole-array form holds ~4 such arrays

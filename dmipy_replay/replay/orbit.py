@@ -66,10 +66,10 @@ ensemble mean is ``(ew[:, None] * E).sum(0) / w.sum()`` exactly as :meth:`~Repla
 
 The sinc is :func:`dmipy_replay.replay.dither._sinc` (``sin(x) / x``, 1 at 0); ``sin(x) / x`` is correct to roundoff
 down to the smallest ``x`` (``sin(x)`` returns ``x`` itself once ``x**2 / 6`` is below half an ulp), so no series is
-needed. J0 is scipy's (the ``pose`` extra, :func:`dmipy_replay._extras.need`: refused naming the extra where scipy is
-absent), accurate to roundoff at every argument.
+needed. J0 is :func:`j0`, to 1e-14 at every argument, with numpy alone.
 """
 import dataclasses
+import functools
 import math
 from typing import NamedTuple
 
@@ -77,7 +77,6 @@ import numpy as np
 
 from dmipy_analytic.constants import GAMMA
 
-from .._extras import need
 from .dither import _sinc
 from .field import CHANNEL_NAMES
 
@@ -304,10 +303,8 @@ def axial_orbit(M, polar_angle, *, axis):
     return _axial_average(np.cos(theta) * M_a, np.sin(theta) * M_perp)
 
 
-def _axial_average(phase, radius, *, j0=None):
+def _axial_average(phase, radius):
     """Average exp(i phase) over a sinusoidal phase modulation of amplitude radius."""
-    if j0 is None:
-        j0 = need("scipy.special").j0
     return np.exp(1j * phase) * j0(radius)
 
 
@@ -317,7 +314,7 @@ def _axial_average(phase, radius, *, j0=None):
 AXIAL_BLOCK = 8192
 
 
-def _axial_average_blocked(phase, cosine, sine, field, *, j0, block=None):
+def _axial_average_blocked(phase, cosine, sine, field, *, block=None):
     """``_axial_average(phase (+ field), hypot(cosine, sine))`` ``(n_w, n_meas)`` complex, formed ``block`` walkers at a
     time. Each element is the same operations as the whole-array form, so the result is bit for bit that one's.
     ``field`` is ``None`` or broadcasts against ``phase`` (``(n_w, 1)``)."""
@@ -326,50 +323,63 @@ def _axial_average_blocked(phase, cosine, sine, field, *, j0, block=None):
     for a in range(0, phase.shape[0], block):
         sl = slice(a, a + block)
         arg = phase[sl] if field is None else phase[sl] + field[sl]
-        out[sl] = _axial_average(arg, np.hypot(cosine[sl], sine[sl]), j0=j0)
+        out[sl] = _axial_average(arg, np.hypot(cosine[sl], sine[sl]))
     return out
 
 
-# The 32 midpoints of a quarter circle represent 128 equally spaced points on the full orbit by reflection.
-_J0_NODES = np.cos((np.arange(32) + 0.5) * (np.pi / 64))
+#: Below this argument J0 is read from a table, above it from its asymptotic series.
+_J0_JOIN = 32.0
+#: Cells of the table on ``[0, _J0_JOIN]`` and the degree of the polynomial in each.
+_J0_CELLS, _J0_DEGREE = 1024, 5
 
 
-def _default_j0():
-    """``scipy.special.j0`` where SciPy is installed (the ``pose`` extra), else :func:`_numpy_j0`. The two agree to
-    1e-14 absolute over every argument (the tests compare them on a grid that crosses the join at 32); SciPy's is about
-    twenty times cheaper on a large read."""
-    try:
-        from scipy.special import j0
-    except ImportError:
-        return _numpy_j0
-    return j0
+@functools.cache
+def _j0_table():
+    """The coefficients ``(_J0_DEGREE + 1, _J0_CELLS)`` of J0 per cell, in the cell's coordinate on ``[-1, 1]``, highest degree
+    last: the interpolation at the Chebyshev points of :func:`_j0_quadrature`. A cell is 1/32 wide, so the interpolation's
+    remainder, ``(1/64)**6 / (6! 2**5)`` times a derivative of at most 1, is below 1e-15."""
+    half = _J0_JOIN / _J0_CELLS / 2
+    points = np.cos((np.arange(_J0_DEGREE + 1) + 0.5) * np.pi / (_J0_DEGREE + 1))
+    values = _j0_quadrature((2 * np.arange(_J0_CELLS)[:, None] + 1 + points) * half)
+    table = np.linalg.solve(np.vander(points, increasing=True), values.T)
+    table[0, 0] = 1.0 + functools.reduce(lambda out, c: c - out, table[:0:-1, 0], 0.0)   # J0(0) = 1 exactly; u = -1 there
+    return table
 
 
-def _numpy_j0(radius):
-    """J0 for the default replay without importing the optional SciPy extra.
+def _j0_quadrature(x):
+    """J0 for ``0 <= x <= _J0_JOIN``: the periodic cosine integrated on 128 points of the circle, 32 by reflection. Its first
+    alias is of order 128, whose Fourier coefficient is bounded by ``(x / 2)**128 / 128!``."""
+    nodes = np.cos((np.arange(32) + 0.5) * (np.pi / 64))
+    return sum(np.cos(x * node) for node in nodes) / nodes.size
 
-    Up to 32 radians, integrate the periodic cosine on a 128-point grid. Its first alias is of order 128,
-    whose Fourier coefficient is bounded by (x / 2)**128 / 128!. Above 32 use the Hankel expansion through
-    order 18 in 1/x. At the join its first omitted term is below floating-point roundoff.
-    """
-    x = np.abs(np.asarray(radius, np.float64))
-    out = np.empty_like(x)
-    small = x <= 32.0
-    low = x[small]
-    quadrature = np.zeros_like(low)
-    for node in _J0_NODES:
-        quadrature += np.cos(low * node)
-    out[small] = quadrature / _J0_NODES.size
 
-    high = x[~small]
-    term = np.ones_like(high, dtype=np.complex128)
+def _j0_series(x):
+    """J0 for ``x > _J0_JOIN``: the Hankel expansion through order 18 in ``1 / x``. At the join its first omitted term is below
+    floating-point roundoff."""
+    term = np.ones_like(x, dtype=np.complex128)
     series = term.copy()
     for n in range(1, 19):
-        term *= (-(2 * n - 1)**2 * 1j / (8 * n)) / high
+        term *= (-(2 * n - 1)**2 * 1j / (8 * n)) / x
         series += term
     # Expand cos(x - pi/4) and sin(x - pi/4) to preserve argument reduction at large x.
-    c, s = np.cos(high), np.sin(high)
-    out[~small] = ((c + s) * series.real - (s - c) * series.imag) / (np.sqrt(np.pi) * np.sqrt(high))
+    c, s = np.cos(x), np.sin(x)
+    return ((c + s) * series.real - (s - c) * series.imag) / (np.sqrt(np.pi) * np.sqrt(x))
+
+
+def j0(x):
+    """The Bessel function J0 of ``|x|``, to 1e-14 absolute, with numpy alone."""
+    x = np.abs(np.asarray(x, np.float64))
+    low = x < _J0_JOIN
+    position = np.where(low, x, 0.0) * (_J0_CELLS / _J0_JOIN)
+    cell = position.astype(np.int32)
+    u = 2.0 * (position - cell) - 1.0
+    table = _j0_table()
+    out = table[-1].take(cell)
+    for coefficients in table[-2::-1]:
+        out = out * u + coefficients.take(cell)
+    if not low.all():
+        out = np.where(low, out, 0.0)
+        out[~low] = _j0_series(x[~low])
     return out
 
 
@@ -972,8 +982,7 @@ def axial_read(pack, build, bvalues, polar_angle, *, axis=None, compartment=None
     ``"uniform"`` (naming them and their scopes), then the pack's declared :func:`symmetry` must allow the average —
     ``axis`` defaults to the declared axis and an explicit axis must be parallel to it, both in the frame of the phase
     vectors (the stored frame, or the lab frame under ``orientation=``: :func:`read_axis`); a pack declaring no symmetry
-    is refused by name. ``build``, ``bvalues``, ``compartment`` and the read knobs are :func:`phase_split`'.
-    Needs scipy (the ``pose`` extra) for J0."""
+    is refused by name. ``build``, ``bvalues``, ``compartment`` and the read knobs are :func:`phase_split`'."""
     _check_orbit_selection(compartment, read, "axial_read")
     w, ew, M, Phi = phase_split(pack, build, bvalues, compartment=compartment, **read)
     b = np.asarray(bvalues, np.float64).reshape(-1)
