@@ -192,6 +192,27 @@ def test_study_chooses_the_estimator_per_row_of_an_acquisition():
     assert got.estimator == ((("full-orbit", "naive", "full-orbit"),),)
 
 
+@pytest.mark.parametrize("route", ["replay", "replay_bloch"])
+def test_echo_beyond_the_walk_is_refused_by_name(route):
+    from dmipy_replay.acquisition.rf import RFEvent
+
+    pack = pack_of("sphere.rpk")
+    duration = pack.T_window
+    seq = dr.ScannerSequence(np.zeros((1, 103, 3)), duration / 100, rf=[RFEvent(0, 90)], readout=(101,))
+    match = rf"echo_beyond_walk: echo time {101 * seq.dt:.9g} s exceeds the walk's duration {duration:.9g} s"
+    with pytest.raises(ValueError, match=match):
+        getattr(pack, route)(seq)
+
+
+@pytest.mark.parametrize("route", ["replay", "replay_bloch"])
+def test_dead_time_after_the_echo_can_extend_past_the_walk(route):
+    from dmipy_replay.acquisition.rf import RFEvent
+
+    pack = pack_of("sphere.rpk")
+    seq = dr.ScannerSequence(np.zeros((1, 103, 3)), pack.T_window / 100, rf=[RFEvent(0, 90)], readout=(100,))
+    np.testing.assert_allclose(getattr(pack, route)(seq), 1.0, rtol=0, atol=1e-12)
+
+
 def test_the_odf_route_averages_its_collinear_rows_and_leaves_the_others_to_the_pose_expansion():
     pytest.importorskip("scipy")                              # the pose expansion is the pose extra's
     pack = pack_of("cylinder.rpk")

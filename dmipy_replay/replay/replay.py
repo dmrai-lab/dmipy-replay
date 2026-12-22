@@ -764,6 +764,13 @@ class ReplayPack:
         if reach > present:
             raise ValueError(f"this acquisition reaches window {reach - 1}; load windows=range({reach})")
 
+    def _assert_echo_within_walk(self, waveform):
+        if isinstance(waveform, ScannerSequence):
+            echo = max(waveform.readout) * waveform.dt
+            duration = self.T_window * self.n_windows
+            if echo > duration * (1.0 + 1e-12):
+                raise ValueError(f"echo_beyond_walk: echo time {echo:.9g} s exceeds the walk's duration {duration:.9g} s")
+
     @property
     def rho2_over_D_max(self):
         """The largest ``rho2 / D`` the contact tier serves (``replay_envelope.tissue.rho2_over_D_max``, RPK.md 8.7), or
@@ -1262,6 +1269,7 @@ class ReplayPack:
             return view.replay(waveform, tissue=tissue, scanner=scanner, orientation=orientation,
                                compartment=compartment, complex_signal=complex_signal, tol=tol, K=K, modes=modes,
                                T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b, estimator=estimator)
+        self._assert_echo_within_walk(waveform)
         from .fod import FOD
 
         dist = self._as_distribution(orientation)
@@ -1726,6 +1734,7 @@ class ReplayPack:
         view = self._at_tissue(tissue)
         if view is not self:
             return view.replay_bloch(waveform, b1_scale=b1_scale, off_resonance_T=off_resonance_T, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment, complex_signal=complex_signal, per_walker=per_walker, crusher_seed=crusher_seed, backend=backend, T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b)
+        self._assert_echo_within_walk(waveform)
         if backend not in self.BLOCH_BACKENDS:
             raise ValueError(f"backend={backend!r}: this pack's propagators are {sorted(self.BLOCH_BACKENDS)}")
         _rb = self.BLOCH_BACKENDS[backend]()
