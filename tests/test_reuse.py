@@ -353,11 +353,11 @@ def test_a_lamellas_field_is_its_sheaths_own_and_its_neighbours_in_the_reference
 # ---- the voxel and the host -----------------------------------------------------------------------------------------
 
 def test_a_voxel_composes_its_parts_by_their_geometric_shares():
-    lum = ru.pool([ru.ObjectRead(np.array([0.5 + 0.1j]), *(np.array([x]) for x in (1e-3, 2e-3, 3e-3)), 2.0, 1e-4, 2e-4),
-                   ru.ObjectRead(np.array([0.7 + 0.0j]), *(np.array([x]) for x in (1e-3, 1e-3, 1e-3)), 1.0, 4e-4, 0.0)])
+    lum = ru.pool([ru.ObjectRead(np.array([0.5 + 0.1j]), *(np.array([x]) for x in (1e-3, 2e-3, 3e-3)), 2.0, 1e-4, 2e-4, np.zeros(1)),
+                   ru.ObjectRead(np.array([0.7 + 0.0j]), *(np.array([x]) for x in (1e-3, 1e-3, 1e-3)), 1.0, 4e-4, 0.0, np.zeros(1))])
     assert np.allclose(lum.value, (2 * (0.5 + 0.1j) + 0.7) / 3) and np.allclose(lum.se, (2 * 3e-3 + 1e-3) / 3)
     assert lum.weight == 3.0 and np.isclose(lum.err_max, 2e-4) and np.isclose(lum.rest, 4e-4 / 3)
-    mw = ru.pool([ru.ObjectRead(np.array([0.2 - 0.3j]), *(np.array([x]) for x in (1e-3, 1e-3, 5e-3)), 1.0, 1e-3, 1e-3)])
+    mw = ru.pool([ru.ObjectRead(np.array([0.2 - 0.3j]), *(np.array([x]) for x in (1e-3, 1e-3, 5e-3)), 1.0, 1e-3, 1e-3, np.zeros(1))])
     v = ru.compose_voxel((np.array([0.9 + 0.0j]), np.array([2e-3])), 6.0, lum, mw)
     assert np.allclose(v.value, (6 * 0.9 + 3 * lum.value + 1 * mw.value) / 10)
     assert np.allclose(v.se, np.sqrt((0.6 * 2e-3) ** 2 + (0.3 * lum.se) ** 2 + (0.1 * 5e-3) ** 2))
