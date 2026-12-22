@@ -556,7 +556,7 @@ def _check_pools(meta, *, compose):
         if is_plain:
             plain.add(inner)
         pair = {inner, outer}
-        if seeded & pair and _permeable(wall):
+        if _permeable(wall) and seeded & pair:
             exchange = True
             if is_plain and pair - seeded:
                 partial.update(pair)

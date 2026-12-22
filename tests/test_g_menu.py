@@ -204,6 +204,18 @@ def test_a_one_way_wall_is_refused(exchange_pack, direction):
         _small_menu_read(edited)
 
 
+def test_a_one_way_wall_inside_a_sheath_is_refused(pack, ref, arrays):
+    def open_one_way(meta):
+        sub = meta["substrate"]
+        enclosing = {w["outside_pool"] for w in sub["walls"]}
+        lumen_wall = next(w for w in sub["walls"] if w["outside_pool"] in enclosing - set(sub["seeding"]["pools"]))
+        lumen_wall["permeability"]["in_to_out"] = 1e-4
+
+    edited = _edited(pack, open_one_way)
+    with pytest.raises(WeightedFieldRefused, match="^g_wall_one_way: "):
+        read(edited, ref, arrays, gate("fid4", ref), request(ref, "table"))
+
+
 def test_a_wall_without_an_outside_pool_is_refused(exchange_pack):
     edited = _edited(exchange_pack, lambda m: _plain_wall(m).pop("outside_pool"))
     with pytest.raises(WeightedFieldRefused, match="^g_wall_pool_missing: .*outside_pool"):
