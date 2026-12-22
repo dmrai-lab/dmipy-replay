@@ -224,6 +224,19 @@ def test_position_dependent_weights_are_the_plain_weighted_mean_and_the_plan_say
 
 # ------------------------------------------------------------------------------------ M4: what is scattered back
 
+def test_the_weights_of_the_pool_that_is_read_decide_and_not_those_of_the_others():
+    pack = dr.read_rpk(DATA / "isolated_lumen.rpk", allow_uncertified=True)
+    pools = np.asarray(pack.arrays["comp_static"])
+    assert np.unique(pools).tolist() == [0, 1, 2]
+    # Constant in pool 0, in the ratio 3 : 1 in the two others.
+    pack = with_weights(pack, np.where((pools > 0) & (np.arange(pools.size) % 2 == 0), 3.0, 1.0))
+    T = float(pack.meta["walk_params"]["T_max"])
+    seq = dr.pgse(oblique(3), 0.2 * T, 0.5 * T, bvalues=np.full(3, 40.0), n_t=200)
+    constant, varying = (pack.replay(seq, compartment=pool) for pool in (0, 1))
+    assert getattr(constant.plan, "estimator_note", None) is None
+    assert "vary within pool 1 " in varying.plan.estimator_note
+
+
 def test_a_walker_mask_is_never_averaged_by_default():
     pack = pack_of("cylinder.rpk")
     mask = np.arange(pack.n_walkers) % 3 == 0

@@ -499,6 +499,17 @@ def test_a_block_end_shaped_comp_traj_is_refused_with_a_scalar_time_too():
         replay_bloch(traj, H, G, H, rf, T2=0.1, T1=1.0, comp_traj=np.zeros((1, n_t), int))
 
 
+def test_a_pack_cut_from_the_middle_of_a_walk_and_continued_is_refused():
+    # Its first windows keep the longer walk's event clock, its continuation is on the pack's own.
+    pack = dr.read_rpk(DATA / "windows.rpk", allow_uncertified=True)
+    assert pack.n_windows == 2
+    pack.meta["provenance"]["window"] = dict(t0=0.0)              # cut from the start: one clock
+    assert pack.window(1).meta["provenance"]["window"]["index"] == 1
+    pack.meta["provenance"]["window"] = dict(t0=0.00025)
+    with pytest.raises(ValueError, match="window_clocks_mixed"):
+        pack.window(0)
+
+
 @pytest.mark.parametrize("record", [dict(index=1), dict(t0=0.00025)], ids=["index", "opening"])
 def test_a_cut_window_places_its_events_by_its_index_or_its_opening(record):
     # Every walker changes pool a quarter into the window; the events are on the parent walk's clock.
