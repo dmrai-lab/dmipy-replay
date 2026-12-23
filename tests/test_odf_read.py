@@ -562,6 +562,147 @@ def test_the_balance_limit_follows_the_precision_and_the_length():
     assert balance_rtol(f32, 200) == pytest.approx(4 * np.finfo(f32).eps * np.sqrt(200), rel=1e-12)
 
 
+# ---------------------------------------------------------------- the plants the first round missed
+
+def _bound_setup():
+    """The synthetic free-axial read the bound plants are checked on: three walkers (radius and exponent
+    per walker), one oblique direction, a near-delta Watson density (no scipy: the large-kappa
+    constructor is the analytic limit)."""
+    radius = np.array([[0.0], [4.1], [17.0]])
+    exponent = np.array([[3.7], [5.1], [0.2]])
+    lmax = 36
+    fod = FOD.watson(1e12, lmax=lmax)
+    M = np.stack((radius, np.zeros_like(radius), np.zeros_like(radius)), axis=-1)
+    directions = np.array([[0.6, 0.0, 0.8]])
+    return radius, exponent, lmax, fod, M, directions, np.ones(3), np.ones(3)
+
+
+def _allowance_parts(radius, exponent, fod, w, ew, trunc_tol):
+    """The projection allowance re-derived from the stated formula, and the projection tolerance and
+    degree the read chooses: over the ODF's whole band, ``sum_l 8 (2l+1) H_w 2^-d sqrt(4 pi/(2l+1))
+    ||p_l||_2`` with ``H_w = exp(9 A/16 + 3 r/4)`` and ``d = 2n - 1 - l_odf`` the degree the ``n``-node
+    projection integrates exactly."""
+    l_odf = int(fod.lmax)
+    orders = np.arange(0, l_odf + 1, 2)
+    c = np.asarray(fod.coeffs, np.float64).reshape(-1)
+    p_norm = np.array([np.linalg.norm(c[harmonics.sh_block(int(l))]) for l in orders])
+    scale = np.sqrt(odfm.funk_hecke_scale(orders)) * p_norm
+    r = np.asarray(radius, np.float64).ravel()
+    A = np.asarray(exponent, np.float64).ravel()
+    log_H = (9.0 / 16.0) * A + (3.0 / 4.0) * r
+    ew2 = np.broadcast_to(np.asarray(ew, np.float64).reshape(-1, 1), (r.size, 1))
+    weight_ratio = float(np.abs(ew2).sum(axis=0).max()) / float(np.asarray(w, np.float64).sum())
+    projection_scale = float((2 * orders + 1) @ scale) * weight_ratio
+    projection_tol = min(1e-14, trunc_tol / (2 * max(projection_scale, 1.0)))
+    target = (np.log(8.0) + log_H.max() - np.log(projection_tol)) / np.log(2.0)
+    n = 2 * int(np.ceil((target + l_odf + 1) / 4))
+    degree = 2 * n - 1 - l_odf
+    allowance = 8.0 * 2.0 ** (-degree) * np.exp(log_H) * float((2 * orders + 1) @ scale)
+    return allowance.reshape(np.asarray(radius).shape), projection_tol, scale, orders
+
+
+def test_free_axial_bound_adds_the_projection_allowance():
+    """Plant: the error allowance not added to the returned bound. The returned per-walker bound is the
+    coefficient tail beyond the chosen order PLUS the projection allowance over the ODF's whole band;
+    re-derived here from the stated formulas, the added part must equal the allowance -- dropping it from
+    the returned bound fails here."""
+    radius, exponent, lmax, fod, M, directions, w, ew = _bound_setup()
+    trunc_tol = 1e-5
+    axis = np.array([0.0, 0.0, 1.0])
+    factors, bound, walker_bound, order = odfm._odf_factors(
+        M, axis, directions, fod.coeffs, lmax, w, ew, trunc_tol, axial_exponent=exponent)
+    allowance, projection_tol, scale, orders = _allowance_parts(radius, exponent, fod, w, ew, trunc_tol)
+    assert np.max(np.abs(allowance)) > 1e-15        # the allowance is really there to be added
+    radius_read = np.linalg.norm(np.cross(M, axis), axis=-1)
+    coeffs, _error = odfm._free_axial_coeffs(radius_read, exponent, lmax, projection_tol)
+    tail = np.abs(coeffs[::2]) * scale[:, None, None]
+    cum = np.cumsum(tail[::-1], axis=0)[::-1]
+    after = np.concatenate([cum[1:], np.zeros((1,) + tail.shape[1:])], axis=0)
+    i_star = int(np.flatnonzero(orders == order)[0])
+    added = walker_bound - after[i_star]
+    assert np.allclose(added, allowance, rtol=1e-6, atol=1e-18)
+
+
+def test_free_axial_allowance_matches_its_stated_formula():
+    """Plant: the allowance a thousand times too small. The per-order projection error
+    :func:`_free_axial_coeffs` returns is the docstring's ``8 (2l+1) H_w 2^-d`` with
+    ``H_w = exp(9A/16 + 3r/4)`` and ``d`` the projection degree; re-derived here at a stated projection
+    tolerance, the returned error must equal it order by order."""
+    radius, exponent, lmax, fod, M, directions, w, ew = _bound_setup()
+    projection_tol = 1e-14
+    coeffs, error = odfm._free_axial_coeffs(radius, exponent, lmax, projection_tol)
+    r = np.asarray(radius, np.float64).ravel()
+    A = np.asarray(exponent, np.float64).ravel()
+    log_H = (9.0 / 16.0) * A + (3.0 / 4.0) * r
+    target = (np.log(8.0) + log_H.max() - np.log(projection_tol)) / np.log(2.0)
+    n = 2 * int(np.ceil((target + lmax + 1) / 4))
+    degree = 2 * n - 1 - lmax
+    orders = np.arange(0, lmax + 1, 2)
+    want = np.zeros_like(error)
+    want[::2] = ((2 * orders + 1)[:, None, None] * 8.0 * 2.0 ** (-degree)
+                 * np.exp(log_H).reshape(1, *np.asarray(radius).shape))
+    assert np.all(error[1::2] == 0)
+    assert np.allclose(error, want, rtol=1e-12, atol=0.0)
+    assert np.max(np.abs(error)) > 0
+
+
+def _unbalanced_oblique():
+    """A collinear oblique waveform with a small but real net moment at the readout: 1e-4 T/m held for one
+    sample on top of balanced lobes -- about 2e-5 of the summed magnitude, above any storage rounding and
+    below the sequence's own coarser unbalanced gate."""
+    direction = np.array([0.3, -0.5, 0.8])
+    direction = direction / np.linalg.norm(direction)
+    profile = np.concatenate([np.full(10, 0.3), np.zeros(5), np.full(15, -0.2),
+                              np.full(1, 1e-4), np.zeros(1)])
+    G = (profile[:, None] * direction[None, :]).astype(np.float32)
+    return dr.ScannerSequence(G=G[None], dt=0.0005, family="gre")
+
+
+@pytest.mark.parametrize("estimator", ["axial-orbit", "odf"])
+def test_free_axial_refuses_a_gradient_that_does_not_balance(free_axial_cylinder, estimator):
+    """Plant: a gradient that does not balance. Its net moment is orders above the rounding any storage
+    type keeps, so it is refused by name at both estimators -- removing the balance check serves it and
+    fails here."""
+    from dmipy_replay.acquisition.scanner_sequence import balance_rtol
+
+    pack = free_axial_cylinder
+    seq = _unbalanced_oblique()
+    assert not seq.unbalanced                       # below the sequence's own coarser gate
+    z = np.asarray(seq.G, np.float64)[0, :seq.echo_idx, 2]
+    assert abs(z.sum()) / np.abs(z).sum() > balance_rtol(seq.G.dtype, seq.G.shape[1])
+    orientation = FOD.isotropic() if estimator == "odf" else None
+    with pytest.raises(ValueError, match="must balance at the readout"):
+        pack.replay(seq, estimator=estimator, orientation=orientation, axial_diffusion="free", tol=None)
+
+
+@pytest.mark.parametrize("estimator", ["axial-orbit", "odf"])
+def test_free_axial_refuses_a_gradient_at_the_readout(free_axial_cylinder, estimator):
+    """Plant: a gradient after the readout. A nonzero gradient AT the readout sample (the sequence ends
+    at its readout) is refused by name -- removing the check serves it and fails here -- while a gradient
+    played after a readout that ends earlier counts for nothing: the read is bit for bit the read of the
+    same waveform with a zero tail."""
+    pack = free_axial_cylinder
+    direction = np.array([0.3, -0.5, 0.8])
+    direction = direction / np.linalg.norm(direction)
+    lobes = np.concatenate([np.full(10, 0.3), np.zeros(5), np.full(15, -0.2)])   # balances at sample 30
+    at = np.concatenate([lobes, np.full(1, 0.05)])
+    seq_at = dr.ScannerSequence(G=(at[:, None] * direction[None, :]).astype(np.float32)[None],
+                                dt=0.0005, family="gre")
+    orientation = FOD.isotropic() if estimator == "odf" else None
+    read = dict(estimator=estimator, orientation=orientation, axial_diffusion="free", tol=None)
+    with pytest.raises(ValueError, match="zero gradient at and after the readout"):
+        pack.replay(seq_at, **read)
+    # a tail played past an earlier readout changes nothing
+    cut = np.concatenate([lobes, np.zeros(5)])
+    tail = np.concatenate([lobes, np.full(5, 0.05)])
+    seq_cut = dr.ScannerSequence(G=(cut[:, None] * direction[None, :]).astype(np.float32)[None],
+                                 dt=0.0005, family="gre", readout=(30,))
+    seq_tail = dr.ScannerSequence(G=(tail[:, None] * direction[None, :]).astype(np.float32)[None],
+                                  dt=0.0005, family="gre", readout=(30,))
+    np.testing.assert_array_equal(np.asarray(pack.replay(seq_tail, **read)),
+                                  np.asarray(pack.replay(seq_cut, **read)))
+
+
 @pytest.mark.parametrize(("tilt", "lobes"), [(0, 1), (0, 5), (1, 5), (10, 5)])
 def test_free_axial_orbit_matches_matrix_method(free_axial_cylinder, tilt, lobes):
     pytest.importorskip("scipy")
