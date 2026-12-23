@@ -917,3 +917,158 @@ def test_free_axial_refuses_an_active_field_by_name(estimator):
     with pytest.raises(ValueError, match="susceptibility-field term"):
         pack.replay(seq, estimator=estimator, orientation=orientation, axial_diffusion="free",
                     tissue=dr.Tissue(chi_iso=-1e-7), scanner=7.0, tol=None)
+
+
+# ---------------------------------------------------------------- tests of the free read itself
+
+def _square_pair(direction=(0.0, 0.0, 1.0), g=0.1, dt=0.0005, delta_samples=2, gap_samples=4):
+    """A pair of square gradient lobes along ``direction`` -- +g for ``delta_samples``, a gap, then -g --
+    whose running moment q is a trapezoid: the textbook PGSE pair, aligned to the sample grid so the held
+    gradient IS the waveform."""
+    n = 2 * delta_samples + gap_samples + 1
+    profile = np.zeros(n)
+    profile[:delta_samples] = g
+    profile[delta_samples + gap_samples:2 * delta_samples + gap_samples] = -g
+    d = np.asarray(direction, np.float64)
+    d = d / np.linalg.norm(d)
+    return dr.ScannerSequence(G=(profile[:, None] * d[None, :]).astype(np.float32)[None], dt=dt, family="gre")
+
+
+def _b_z_simpson(seq):
+    """gamma^2 int q_z^2 dt of the held z-gradient up to the readout, by Simpson's rule on each sample
+    (exact for the piecewise-linear q): an integration path independent of the reader's per-sample form."""
+    from dmipy_analytic.constants import GAMMA
+
+    g = np.asarray(seq.G_eff, np.float64)[0, :seq.echo_idx, 2]
+    dt = float(seq.dt)
+    q = np.concatenate([[0.0], np.cumsum(g) * dt])
+    q0, q1 = q[:-1], q[1:]
+    qmid = 0.5 * (q0 + q1)
+    return GAMMA ** 2 * (dt / 6.0) * np.sum(q0 ** 2 + 4.0 * qmid ** 2 + q1 ** 2)
+
+
+def test_free_axial_exponent_matches_the_trapezoid_pair_closed_form(free_axial_cylinder):
+    """Against the exact exponent of a trapezoid pair in closed form: the square-lobe pair's moment q is a
+    trapezoid, and its integral has the textbook closed form b = gamma^2 g^2 delta^2 (Delta - delta/3).
+    The read's exponent must equal D times it exactly -- the continuous-time integral, not a step sum."""
+    from dmipy_analytic.constants import GAMMA
+
+    pack = free_axial_cylinder
+    dt, delta_s, gap_s = 0.0005, 2, 4
+    seq = _square_pair(g=0.1, dt=dt, delta_samples=delta_s, gap_samples=gap_s)
+    g = float(np.asarray(seq.G, np.float64)[0, 0, 2])   # the stored (float32) lobe amplitude
+    delta, Delta = delta_s * dt, (delta_s + gap_s) * dt
+    b_closed = GAMMA ** 2 * g ** 2 * delta ** 2 * (Delta - delta / 3.0)
+    assert abs(_b_z_simpson(seq) - b_closed) < 1e-12 * b_closed     # the quadrature agrees with the closed form
+    P = pack._prepare(seq, tissue=None, scanner=None, orientation=None, compartment=None,
+                      read=dict(tol=None, K=None, modes=None))
+    exponent = orbit._free_axial_exponent(pack.meta, P, seq, P["G_eff_wf"][..., 2:3])
+    D = pack.diffusivity                                   # the pool's D is null: the walk's
+    want = D * b_closed
+    assert np.allclose(exponent, want, rtol=1e-12, atol=0.0)
+    assert exponent[0, 0] > 0
+
+
+@pytest.mark.parametrize("h_factor", [1, 50])
+def test_free_axial_exponent_exceeds_the_step_sum_by_its_h_squared_term(free_axial_cylinder, h_factor):
+    """Against the summed exponent on steps of width h: on each step the step-average sum falls short of the
+    continuous integral by exactly D gamma^2 h^2/12 times the integral of the squared slope of q (the held
+    gradient), so the read's exponent is the continuous integral and exceeds the step sum by that term --
+    verified at h = the sample width and at h = the pack's physics step."""
+    from dmipy_analytic.constants import GAMMA
+
+    pack = free_axial_cylinder
+    seq = _square_pair(g=0.1)
+    dt = float(seq.dt)
+    h = dt / h_factor
+    P = pack._prepare(seq, tissue=None, scanner=None, orientation=None, compartment=None,
+                      read=dict(tol=None, K=None, modes=None))
+    grad = P["G_eff_wf"][..., 2:3]
+    exponent = orbit._free_axial_exponent(pack.meta, P, seq, grad)
+    g = np.asarray(grad, np.float64)[0, :seq.echo_idx, 0]
+    n_steps = int(round(seq.echo_idx * dt / h))
+    assert abs(n_steps * h - seq.echo_idx * dt) < 1e-15
+    edges = np.arange(n_steps + 1) * h
+    q_edges = np.concatenate([[0.0], np.cumsum(g) * dt])
+    q_at = np.interp(edges, np.arange(seq.echo_idx + 1) * dt, q_edges)
+    q_bar = 0.5 * (q_at[:-1] + q_at[1:])
+    D = pack.diffusivity
+    discrete = D * GAMMA ** 2 * h * np.sum(q_bar ** 2)              # the step-grid sum, per the old read
+    slope_integral = np.sum(g ** 2) * dt                             # int (q')^2 dt, q' = G held
+    continuous = D * _b_z_simpson(seq)
+    assert np.allclose(exponent, continuous, rtol=1e-12, atol=0.0)
+    assert discrete < continuous
+    assert np.allclose(exponent[0, 0], discrete + D * GAMMA ** 2 * (h ** 2 / 12.0) * slope_integral,
+                       rtol=1e-12, atol=0.0)
+
+
+def test_free_axial_uses_each_walkers_starting_pool_diffusivity():
+    """Two pools with different D, on the writer-made two-pool fixture: each walker's exponent is its own
+    starting pool's D times the waveform's b -- read per walker from the compartment column, so a single
+    D for all walkers or the wrong pool's D fails here."""
+    from dmipy_analytic.constants import GAMMA
+    from dmipy_replay.replay.compression import occupancy_events
+
+    directory = DATA / "axial_diffusion"
+    digest, filename = (directory / "SHA256SUMS").read_text().split()
+    path = directory / filename
+    assert sha256(path.read_bytes()).hexdigest() == digest
+    pack = dr.read_rpk(path, allow_uncertified=True)
+    col, = pack.meta["compression"]["channels"]["compartment"]["columns"]
+    labels, _ = occupancy_events(pack.arrays, col)
+    assert set(np.unique(labels)) == {0, 1}          # walkers genuinely start in both pools
+    D = np.array([p["D"] for p in pack.meta["substrate"]["pools"]])
+    assert D[0] != D[1]
+    seq = _square_pair(g=0.1, dt=0.0005, delta_samples=2, gap_samples=4)
+    P = pack._prepare(seq, tissue=None, scanner=None, orientation=None, compartment=None,
+                      read=dict(tol=None, K=None, modes=None))
+    exponent = orbit._free_axial_exponent(pack.meta, P, seq, P["G_eff_wf"][..., 2:3])
+    b_z = _b_z_simpson(seq)
+    want = D[labels][:, None] * b_z
+    assert np.allclose(exponent, want, rtol=1e-12, atol=0.0)
+    assert not np.allclose(exponent, D[1] * b_z, rtol=1e-6, atol=0.0)   # not one D for all walkers
+
+
+def test_free_axial_read_scales_with_the_pool_diffusivity(free_axial_cylinder):
+    """End to end, two pools with different D: with the starting pool's D changed in the header the read's
+    attenuation changes by exactly exp(-(D1 - D0) b_z), and a pool with D null takes the walk's D -- the
+    per-walker D of the free read, not a fixed one."""
+    from copy import deepcopy
+
+    from dmipy_analytic.constants import GAMMA
+
+    pack = free_axial_cylinder
+    seq = _square_pair(direction=(0.6, 0.0, 0.8), g=0.1)
+    read = dict(estimator="axial-orbit", axial_diffusion="free", tol=None)
+    base = pack.replay(seq, **read)                     # pool D null: the walk's 1.7e-9
+    b_z = _b_z_simpson(seq)
+    signals = {}
+    for D in (0.6e-9, 2.4e-9):
+        meta = deepcopy(pack.meta)
+        meta["substrate"]["pools"][1]["D"] = D
+        signals[D] = dr.ReplayPack(pack.arrays, meta).replay(seq, **read)
+        want = base * np.exp(-(D - pack.diffusivity) * b_z)
+        assert np.allclose(np.asarray(signals[D]), np.asarray(want), rtol=1e-12, atol=0.0)
+    meta = deepcopy(pack.meta)
+    meta["substrate"]["pools"][1]["D"] = pack.diffusivity
+    same = dr.ReplayPack(pack.arrays, meta).replay(seq, **read)
+    np.testing.assert_array_equal(np.asarray(same), np.asarray(base))   # null D is the walk's D
+    assert signals[0.6e-9][0] > base[0] > signals[2.4e-9][0]            # larger D attenuates more
+
+
+def test_free_axial_serves_a_header_without_a_step_law(free_axial_cylinder):
+    """The published cylinders state no step law, and the free read asks for none: stripping the
+    declaration serves the read bit for bit, while the axial estimator -- which sums the walk's own
+    motion on its step grid -- still refuses the same header by name."""
+    from copy import deepcopy
+
+    pack = free_axial_cylinder
+    seq = _free_axial_sequence(10)
+    meta = deepcopy(pack.meta)
+    del meta["provenance"]["axial_diffusion"]
+    bare = dr.ReplayPack(pack.arrays, meta)
+    read = dict(estimator="axial-orbit", axial_diffusion="free", tol=None)
+    np.testing.assert_array_equal(np.asarray(bare.replay(seq, **read)),
+                                  np.asarray(pack.replay(seq, **read)))
+    with pytest.raises(ValueError, match="independent Gaussian"):
+        bare.replay(seq, estimator="axial", tol=None)
