@@ -23,12 +23,13 @@ linked channels (``linked_channels/1``) is read by the ``.rpk`` pack and columna
 layout, phantom and reference-open routes refuse these features by name.
 
 A pack storing exact weighted-field values in escape sidecars requires
-``weighted_field_escapes/1``. The pack route decodes those sidecars. Other
+``weighted_field_escapes/1``. The pack and columnar routes decode those sidecars. Other
 routes refuse the feature by name."""
 
 REUSE_ROUTE = "reuse"
 PACK_ROUTE = "pack"
 COLUMNAR_ROUTE = "columnar"
+COLUMNAR_REFERENCE_ROUTE = "columnar reference"
 
 #: Exact weighted-field values stored beside a reserved zero code.
 WEIGHTED_FIELD_ESCAPES = "weighted_field_escapes/1"
@@ -38,7 +39,7 @@ WEIGHTED_FIELD_ESCAPE_CONTRACT = "weighted_field_escape_contract"
 #: the routes that implement each feature
 ROUTE_FEATURES = {"sealed_pore_reuse/1": (REUSE_ROUTE,), "myelin_water_reuse/1": (REUSE_ROUTE,),
                   "host_dither/1": (PACK_ROUTE, COLUMNAR_ROUTE), "linked_channels/1": (PACK_ROUTE, COLUMNAR_ROUTE),
-                  WEIGHTED_FIELD_ESCAPES: (PACK_ROUTE,)}
+                  WEIGHTED_FIELD_ESCAPES: (PACK_ROUTE, COLUMNAR_ROUTE, COLUMNAR_REFERENCE_ROUTE)}
 
 #: the features this reader implements (on the route :data:`ROUTE_FEATURES` names, where it names one); a header listing
 #: any other is refused by name (``feature_not_supported``)

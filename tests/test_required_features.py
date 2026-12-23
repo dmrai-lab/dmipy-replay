@@ -55,7 +55,8 @@ def _assert_refused(exc, where, *features_):
 def test_the_reader_implements_the_reuse_features_on_their_route_only():
     host = dict.fromkeys(("host_dither/1", "linked_channels/1"), (features.PACK_ROUTE, features.COLUMNAR_ROUTE))
     expected = {FEATURE: (features.REUSE_ROUTE,), "myelin_water_reuse/1": (features.REUSE_ROUTE,), **host,
-                features.WEIGHTED_FIELD_ESCAPES: (features.PACK_ROUTE,)}
+                features.WEIGHTED_FIELD_ESCAPES: (features.PACK_ROUTE, features.COLUMNAR_ROUTE,
+                                                  features.COLUMNAR_REFERENCE_ROUTE)}
     assert isinstance(SUPPORTED_FEATURES, frozenset) and SUPPORTED_FEATURES == expected.keys()
     assert features.ROUTE_FEATURES == expected
     for header in ({}, {"requires": []}, {"other": 1}):
