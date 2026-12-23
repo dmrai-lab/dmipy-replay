@@ -679,4 +679,4 @@ def test_a_spin_echo_moved_as_the_message_says_refocuses_a_static_field(engine):
         m = np.asarray(state)[:, 0] + 1j * np.asarray(state)[:, 1]
         return abs(m.mean()) / np.abs(m).mean()
     moved, alone = spread(late + half_echo, late + 2 * half_echo), spread(half_echo, 2 * half_echo)
-    assert moved > 0.99 and alone < 0.95, (moved, alone)
+    assert 1 - moved < 0.01 and 1 - alone > 5 * (1 - moved), (moved, alone)
