@@ -5,6 +5,10 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Idealised pulses read from a stored column of instants and stretches (`docs/ideal-pulses.md`): signal, displacement moments D(t) and K(t) with standard errors, named refusals, and the views carrying the column.
+
 ### Upgrading from 0.3.5
 
 If you replay saved packs, check composite RF pulses, echo times and the estimator before comparing saved signals.
