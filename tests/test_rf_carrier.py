@@ -457,6 +457,7 @@ def test_random_trains_agree_with_the_bloch_equations(engine):
 @pytest.mark.parametrize('count,frequency,length,period', [(2, 500.0, 100, 200), (4, 1000.0, 38, 107)])
 @pytest.mark.parametrize('relax', [False, True])
 def test_analytic_voxel_plays_the_field_during_the_offset_train(tmp_path, count, frequency, length, period, relax):
+    pytest.importorskip('scipy')
     from dmipy_replay import Tissue
     from dmipy_replay.phantom import FreeWater
     from dmipy_replay.replay.phantom import read_rph, write_rph
@@ -486,6 +487,7 @@ def test_analytic_voxel_plays_the_field_during_the_offset_train(tmp_path, count,
 ], ids=['stimulated-echo', 'long-spin-echo', 'gradient-echo'])
 def test_free_water_in_a_voxel_relaxes_and_precesses_with_the_pulses(tmp_path, pulses, steps, field):
     """T1 while the magnetisation is stored, T2 while it is transverse, the field on during the pulses."""
+    pytest.importorskip('scipy')
     from dmipy_replay import Tissue
     from dmipy_replay.phantom import FreeWater
     from dmipy_replay.replay.phantom import read_rph, write_rph
@@ -572,6 +574,8 @@ num_samples 2
 @pytest.mark.parametrize('count,frequency,duration,period', [(2, 500.0, 0.002, 0.004), (4, 1000.0, 0.00075, 0.002125)])
 @pytest.mark.parametrize('route', ['numpy', 'jax', 'walker', 'packed-voxel', 'binding-pack'])
 def test_offset_train_through_pack_reads(route, count, frequency, duration, period, tmp_path):
+    if route == 'packed-voxel':
+        pytest.importorskip('scipy')
     from dmipy_replay import Tissue
     from dmipy_replay.replay.phantom import read_rph, write_rph
 
