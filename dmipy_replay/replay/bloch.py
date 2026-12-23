@@ -101,9 +101,11 @@ def _bloch_timeline(rf_events, n_t, h, t0=None):
 
     With ``t0`` the block ends are those of the WINDOW of the walk starting at ``t0`` on the schedule's clock (RPK.md
     4.3), every time on that clock: an instant belongs to the window ``(t0, t0 + T]`` (and ``t = 0`` to the first),
-    a finite pulse's sub-rotations each to theirs, its carrier window kept on the original clock; nothing is
-    refused, since what lies outside is another window's (the whole schedule is checked against the whole walk
-    once, without ``t0``)."""
+    its carrier window kept on the original clock; nothing is refused, since what lies outside is another window's
+    (the whole schedule is checked against the whole walk once, without ``t0``).
+
+    A finite pulse's sub-rotations each belong to the piece they open. One that would act at or after the end has not
+    been played: a walk that ends inside a pulse leaves the state a longer walk has at that instant."""
     T = (int(n_t) - 1) * float(h)
     tol = 1e-9 * float(h)
     start = 0.0 if t0 is None else float(t0)
@@ -113,23 +115,23 @@ def _bloch_timeline(rf_events, n_t, h, t0=None):
     rots, instants = [], []
     schedule = RFSchedule(rf_events)
     windows = [(*e.window, e.offset_hz) for e in schedule]
-    carriers = [(i, a, b, f) for i, (a, b, f) in enumerate(windows) if f != 0.0 and b > a]
-    for i, e in enumerate(schedule):
+    for e, (a, b, offset_hz) in zip(schedule, windows):
         t_s, dur = e.t_s, e.duration_s
-        if t0 is None and (t_s < -tol or t_s > T + tol):
+        if t0 is None and (t_s < -tol or (a if dur > 0.0 else t_s) > T + tol):
             raise ValueError(f"RF event at t = {t_s:.6g} s lies outside the walk [0, {T:.6g}] s")
         nsub = max(1, int(round(dur / float(h)))) if dur > 0.0 else 1
         ts = (np.clip(t_s - dur / 2.0 + (np.arange(nsub) + 0.5) * dur / nsub, 0.0, None) if dur > 0.0
               else np.array([t_s]))
         dflips, axes = e.flip_split(nsub)                                  # even, or by the pulse's envelope
-        # flip_split gives axes in this pulse's frame. If another carrier is active,
-        # express those axes in the frame that includes both carriers.
-        for j, a, b, f in carriers:
-            if j != i and a < ts[-1] and b > ts[0]:
-                axes += rf_carrier_phase(f, a, b, a, ts, atol=tol)
+        # Conjugate each RF increment into the water frame at its own instant.
+        # This leaves readouts and the state passed between windows in that frame.
+        if offset_hz != 0.0 and dur > 0.0:
+            axes -= rf_carrier_phase(offset_hz, a, b, a, ts, atol=tol)
         for t, f, ax in zip(ts, dflips, axes):
-            t = min(float(t), end) if t0 is None else float(t)
-            if inside(t):
+            t = float(t)
+            if dur == 0.0 and t0 is None:
+                t = min(t, end)
+            if (start - tol <= t < end - tol) if dur > 0.0 else inside(t):
                 rots.append((t, float(f), float(ax)))
                 instants.append(t)
     times = np.sort(np.concatenate([ends, np.asarray(instants, np.float64)]))
@@ -162,7 +164,7 @@ def _bloch_replay_terms(trajectory, h, G, dt_wf, rf_events, *, T2, T1, comp_traj
     runs for the piece's duration, and the per-block-end wall contact and off-resonance are shared by duration. A
     hard pulse is one rotation at its instant; a finite pulse of ``duration_s`` is ``round(duration/dt)``
     sub-rotations spread over its window with the flip split evenly (or by its envelope); its carrier
-    ``offset_hz`` acts in the pulse frame and is unwound at the end, while ``slice_offsets``/``slice_gradient``
+    ``offset_hz`` advances the RF rotation axes in the water frame. The ``slice_offsets``/``slice_gradient``
     give physical precession over the window (a hard pulse has no window). The pool occupancies are the pieces' own, ``comp_traj`` ``(n_w, n_p, n_pools)``
     and ``bound_frac`` ``(n_w, n_p)``: each the average over the piece of its pool's occupancy, so the rate over a piece is
     the sum over the pools of occupancy times rate (RPK.md 5.3, 9.5.7); an MT ``bound_frac`` adds the bound pool's
@@ -260,17 +262,11 @@ def _bloch_replay_terms(trajectory, h, G, dt_wf, rf_events, *, T2, T1, comp_traj
     for pi, lst in slots.items():
         for j, (f, a) in enumerate(lst):
             flips[pi, j], axes[pi, j] = f, a
-    if windows:
-        overlap = np.zeros(n_p); carrier = np.zeros(n_p)
-        for a, b, offset_hz in windows:
-            if offset_hz != 0.0 and b > a:
-                carrier += rf_carrier_phase(offset_hz, a, b, edges[:-1], edges[1:], atol=1e-9 * dt)
-            if slice_offsets is not None and float(slice_gradient) != 0.0:
-                overlap += np.clip(np.minimum(edges[1:], b) - np.maximum(edges[:-1], a), 0.0, None)
-        if np.any(carrier != 0.0):
-            add(carrier[:, None])
-        if slice_offsets is not None and float(slice_gradient) != 0.0:
-            add(overlap[:, None] * (GAMMA * float(slice_gradient) * np.asarray(slice_offsets, np.float64))[None, :])
+    if windows and slice_offsets is not None and float(slice_gradient) != 0.0:
+        overlap = np.zeros(n_p)
+        for a, b, _ in windows:
+            overlap += np.clip(np.minimum(edges[1:], b) - np.maximum(edges[:-1], a), 0.0, None)
+        add(overlap[:, None] * (GAMMA * float(slice_gradient) * np.asarray(slice_offsets, np.float64))[None, :])
 
     b1 = 1.0 if b1_scale is None else np.asarray(b1_scale, np.float64)
     wn = None
@@ -314,6 +310,10 @@ def replay_bloch(trajectory, h, G, dt_wf, rf_events, *,
 
     This is the numpy REFERENCE: a Python loop over measurements and pieces written so each operator is one
     readable line.
+
+    The magnetisation and every signal are stated in ONE frame, the one turning at the scanner's reference frequency, at
+    every sample, inside a pulse too. A pulse with ``offset_hz`` turns its B1 axis in that frame: at time ``t`` it stands
+    at ``axis_deg + 360 offset_hz (t - start)`` degrees.
 
     Coherence pathways / refocusing are EMERGENT: the 180 conjugates the accumulated phase, so the spin echo
     forms by itself. **Pass the PHYSICAL (same-sign-lobe) gradient** (``ScannerSequence.G``, on its own grid).

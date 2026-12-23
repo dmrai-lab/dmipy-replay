@@ -227,12 +227,16 @@ class FreeWater(_Declared):
         """``(0, 0.0)``: the response ignores the pose, a polynomial of degree zero in the axis."""
         return 0, 0.0
 
+    def diffusion_response(self, seq):
+        """The Gaussian diffusion attenuation per measurement."""
+        return np.exp(-_b_values(seq) * float(self.tissue.D)).astype(np.complex128)
+
     def response(self, seq, pose=None):
         """``exp(-b D)`` per measurement (the sequence's declared b, else the integral of its effective gradient),
         times the bulk relaxation of the tissue's ``T2`` over the echo time and ``T1`` over the mixing time.
         The pose is ignored: an isotropic form has none (RPH.md 6)."""
         t = self.tissue
-        E = np.exp(-_b_values(seq) * float(t.D)).astype(np.complex128)
+        E = self.diffusion_response(seq)
         if t.T2 is not None:
             E = E * np.exp(-_echo_time(seq) / float(t.T2))
         if t.T1 is not None:

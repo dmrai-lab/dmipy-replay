@@ -795,7 +795,8 @@ class ReplayPhantom:
         route reads the signal as a phase sum over an ideal-pulse echo, so an RF scale has nowhere to enter.
         Here each pack is propagated at the voxel's own pose, transmit scale and off-resonance
         (:meth:`ReplayPack.replay_bloch`), and analytic substrates take the same RF train on a static spin
-        times their closed form.
+        times their closed form. Free water uses its Gaussian diffusion attenuation and propagates its stated
+        T1 and T2 with the RF schedule.
 
         The layers come from the file and from the call: ``transmit`` multiplies a ``kappa_B1`` layer,
         ``off_resonance`` (T) adds to ``delta_B0_T``, ``proton_density`` multiplies ``m0_scale``; each a scalar
@@ -838,7 +839,7 @@ class ReplayPhantom:
             m0 = self._m0(proton_density)
             from .so3 import rotations_from_quaternions
             from ..phantom.partition import pose_rotation
-            from dmipy_replay.spec.tissue import Tissue
+            from ..phantom.substrates import FreeWater
             R_s = pose_rotation(pose)
             sid, frac = self.substrate_id, self.geometric_fraction
             live = [(v, p) for v in range(self.n_voxels) for p in range(sid.shape[1])
@@ -864,7 +865,6 @@ class ReplayPhantom:
                                             else float(off_resonance_tolerance) / GAMMA_BAR)[:, None]], axis=1)
             uniq, inverse = np.unique(keys, axis=0, return_inverse=True)
             inverse = np.asarray(inverse).reshape(-1)
-            gate = self.gate_integral(waveform)
             S = None
             run.phase("poses", n_propagations=int(uniq.shape[0]), n_classes=len(waveforms))
             for u in range(uniq.shape[0]):
@@ -876,9 +876,11 @@ class ReplayPhantom:
                 if sub["kind"] == "analytic":
                     form = self._form(i, sub, forms)
                     pose_R = R[first].reshape(3, 3) if (sub.get("oriented", False) or getattr(form, "oriented", False)) else None
-                    resp = form.response(played, pose=pose_R) * _static_spin_rf(played, kap)
-                    if off != 0.0:
-                        resp = resp * np.exp(1j * GAMMA * off * gate)
+                    if isinstance(form, FreeWater):
+                        resp = form.diffusion_response(played) * _static_spin_rf(
+                            played, kap, off, T1=form.tissue.T1, T2=form.tissue.T2)
+                    else:
+                        resp = form.response(played, pose=pose_R) * _static_spin_rf(played, kap, off)
                 else:
                     resp = loaded[i].replay_bloch(played, b1_scale=kap, off_resonance_T=(off or None),
                                                   tissue=self._tissue(sub, loaded[i]), scanner=scanner,
@@ -1030,11 +1032,13 @@ class ReplayPhantom:
         return scatter_volume(self.grid.shape, self.voxel_index, values, fill)
 
 
-def _static_spin_rf(waveform, b1_scale):
+def _static_spin_rf(waveform, b1_scale, off_resonance_T, *, T1=None, T2=None):
     """The transverse magnetisation a single static spin at the origin keeps through this sequence's RF schedule
     at this transmit scale: what multiplies an analytic substrate's closed form, since a closed form has diffusion
-    attenuation but no magnetisation of its own. Zero gradient, so the schedule alone acts."""
+    attenuation but no magnetisation of its own. The voxel's uniform field and stated relaxation act throughout the RF schedule."""
     from .bloch import replay_bloch
     n_t, dt = waveform.n_t, float(waveform.dt)
-    out = replay_bloch(np.zeros((1, n_t, 3)), dt, np.zeros((1, n_t, 3)), dt, waveform.rf, b1_scale=float(b1_scale))
-    return complex(np.atleast_1d(np.asarray(out).ravel())[-1])
+    phase = None if off_resonance_T == 0.0 else np.full((1, n_t), GAMMA * dt * off_resonance_T)
+    out = replay_bloch(np.zeros((1, n_t, 3)), dt, np.zeros((1, n_t, 3)), dt, waveform.rf, b1_scale=b1_scale,
+                       extra_phase_per_step=phase, T1=T1, T2=T2, echo_steps=[waveform.readout[-1]])
+    return complex(out[0, 0])
