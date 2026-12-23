@@ -924,8 +924,7 @@ def balance_rtol(dtype, n_t):
     each at most half the spacing (``eps / 2``) of the dtype, and from the arithmetic that built it; over a long
     row those roundings add up as the square root of its length, so ``4 eps sqrt(n_t)`` of the summed magnitude
     bounds them -- the same derivation as :func:`collinearity_rtol`. For a float32 row of 200 samples this is
-    6.7e-6 (about 1e-6 for the shorter rows a lobe pair makes), against a worst-case storage rounding of
-    ``eps / 2`` = 6e-8; a float64 row of 200 samples is held to 1.2e-14. A genuinely unbalanced encoding leaves
+    6.7e-6, against a worst-case storage rounding of ``eps / 2`` = 6e-8 per sample; a float64 row of 200 samples is held to 1.2e-14. A genuinely unbalanced encoding leaves
     a net moment of order the summed magnitude itself, orders above either limit. A non-floating ``dtype`` is
     judged at float64."""
     dtype = np.dtype(dtype)

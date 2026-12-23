@@ -812,12 +812,13 @@ def test_free_axial_kernel_has_zero_odd_orders_and_preserves_the_tail_bound():
 
 @pytest.mark.parametrize("estimator", ["axial-orbit", "odf"])
 @pytest.mark.parametrize("declaration", ["permeable", "unstated_wall", "binding", "unstated_binding",
-                                          "finite", "curved", "across_fibre", "unstated_axis", "axis_not_z"])
+                                          "finite", "curved", "across_fibre", "unstated_axis", "axis_not_z",
+                                          "reflecting_ends", "periodic_ends", "unstated_ends"])
 def test_free_axial_refuses_undeclared_physics(free_axial_cylinder, estimator, declaration):
     """The free read asks the header for what makes the split exact and refuses by name what breaks it: a
     permeable wall or an undeclared permeability, a wall that binds water or leaves ``mt_reactivity``
     undeclared, a finite or curved wall, a wall across the fibre, an unstated frame axis or one that is not
-    the stored z."""
+    the stored z, a box that is closed along the fibre or does not say."""
     from copy import deepcopy
 
     pack = free_axial_cylinder
@@ -833,6 +834,9 @@ def test_free_axial_refuses_undeclared_physics(free_axial_cylinder, estimator, d
         "across_fibre": r"wall 'membrane' must lie along the stored z axis",
         "unstated_axis": r"does not state the substrate frame's axis",
         "axis_not_z": r"stated frame axis is not the stored z",
+        "reflecting_ends": r"open along the fibres",
+        "periodic_ends": r"open along the fibres",
+        "unstated_ends": r"open along the fibres",
     }
     if declaration == "permeable":
         wall["permeability"]["in_to_out"] = 1e-5
@@ -850,6 +854,10 @@ def test_free_axial_refuses_undeclared_physics(free_axial_cylinder, estimator, d
         wall["surface"]["axis"] = [1.0, 0.0, 0.0]
     elif declaration == "unstated_axis":
         del meta["substrate"]["frame"]["axis"]
+    elif declaration == "unstated_ends":
+        del meta["substrate"]["domain"]["boundary"]
+    elif declaration.endswith("_ends"):
+        meta["substrate"]["domain"]["boundary"][2] = declaration.removesuffix("_ends")
     else:
         meta["substrate"]["frame"]["axis"] = [1.0, 0.0, 0.0]
     pack = dr.ReplayPack(pack.arrays, meta)

@@ -148,7 +148,7 @@ def axial_diffusion(pack, waveform, *, alpha=None, **read):
     return walker_estimate(w, ew, factors, alpha=alpha)
 
 
-def _axial_step(meta, *, sealed=False):
+def _axial_step(meta):
     """Validate the geometry and the producer's axial increment declaration."""
     spec = meta.get("substrate") or {}
     walls = spec.get("walls") or []
@@ -159,14 +159,6 @@ def _axial_step(meta, *, sealed=False):
         for s in (wall.get("surface") or {} for wall in walls)
     ) or boundary is None or len(boundary) != 3 or boundary[2] != "open":
         raise ValueError("axial_diffusion: the pack must declare straight, infinite cylinders parallel to open z")
-    if sealed:
-        for wall in walls:
-            permeability = wall.get("permeability") or {}
-            table = wall.get("permeability_table")
-            for direction in ("in_to_out", "out_to_in"):
-                if permeability.get(direction) != 0 or (table is not None and np.any(np.asarray(table.get(direction)) != 0)):
-                    raise ValueError(f"axial_diffusion: wall {wall.get('name')!r} must declare zero permeability "
-                                     f"({direction})")
     provenance = meta.get("provenance") or {}
     record = provenance.get("axial_diffusion") or {}
     if not isinstance(record, dict) or record.get("increment_law") != "independent_gaussian":
@@ -174,17 +166,8 @@ def _axial_step(meta, *, sealed=False):
     step = record.get("step_s")
     if isinstance(step, bool) or not isinstance(step, (int, float)) or not np.isfinite(step) or step <= 0:
         raise ValueError("axial_diffusion: provenance.axial_diffusion.step_s must state the positive physics step")
-    scaled = provenance.get("diffusivity_scaled")
-    if scaled is not None:
-        if not sealed:
-            raise ValueError("axial_diffusion: read the walk at its recorded diffusivities and physics step")
-        ratio = scaled.get("a") if isinstance(scaled, dict) else None
-        if isinstance(ratio, bool) or not isinstance(ratio, (int, float)) or not np.isfinite(ratio) or ratio <= 0:
-            raise ValueError("axial_diffusion: provenance.diffusivity_scaled.a must state the positive clock ratio")
-        # A time-scaled view records its own diffusivities and the ratio to the original clock.
-        step /= ratio
-        if not np.isfinite(step) or step <= 0:
-            raise ValueError("axial_diffusion: the declared clock ratio must give a positive finite physics step")
+    if provenance.get("diffusivity_scaled") is not None:
+        raise ValueError("axial_diffusion: read the walk at its recorded diffusivities and physics step")
     return float(step)
 
 
