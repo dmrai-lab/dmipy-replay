@@ -1172,6 +1172,24 @@ class ReplayPack:
         out.certificate_limit = self.certificate_limit
         return out
 
+    def prefix(self, t):
+        """This pack cut at time ``t``: the stored column's entries past ``t`` are dropped (the anchor, the zero
+        row, is kept), and a read at a dropped instant or edge is refused, naming the nearest stored one that
+        remains. A view of the idealised column (:mod:`dmipy_replay.replay.position_integrals`); a pack without
+        the column is refused by name."""
+        return _integrals.prefix_view(self, t)
+
+    def displacement_moments(self, t1, t2, *, direction=None, compartment=None):
+        """MSD, D(t) and K(t) between two stored instants, with a standard error for each.
+
+        The difference is formed per walker, before averaging, so each error counts each walker once.
+        ``direction`` projects onto a unit vector; with no direction the three axes are read as three directions
+        and their moments averaged. ``compartment`` restricts the read to one water. K is a ratio; its error is
+        formed by the delta method on the ratio of means (see
+        :func:`dmipy_replay.replay.position_integrals.displacement_moments`). A pack without the column is
+        refused by name."""
+        return _integrals.displacement_moments(self, t1, t2, direction=direction, compartment=compartment)
+
     def _check_envelope(self, waveform, field):
         """The one check every replay route applies to a waveform against the pack's stated envelope
         (:func:`check_acquisition_envelope`): the per-axis gradient and the refocusing depth of the field channel where
@@ -1628,7 +1646,9 @@ class ReplayPack:
         if isinstance(waveform, dict) and "pulse_shape" in waveform:
             if any(value is not None for value in (tissue, scanner, b1_scale, off_resonance_T, K, modes, T2_b, T1_b,
                                                     delta_omega_b)):
-                raise ValueError("position_integrals: scanner, relaxation, field and band operations are unavailable")
+                raise ValueError("position_integrals: scanner, relaxation, field and band operations are unavailable; "
+                                 "surface relaxation would need the reserved local_time_instants column and a "
+                                 "magnetic field the reserved field_instants column")
             return _integrals.walker_signals(self, waveform, orientation=orientation, compartment=compartment)
         if _integrals.only(self.meta):
             raise ValueError("position_integral_lobe_shape: allowed shape is square; this pack stores no sine bands")
@@ -2805,8 +2825,10 @@ class ReplayPack:
         from .weighted_field import CHANNEL, WeightedFieldRefused, descriptor, ordinary_tensors, select_rows
 
         ordinary = ordinary_tensors(self.arrays)
-        arrays = walker_rows(ordinary, start, stop)
-        wp = dict(self.meta.get("walk_params") or {}, n_walkers=position_shape(arrays)[0])
+        n_w = self.n_walkers
+        arrays = walker_rows(ordinary, start, stop, n_walkers=n_w)
+        count = max(0, min(n_w, int(stop)) - max(0, int(start)))
+        wp = dict(self.meta.get("walk_params") or {}, n_walkers=count)
         meta = dict(self.meta, walk_params=wp)
         if ordinary is not self.arrays:
             meta["compression"] = dict(meta["compression"], channels=dict(meta["compression"]["channels"]))

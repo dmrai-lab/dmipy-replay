@@ -747,12 +747,13 @@ def _per_walker(key, arrays):
     return not (base == "voxel_certificate" or (base == "voxel_ijk" and "voxel_certificate" in arrays))
 
 
-def walker_rows(arrays, start, stop):
+def walker_rows(arrays, start, stop, n_walkers=None):
     """The tensors of walkers ``start:stop`` of a pack (every window's, under its ``s{i}/`` prefix): each walker-leading
     tensor sliced, an events stream (RPK.md 9.5.7) cut to those walkers' records with its offsets rebased to them,
     and the tables -- the band scales, the field grid, a per-voxel certificate -- whole. A slice of a stored tensor
-    is a view: nothing is decoded or copied."""
-    n_w = position_shape(arrays)[0]
+    is a view: nothing is decoded or copied. ``n_walkers`` states the row count when the pack carries no position
+    axes to read it from (an idealised column)."""
+    n_w = position_shape(arrays)[0] if n_walkers is None else int(n_walkers)
     start, stop = max(0, int(start)), min(n_w, int(stop))
     out = {}
     for k, v in arrays.items():
