@@ -45,6 +45,7 @@ import numpy as np
 
 from .compression import c2_bands_K as _cx_bands_K
 from .decoded import PackArrays
+import dmipy_replay.replay.position_integrals as _integrals
 import dmipy_replay.replay.host_dither as _host_dither
 from .planning import CONTINUOUS_BAND_CAP, PLAN_TOL, ReadPlan, planned, waveform_band_need
 
@@ -101,6 +102,8 @@ def _read_rpk(path, source, *, allow_uncertified, manifest=None):
     arrays = {name: tensor for name, tensor in arrays.items()
               if name.rsplit("/", 1)[-1] not in (_host_dither.POSITION_KEY, _host_dither.FIELD_KEY)}
     pack = ReplayPack(arrays, meta, source=str(source))
+    if _integrals.only(meta):
+        return pack
     if has_seeded_column(meta):
         from .weights.seeded import local_documents
         pack._seeded_documents = local_documents(path, manifest)
@@ -579,6 +582,7 @@ class ReplayPack:
     def __init__(self, arrays, meta, source=None):
         self.meta = dict(meta)
         self.source = source
+        _integrals.check(self.meta, arrays)
         self.arrays = arrays
 
     @property
@@ -990,6 +994,10 @@ class ReplayPack:
         if D0 is None:
             raise ValueError("this pack records no diffusivity (walk_params.diffusivity), so a replay at another "
                              "one has no ratio to read the grid by")
+        if _integrals.only(self.meta):
+            if not np.isfinite(D) or D <= 0:
+                raise ValueError("diffusivity must be finite and positive")
+            return _integrals.scaled_view(self, length=1.0, clock=self.diffusivity / D, diffusivity=D)
         a = float(D) / float(D0)
         if not np.isfinite(a) or a <= 0.0:
             raise ValueError(f"a diffusivity is a positive number; got {D!r} against the walk's {D0!r}")
@@ -1059,6 +1067,9 @@ class ReplayPack:
         for k in list(arrays):
             if k.split("/")[-1].endswith("_events_t"):
                 arrays[k] = np.asarray(arrays[k], np.float64) / a
+        if _integrals.FEATURE in self.meta.get("requires", []):
+            _integrals.scale_record(meta, self.meta["walk_params"][_integrals.SOURCE], length=1.0, clock=1 / a)
+            arrays[_integrals.SOURCE] = self.arrays[_integrals.SOURCE]
         out = type(self)(arrays, meta, source=self.source)
         out.certificate_limit = self.certificate_limit
         return out
@@ -1102,6 +1113,10 @@ class ReplayPack:
         ``docs/replay-guide/views.md``.
         """
         import copy
+        if _integrals.only(self.meta):
+            if not np.isfinite(s) or s <= 0:
+                raise ValueError("length scale must be finite and positive")
+            return _integrals.scaled_view(self, length=s, clock=1.0, diffusivity=self.diffusivity * s**2)
         from .compression import POSITION_AXES
         from ..spec.substrate import SubstrateSpec
         s = float(s)
@@ -1150,6 +1165,9 @@ class ReplayPack:
             diffusivity=dict(walked=before.get("diffusivity", {}).get("walked", D0), replayed=wp.get("diffusivity")),
             b_max=dict(walked=before.get("b_max", {}).get("walked", b_max), served=acq.get("b_max")),
             certificate="measured at the walked lengths; the view at G is the walk at s G, served up to G_max / s")
+        if _integrals.FEATURE in self.meta.get("requires", []):
+            _integrals.scale_record(meta, self.meta["walk_params"][_integrals.SOURCE], length=s, clock=1.0)
+            arrays[_integrals.SOURCE] = self.arrays[_integrals.SOURCE]
         out = type(self)(arrays, meta, source=self.source)
         out.certificate_limit = self.certificate_limit
         return out
@@ -1312,6 +1330,17 @@ class ReplayPack:
         """
         if estimator not in ("auto", "naive", "axial", "axial-orbit", "full-orbit", "odf"):
             raise ValueError(f"unknown replay estimator {estimator!r}")
+        if isinstance(waveform, dict) and "pulse_shape" in waveform:
+            w, ew, rows = self.walker_signals(
+                waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
+                K=K, modes=modes, T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b)
+            total = w.sum()
+            if total <= 0:
+                raise ValueError("position_integrals: the requested compartment has no walkers")
+            signal = (ew[:, None] * rows).sum(axis=0) / total
+            return planned(signal if complex_signal else np.abs(signal), {"position_source": _integrals.SOURCE})
+        if _integrals.only(self.meta):
+            raise ValueError("position_integral_lobe_shape: allowed shape is square; this pack stores no sine bands")
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
         if isinstance(waveform, Protocol):                # a multi-TE scheme: each sequence replayed, placed at its rows
             kw = dict(tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
@@ -1596,6 +1625,13 @@ class ReplayPack:
         position band at all).
         For a compartment selection the returned weights outside the selection are zero.
         """
+        if isinstance(waveform, dict) and "pulse_shape" in waveform:
+            if any(value is not None for value in (tissue, scanner, b1_scale, off_resonance_T, K, modes, T2_b, T1_b,
+                                                    delta_omega_b)):
+                raise ValueError("position_integrals: scanner, relaxation, field and band operations are unavailable")
+            return _integrals.walker_signals(self, waveform, orientation=orientation, compartment=compartment)
+        if _integrals.only(self.meta):
+            raise ValueError("position_integral_lobe_shape: allowed shape is square; this pack stores no sine bands")
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
         _assert_single_readout(waveform)
         view = self._at_tissue(tissue)
@@ -2731,6 +2767,8 @@ class ReplayPack:
         output would then be the right shape to multiply and the wrong thing to multiply by.
         Declared and stored are cross-checked so they cannot drift apart.
         """
+        if _integrals.only(self.meta):
+            return 0
         k = int(self.meta.get("compression", {}).get("K", -1))
         stored = self.n_coeffs
         if k < 0:
@@ -2744,12 +2782,16 @@ class ReplayPack:
     @property
     def n_coeffs(self):
         """Stored coefficients per axis, ``K + 2``, from the stored shapes."""
+        if _integrals.only(self.meta):
+            return 0
         from .compression import position_shape
         return position_shape(self.arrays)[1]
 
     @property
     def n_walkers(self):
         """The walkers the pack holds, from the stored shapes."""
+        if _integrals.FEATURE in self.meta.get("requires", []):
+            return self.arrays[_integrals.SOURCE].shape[0]
         from .compression import position_shape
         return position_shape(self.arrays)[0]
 
