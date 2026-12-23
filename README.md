@@ -63,8 +63,8 @@ a floor requires the caller to supply `floor=`.
 and its standard error per echo, names the water as `extra-axonal`, and lists the pack's starting pool IDs in
 `start_pools`. The limits were measured with impermeable walls and starts outside. The menu refuses exchanging
 water (`g_limits_unmeasured`), a partial start of exchanging water (`g_partial_exchange_start`), and starts
-inside impermeable walls (`g_pool_not_decoded`). Packs with a permeability reference require a joint read
-(`g_read_needs_permeability`).
+inside impermeable walls (`g_pool_not_decoded`). A pack whose walkers carry a permeability
+reference is refused (`g_read_needs_permeability`): an unweighted read averages over it.
 
 With `pools=`, the total combines outside water, decoded sealed lumens and decoded myelin water by their water
 shares for a single voxel covering the entire walked cell. A sub-cell total raises `g_pool_total_needs_whole_cell`.

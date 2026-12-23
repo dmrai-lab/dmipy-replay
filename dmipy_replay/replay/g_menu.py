@@ -58,8 +58,8 @@ plain axons (``g_pool_composition_incomplete``).
 
 The published limits were measured with impermeable walls and starts outside. The menu refuses exchanging water
 (``g_limits_unmeasured``), including partial starts of the outside and plain-axon water
-(``g_partial_exchange_start``), and starts inside impermeable walls (``g_pool_not_decoded``). Packs with a
-permeability reference require a joint read (``g_read_needs_permeability``).
+(``g_partial_exchange_start``), and starts inside impermeable walls (``g_pool_not_decoded``). A pack whose
+walkers carry a permeability reference is refused (``g_read_needs_permeability``): an unweighted read averages over it.
 """
 
 from __future__ import annotations
@@ -771,9 +771,9 @@ def replay_g_menu_voxels(pack, waveform, voxel, *, n_voxels, request, tissue, sc
     channels = (meta.get("compression") or {}).get("channels") or {}
     envelope = meta.get("replay_envelope") or {}
     if "permeability_weights" in channels or envelope.get("permeability_weights") is True:
-        _refuse("g_read_needs_permeability", "an unweighted g read on this pack averages over permeabilities "
-                "and is the signal of no tissue. Use a joint g-ratio and permeability read, or replay a direct walk "
-                "at the intended g-ratios and permeability")
+        _refuse("g_read_needs_permeability", "the pack's walkers carry a permeability reference: an unweighted "
+                "g read averages over it and is the signal of no tissue. Replay a direct walk at the intended g-ratios "
+                "and permeability")
     if pools is not None:
         from .columnar import refuse_per_pool_read
         refuse_per_pool_read(meta)

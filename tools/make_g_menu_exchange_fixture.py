@@ -65,7 +65,8 @@ def main():
     for group in coeff.weighted_groups:
         maxima[:, group["columns"]] = np.abs(group["coeffs"]).max(axis=(0, 1))
     plan = plan_weighted_field(maxima, host, seed=coeff.seed, headroom=2, a_max_source="pilot_max_abs_across_windows")
-    built = build_replay_pack(coeff, id="g-menu-exchange-fixture", license="CC0-1.0", citation="dmipy-replay test fixture",
+    built = build_replay_pack(coeff, id="g-menu-exchange-fixture", license="CC-BY-NC-SA-4.0 OR LicenseRef-Commercial",
+                              citation="dmipy-replay test fixture",
                               envelope=env, voxel_grid=grid, position_container=((K_POSITION, 12),),
                               field_container=FIELD_CONTAINER, weighted_field_plan=plan, expected_field_weights=weights)
     levels = [dict(level, max_dephasing=bound) for level, bound in zip(PROMISE["levels"], (10.0, 20.0, None))]

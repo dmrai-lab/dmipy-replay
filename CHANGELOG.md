@@ -9,7 +9,7 @@ the project follows [Semantic Versioning](https://semver.org/).
   selections, using the same decoder as replay packs.
 - The g-ratio menu now enforces its measured limits for impermeable walls and starts outside.
   Exchanging water, partial starts of exchanging water, and starts inside walls require a direct read.
-  A permeability reference requires a joint read. The menu reports the water and starting pools for
+  A pack with a permeability reference is refused. The menu reports the water and starting pools for
   each allowed read.
 - With `pools=`, a g-ratio total requires one voxel covering the whole walked cell, where the stored
   water shares apply. A total with unwalked plain axons is refused because the decoder lacks their
