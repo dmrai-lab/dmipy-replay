@@ -5,6 +5,8 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Orbit and orientation-distribution reads take `axial_diffusion="free"`: the motion along a sealed straight fibre is read as free diffusion in continuous time inside the angle average, replacing the walk's own axial motion, so no step law is asked of the header.
+
 ### Upgrading from 0.3.5
 
 If you replay saved packs, check composite RF pulses, echo times and the estimator before comparing saved signals.

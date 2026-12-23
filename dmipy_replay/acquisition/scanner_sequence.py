@@ -916,6 +916,22 @@ def collinearity_rtol(dtype, n_t):
     return 4.0 * float(eps) * float(np.sqrt(max(int(n_t), 1)))
 
 
+def balance_rtol(dtype, n_t):
+    """The relative net moment up to which a gradient row stored in ``dtype`` on ``n_t`` samples still balances
+    at the readout: ``|sum G| <= balance_rtol * sum |G|``.
+
+    A row that balances in exact arithmetic keeps a net moment only from the rounding of its stored samples,
+    each at most half the spacing (``eps / 2``) of the dtype, and from the arithmetic that built it; over a long
+    row those roundings add up as the square root of its length, so ``4 eps sqrt(n_t)`` of the summed magnitude
+    bounds them -- the same derivation as :func:`collinearity_rtol`. For a float32 row of 200 samples this is
+    6.7e-6, against a worst-case storage rounding of ``eps / 2`` = 6e-8 per sample; a float64 row of 200 samples is held to 1.2e-14. A genuinely unbalanced encoding leaves
+    a net moment of order the summed magnitude itself, orders above either limit. A non-floating ``dtype`` is
+    judged at float64."""
+    dtype = np.dtype(dtype)
+    eps = np.finfo(dtype if np.issubdtype(dtype, np.floating) else np.float64).eps
+    return 4.0 * float(eps) * float(np.sqrt(max(int(n_t), 1)))
+
+
 def _gradient_profiles(G, *, rtol):
     """Return each gradient row's direction, signed time profile and collinearity mask.
 
