@@ -98,6 +98,8 @@ An estimator turns simulated spin trajectories (walkers) into a signal estimate.
 
 ### Fixed
 
+- A pack whose certificate states the accuracy of the whole pack only is still refused by default, but the refusal now says so,
+  with the stated errors, and names `allow_uncertified=True`, which opens it. Before, it said that the pack states no accuracy.
 - Read `dmipy_replay.__version__` to get the installed distribution version. An uninstalled source tree reports `"unknown"` when there is no distribution metadata.
 - Select trajectories, voxels or byte ranges from a columnar field view and retain the exact values stored for weighted field data, using the same decoding as an opened pack.
 - Follow a Hub redirect or reuse a cached download address without forwarding the Hub token to another host.

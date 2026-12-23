@@ -394,3 +394,25 @@ def test_a_windowed_citation_accepts_an_explicitly_admitted_pack(floorless_hub, 
     restored = Phantom.read(path, packs={"windowed": prefix}).substrates[0].pack
     assert restored is prefix and restored.windows_present == 1
     _assert_plan_advisory(restored.plan(_pgse()))
+
+
+def test_a_pack_certified_as_a_whole_is_refused_with_its_accuracy_and_the_way_out(tmp_path):
+    """A measured certificate without a per-voxel part: the refusal states its errors, and the option it names opens the pack."""
+    def whole(meta):
+        meta["fidelity"] = dict(certified="measured", err_max=2.58835e-4, floor_max=2.15966e-5)
+
+    pack = _with_header(DATA / FILE, tmp_path / "whole.rpk", whole)
+    with pytest.raises(ValueError, match=REFUSAL) as refused:
+        read_rpk(pack)
+    text = str(refused.value)
+    assert "accuracy of the whole pack only (err_max 0.000259, floor_max 2.16e-05), not of each voxel" in text
+    assert "allow_uncertified=True" in text and "again" not in text
+    assert read_rpk(pack, allow_uncertified=True).meta["uncertified"] == LABEL
+
+
+@pytest.mark.parametrize("fidelity", [None, {}, dict(certified="measured"), dict(certified="stated", err_max=1e-4)])
+def test_a_pack_without_a_measured_accuracy_does_not_claim_one(tmp_path, fidelity):
+    pack = _with_header(DATA / FILE, tmp_path / "none.rpk", lambda meta: meta.update(fidelity=fidelity))
+    with pytest.raises(ValueError, match=REFUSAL) as refused:
+        read_rpk(pack)
+    assert "states no accuracy per voxel" in str(refused.value) and "whole pack" not in str(refused.value)

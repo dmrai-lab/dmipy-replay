@@ -136,10 +136,21 @@ def refuse_fidelity_absent(meta, where):
             shape = "invalid meta.fidelity.per_voxel.grid"
         else:
             return
-    raise ValueError(f"columnar_fidelity_absent: {where}: the header states no fidelity ({shape}); a columnar layout "
-                     "serves its certificate's median per-voxel floor on the certificate's grid (RPK.md 9.4 rule 4: "
-                     "every pack carries its fidelity), so a layout without it is not a production object and is not "
-                     "read. Convert it again with the pack's certificate stated.")
+    whole = _whole_pack_accuracy(meta.get("fidelity"))
+    if whole is not None:
+        raise ValueError(f"columnar_fidelity_absent: {where}: the header states the accuracy of the whole pack only ({whole}), "
+                         f"not of each voxel ({shape}). Pass allow_uncertified=True to open it on that statement.")
+    raise ValueError(f"columnar_fidelity_absent: {where}: the header states no accuracy per voxel ({shape}); every pack "
+                     "states its certificate's median floor per voxel, on the certificate's grid (RPK.md 9.4 rule 4). "
+                     "Write the pack again with its certificate, or pass allow_uncertified=True to open it without one.")
+
+
+def _whole_pack_accuracy(fidelity):
+    """The measured errors a certificate without a per-voxel part states for the whole pack, as text; else None."""
+    if not isinstance(fidelity, dict) or fidelity.get("per_voxel") is not None or fidelity.get("certified") != "measured":
+        return None
+    stated = [f"{key} {fidelity[key]:.3g}" for key in ("err_max", "floor_max") if _valid_certificate_number(fidelity.get(key))]
+    return ", ".join(stated) or None
 
 
 
