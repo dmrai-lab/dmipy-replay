@@ -101,9 +101,11 @@ def _bloch_timeline(rf_events, n_t, h, t0=None):
 
     With ``t0`` the block ends are those of the WINDOW of the walk starting at ``t0`` on the schedule's clock (RPK.md
     4.3), every time on that clock: an instant belongs to the window ``(t0, t0 + T]`` (and ``t = 0`` to the first),
-    a finite pulse's sub-rotations each to theirs, its carrier window kept on the original clock; nothing is
-    refused, since what lies outside is another window's (the whole schedule is checked against the whole walk
-    once, without ``t0``)."""
+    its carrier window kept on the original clock; nothing is refused, since what lies outside is another window's
+    (the whole schedule is checked against the whole walk once, without ``t0``).
+
+    A finite pulse's sub-rotations each belong to the piece they open. One that would act at or after the end has not
+    been played: a walk that ends inside a pulse leaves the state a longer walk has at that instant."""
     T = (int(n_t) - 1) * float(h)
     tol = 1e-9 * float(h)
     start = 0.0 if t0 is None else float(t0)
@@ -115,7 +117,7 @@ def _bloch_timeline(rf_events, n_t, h, t0=None):
     windows = [(*e.window, e.offset_hz) for e in schedule]
     for e, (a, b, offset_hz) in zip(schedule, windows):
         t_s, dur = e.t_s, e.duration_s
-        if t0 is None and (t_s < -tol or t_s > T + tol):
+        if t0 is None and (t_s < -tol or (a if dur > 0.0 else t_s) > T + tol):
             raise ValueError(f"RF event at t = {t_s:.6g} s lies outside the walk [0, {T:.6g}] s")
         nsub = max(1, int(round(dur / float(h)))) if dur > 0.0 else 1
         ts = (np.clip(t_s - dur / 2.0 + (np.arange(nsub) + 0.5) * dur / nsub, 0.0, None) if dur > 0.0
@@ -126,8 +128,10 @@ def _bloch_timeline(rf_events, n_t, h, t0=None):
         if offset_hz != 0.0 and dur > 0.0:
             axes -= rf_carrier_phase(offset_hz, a, b, a, ts, atol=tol)
         for t, f, ax in zip(ts, dflips, axes):
-            t = min(float(t), end) if t0 is None else float(t)
-            if inside(t):
+            t = float(t)
+            if dur == 0.0 and t0 is None:
+                t = min(t, end)
+            if (start - tol <= t < end - tol) if dur > 0.0 else inside(t):
                 rots.append((t, float(f), float(ax)))
                 instants.append(t)
     times = np.sort(np.concatenate([ends, np.asarray(instants, np.float64)]))

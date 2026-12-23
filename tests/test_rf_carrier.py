@@ -412,6 +412,48 @@ def test_a_readout_inside_the_second_pulse_is_in_the_water_frame(engine):
     np.testing.assert_allclose(state[0, :, 0], reference, atol=tol, rtol=0)
 
 
+@pytest.mark.parametrize('offsets', [(0.0, 0.0), (500.0, 1000.0)], ids=['on-resonance', 'offset'])
+@pytest.mark.parametrize('shift', [0.0, 0.25, 0.5])
+def test_a_walk_that_ends_inside_a_pulse_is_the_longer_walk_read_there(engine, offsets, shift):
+    # shift 0.5 puts the partial rotations of the second pulse on the block ends themselves
+    events = [_pulse(10 + shift, 75, 60.0, offsets[0]), _pulse(130 + shift, 38, 60.0, offsets[1], 54.0)]
+    kw = dict(fields=[113.0], T1=0.09, T2=0.025)
+    for end in (135, 149, 157, 168, 169, 175):
+        _, longer = _replay(engine, events, 190, echo_steps=[end], **kw)
+        _, last = _replay(engine, events, end, echo_steps=[end], **kw)
+        state, _ = _replay(engine, events, end, start=0, **kw)
+        first, _ = _replay(engine, events, 60, start=0, **kw)
+        resumed, _ = _replay(engine, events, end - 60, start=60, M_init=first, **kw)
+        for signal in (last[0, 0], state[0, 0, 0] + 1j * state[0, 1, 0], resumed[0, 0, 0] + 1j * resumed[0, 1, 0]):
+            assert signal == pytest.approx(longer[0, 0], abs=2e-6 if engine is replay_bloch_jax else 1e-12)
+
+
+def test_a_pulse_that_begins_after_the_walk_is_refused_and_one_that_runs_past_it_is_not(engine):
+    _replay(engine, [_pulse(90, 40, 60.0, 0.0)], 100, start=None)
+    for event in (_pulse(101, 40, 60.0, 0.0), RFEvent(101 * DT, 60.0)):
+        with pytest.raises(ValueError, match='lies outside the walk'):
+            _replay(engine, [event], 100, start=None)
+
+
+def test_random_trains_agree_with_the_bloch_equations(engine):
+    rng = np.random.default_rng(20261223)
+    for case in range(12):
+        events, at = [], 20
+        for _ in range(int(rng.integers(1, 5))):
+            length = int(rng.integers(20, 120))
+            events.append(_pulse(at, length, float(rng.uniform(20, 180)), float(rng.choice([0.0, rng.uniform(-1500, 1500)])),
+                                 float(rng.uniform(0, 360))))
+            begin, at = at, at + length + int(rng.integers(5, 180))
+        inside, after = begin + int(rng.integers(3, length - 3)), begin + length + int(rng.integers(3, 60))
+        fields = [float(rng.uniform(-300, 300))]
+        T1, T2 = (np.inf, np.inf) if case % 3 == 0 else (float(rng.uniform(0.05, 1.0)), float(rng.uniform(0.01, 0.08)))
+        _, signals = _replay(engine, events, after, fields=fields, T1=T1, T2=T2, echo_steps=[inside, after])
+        tol = _splitting_tolerance(events, fields, T1, T2)
+        for got, step in zip(signals[0], (inside, after)):
+            want = _water_oracle(events, step, fields, T1, T2)[:, 0]
+            assert got == pytest.approx(want[0] + 1j * want[1], abs=tol)
+
+
 @pytest.mark.parametrize('count,frequency,length,period', [(2, 500.0, 100, 200), (4, 1000.0, 38, 107)])
 @pytest.mark.parametrize('relax', [False, True])
 def test_analytic_voxel_plays_the_field_during_the_offset_train(tmp_path, count, frequency, length, period, relax):

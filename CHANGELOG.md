@@ -27,6 +27,8 @@ the project follows [Semantic Versioning](https://semver.org/).
 - **A signal read inside a pulse with a carrier offset is now stated in the scanner's frame.** It was stated in the
   turning frame of the pulse. Two 60° pulses at 500 and 1,000 Hz with an echo inside the second gave 0.10 − 0.64i in
   0.3.5 where −0.26 + 0.61i is right. Echoes after the pulses keep their values.
+- **A sequence that ends inside a pulse plays only what fits.** The rest of the pulse was pressed into the last instant.
+  The state is now the one a longer sequence has at that time. A pulse that begins after the end is refused.
 
 ### RF flip calibration
 
