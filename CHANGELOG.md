@@ -5,415 +5,113 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-- Columnar field views now preserve declared exact weighted-field values across walker, voxel and byte-range
-  selections, using the same decoder as replay packs.
-- The g-ratio menu now enforces its measured limits for impermeable walls and starts outside.
-  Exchanging water, partial starts of exchanging water, and starts inside walls require a direct read.
-  A pack with a permeability reference is refused. The menu reports the water and starting pools for
-  each allowed read.
-- With `pools=`, a g-ratio total requires one voxel covering the whole walked cell, where the stored
-  water shares apply. A total with unwalked plain axons is refused because the decoder lacks their
-  signal. The outside-water read is available without `pools=`.
-- A read that omits required sealed-lumen or myelin water now raises `tissue_water_missing`. The
-  message directs the reader to the reuse route and gives the omitted share when the header states
-  the water areas.
+### Upgrading from 0.3.5
 
-### Free water in a voxel, and echoes inside a pulse
+If you replay saved packs, check composite RF pulses, echo times and the estimator before comparing saved signals.
+Use dmipy-replay **0.4.x** with dmipy-sim **4.0**, dmipy-fit **4.0** and dmipy-design **4.0** when you use those tools.
+The umbrella is dmipy **4.0**, with dmipy-tract **0.2** for optional tractography.
+The released sim 3.0.2 and fit 3.1.0 require replay below 0.4. A script that only reads packs needs only the reader.
+Read **What stops a script** first, then **Numbers that change without an error**. If you also
+write packs, fit models or design acquisitions, read the corresponding companion's upgrade notes before regenerating inputs.
 
-- **Free water in an analytic voxel gave wrong values in `ReplayPhantom.replay_bloch`, in every release up to 0.3.5.**
-  Its relaxation was counted as T2 over the whole echo time, and the voxel's field was put on after the last pulse.
-  The voxel now takes the pulses, the field and both relaxation times together, as a packed substrate does. Examples
-  (T1 1 s, T2 50 ms):
+### What stops a script
 
-  | Sequence | 0.3.5 | Now |
-  | --- | ---: | ---: |
-  | Stimulated echo, short 90° pulses at 0, 5 and 25 ms, read at 30 ms, no field | −0.538 | −0.784 |
-  | Spin echo, 3 ms pulses starting at 0 and 10 ms, read at 21.5 ms, no field | 0.651 | 0.671 − 0.002i |
-  | The same with a field of 50 Hz | 0.651 | 0.507 − 0.036i |
-  | Gradient echo, one 30° pulse of 2 ms, read at 12 ms, field of 50 Hz | 0.393 | −0.375 − 0.124i |
+- `flip_deg is required for a phase-varying composite pulse` (or `flip_deg is required for a phase-varying B1Pulse`) — declare the intended net flip, e.g. `flip_deg=180` for the composite inversion 90ₓ–180ᵧ–90ₓ.
+- `rf_pulse_starts_before_sequence` — centre a finite pulse no earlier than half its length. For builder-generated excitation set `SequenceTiming(t_prep=...)` to at least half the excitation duration. For a hand-built sequence move the subsequent pulses, gradients and readout by the same amount, and cover the full grid with the walk.
+- `echo_beyond_walk` — shorten the echo or extend the simulated trajectories to cover it. The error prints both times. Extra grid samples beyond a covered readout need no extra walk. This also applies to scalar per-trajectory reads and to `study`, including native Pulseq imports with a shifted clock.
+- `multi_echo_read` — use `replay_bloch` for all echoes, or state the one readout the scalar route should use.
+- `TypeError: occupancy_at() missing 1 required keyword-only argument: 'event_clock_offset'` — supply the translation in seconds from stored event times to the acquisition clock, explicitly zero when they already share a clock. Upgrade dmipy-sim if its continuation code makes this call.
+- `window_opening_missing` — use a pack whose `provenance.window` supplies the original clock's `index` or opening time `t0` in seconds.
+- `window_clocks_mixed` — continue the original walk and cut the desired window afterwards. A continuation made from a cut starting partway through a walk mixes two event clocks.
+- `the analytic pose response of … needs its angular band limit` — for a dispersed closed-form substrate, supply `angular_band(seq) -> (L, eps)`, where a spherical polynomial of degree `L` approximates the directional response to within `eps`. Use a supported dmipy-fit 4.0 model, a pack-backed orientation distribution, or evaluate individual point orientations directly.
+- `angular_band returned (L, eps)` — declare a non-negative integer degree (scalar or per measurement) and a finite non-negative residual.
+- `declares an angular band of …, past the 256 orders` or `the analytic pose response of … still has a tail at order …` — use a response with a valid bound within 256 orders, read point orientations, or use a simulated pack.
+- `analytic_pose_response evaluates row subsets of the acquisition and needs …` — pass a sequence that supports measurement selection, or build and read its rows separately.
+- `axial-orbit: …`, `full-orbit: …`, `odf: …` or `… needs the pose expansion` — remove the forced estimator to let replay choose, use `estimator="naive"` for a direct weighted mean, or let replay expand the requested distribution over poses.
+- `unknown replay estimator` — use a documented estimator name, or let replay select it.
+- `axial_diffusion: …` — remove forced `estimator="axial"` if geometry, Gaussian increments along the fibre, time steps, pool occupancy, gradients or field fail its checks.
+- `phase_split: …`, `axial_read: …` or `full_read: …` on a spatially varying field — use direct replay. `phase_vectors` still refuses any active field term and still returns its original three values.
+- `ScannerSequence.select` row out of range — pass measurement indices in `range(n_meas)`.
+- `surface_promise_without_channel` — regenerate the pack with wall-contact data for positive surface relaxivity, or use a zero-relaxivity envelope when no wall contact is needed.
+- `surface_flag_mismatch` — regenerate with an envelope whose surface-relaxivity flag agrees with its bound.
+- `field_flag_mismatch` — regenerate with the envelope's field flag and the stored field channel in agreement.
+- `channel_storage_mismatch` — re-export so that channels declared absent have no stored tensors. A header-only check can inspect declarations alone.
+- `header_duplicate_key: <path>` — re-export with one occurrence of each JSON key, including equivalent escaped spellings.
+- `voxel_finer_than_certified` — use one voxel containing the whole simulated cell when that's all the certificate covers, or use a pack certified for finer voxels.
+- `per_pool_read_of_whole_cell` — read the pools together, or use a pack with a separate certificate for the requested pool.
+- `columnar_block_digest_mismatch` or `columnar_padding_nonzero` — fetch a clean copy of the pack or re-export its damaged blocks.
+- `columnar_column_block_absent`, `columnar_column_codec_unsupported`, `columnar_column_layout_unsupported` or `columnar_bands_mismatch` — fetch all blocks from the same commit, or re-export in a supported layout with matching time-mode counts.
+- `host_dither_route`, `host_dither_record_unknown`, `host_dither_runs_invalid` or `host_coding_field_absent` — use a route that supports the pack's stored quantization offsets, or regenerate with valid offsets and coding fields.
+- `header_column_wrong_version`, `header_column_inline`, `header_column_missing`, `header_column_descriptor`, `header_column_sha256_mismatch` or `header_column_payload` — reread a complete export at one commit with valid external header columns. Regenerate an invalid export.
+- `design_mask_mismatch` or `design_table_mismatch` — regenerate the spin-weight column with the selection mask and design table from the same seeded design.
+- `tissue_water_missing` — use the reuse read named in the message to include omitted water inside sealed axons or in myelin. The message includes the missing share when the header provides the areas.
+- `reuse_rung_too_short` — choose a longer stored trajectory set for the scaled pore when the omitted echo contribution exceeds its error limit.
+- `surface_window` — choose a longer stored trajectory set for the sheath, or end the active field and gradient before the scaled surface window ends.
+- The address and `revision=` state different revisions, or `revision=` is supplied for a local path — give one Hub revision and remove the keyword for local opens. If the Hub returns another commit, reopen at the intended commit.
+- `UnknownRevision`, `NoSuchFile` or `PrivateOrMissing` — check the commit or branch, the file path at that commit, or the dataset and your access token, respectively.
+- Invalid Watson concentration, degree or axis — pass a finite non-negative concentration, a supported degree and a valid direction. Invalid `ensemble` inputs — pass floating-point values in the documented domain.
 
-  A spin echo with short pulses was right and stays the same to 0.004. `ReplayPhantom.replay`, which plays no pulses,
-  is not touched.
-- **A signal read inside a pulse with a carrier offset is now stated in the scanner's frame.** It was stated in the
-  turning frame of the pulse. Two 60° pulses at 500 and 1,000 Hz with an echo inside the second gave 0.10 − 0.64i in
-  0.3.5 where −0.26 + 0.61i is right. Echoes after the pulses keep their values.
-- **A sequence that ends inside a pulse plays only what fits.** The rest of the pulse was pressed into the last instant.
-  The state is now the one a longer sequence has at that time. A pulse that begins after the end is refused.
+- `g_read_needs_permeability` — replay a direct walk at the intended g-ratio (inner-to-outer axon radius) and permeability.
+- `g_limits_unmeasured`, `g_partial_exchange_start` or `g_pool_not_decoded` — use a direct read for exchanging water, partly sampled exchange pools or starts inside walls.
+- `g_pool_total_needs_whole_cell` — use one voxel containing the whole cell for `pools=`, or omit `pools=` to read outside water by voxel.
+- `g_pool_composition_incomplete` — walk the plain-axon water for a total, or omit `pools=` for outside water.
 
-### RF flip calibration
+### Numbers that change without an error
 
-- `B1Pulse.windowed_sinc` now scales the signed area of the envelope. Negative side lobes undo part of
-  the rotation. In 0.3.x these default-Hamming pulses (1 ms, 1 µs raster) tipped less than requested.
+An estimator turns simulated spin trajectories (walkers) into a signal estimate. A band is a stored time mode of a trajectory. Use the same pack and acquisition when checking the effect of this upgrade.
 
-  | Requested flip (°) | Zero crossings per side | 0.3.x rotation (°) | 0.3.x abs(Mxy) | 0.3.x Mz | Corrected rotation (°) |
-  | ---: | ---: | ---: | ---: | ---: | ---: |
-  | 90 | 2 | 79.1 | 0.982 | 0.189 | 90 |
-  | 90 | 3 | 68.9 | 0.933 | 0.360 | 90 |
-  | 180 | 2 | 158.3 | 0.370 | −0.929 | 180 |
-  | 180 | 3 | 137.8 | 0.672 | −0.741 | 180 |
-  | 700 | 3 | 536.0 | 0.071 | −0.997 | 700 |
-
-  Remove any manual increase to the constructor's requested flip and pass the desired rotation directly.
-  The higher peak B1 needed to play that rotation can affect scanner limits. For existing sampled
-  waveforms, keep the samples to retain the played pulse and update any declared flip to its signed area.
-  Phase-varying pulses require a declared design flip, so `B1Pulse.composite([(90, 0), (180, 90), (90, 0)], ...)`
-  now needs `flip_deg=180`; in 0.3.x it was accepted without one. `total_nutation_rad` and `total_nutation_deg`
-  report the integral of the nutation rate.
-
-### Echo readouts
-
-- A refocusing schedule can specify which echoes it reads. With one stated readout, replay and planning
-  use that echo's diffusion encoding, relaxation and field history. Echo times include only rephasings
-  reached before the next pulse. Multiple stated readouts can be read with vector Bloch replay.
-
-### Echo time with preparation
-
-- Builders measure TE from the centre of excitation. Set `t_prep` to at least half the excitation
-  duration to play a finite excitation. The encoding and readout move with the RF schedule. The walk
-  must cover the full grid, including preparation. The default preparation time is zero.
-
-### Breaking
-
-- With a nonzero preparation time, FEXI reports TE and transverse time without the preparation.
-  Its RF pulses, gradient blocks, mixing time and readout keep their previous placement. Scalar relaxation
-  excludes the idle time before excitation from T1 attenuation.
-
-- **A finite pulse that begins before the sequence is refused.** A pulse is stated by its centre `t_s` and its length
-  `duration_s`, so one centred earlier than half its length (for example a 2 ms excitation centred at `t = 0`) begins
-  before `t = 0`. `replay_bloch` pressed its first half into `t = 0` and ended it at half its length, where
-  dmipy-sim's forward engine started it at the first step and played all of it; the two engines gave different states.
-  Both now refuse it by name, `rf_pulse_starts_before_sequence`, and the message states the earliest valid centre,
-  `duration_s / 2`. Nothing is shifted or clipped. A hard pulse (`duration_s = 0`) at `t = 0`
-  and a pulse that begins exactly at 0 play as before, and the replay of a window (`t0` given) is unchanged. Move the
-  pulse's centre to half its length to keep it; the values of the pulse it replaces differ, because the reader had
-  cut its first half.
-- `pack.study(study)` now uses the same estimator as `pack.replay` for each measurement. Values can change when a pack
-  declares a symmetry that allows averaging. Pass `estimator="naive"` to request the direct walker mean. The study
-  result's `.se` gives the standard error for each tissue, scanner and measurement.
-  A study of many settings takes longer: 24 tissues on 50,000 walkers and 64 directions take about three times as long as before;
-  that figure is one workload's benchmark, not a promise.
-  Even with `estimator="naive"` the delegation changes what a study reads: the field's direction and scale, the
-  field-band selection, the tissue's time views and replay's eligibility checks all follow replay now (0.3.5's study
-  used the default-axis field projections -- on the checked magnetic pack with B0 along x, 0.67326185 becomes
-  0.67244300, SE 0.00449557), and a diffusivity view is formed and served where 0.3.5's study refused until the view
-  was contracted by hand (D = 1.6e-9 on a walk at 2e-9). Three qualifications: agreement with a replay of the FULL
-  acquisition does not guarantee agreement of a solo row under a shared cutoff (the batch and the solo read can
-  choose different band counts); the bound-pool restriction remains -- `study` refuses a relaxing bound-pool read
-  and offers no bound-pool inputs; and `.se` can be NaN on routes where replay has no standard error. The read now
-  repeats per acquisition and per pair.
-
-- **The default replay is a different estimator.** A plain `pack.replay(waveform)` may now return a different, less noisy
-  value than in the last release. It uses the pack's declared symmetry where that keeps the expectation of the read, and
-  the plain (weighted) mean where it does not. `result.estimator` names the estimator that ran: one name, or, where the
-  rows of one sequence were read by different ones, a tuple with one name per measurement in acquisition order (the rows
-  that allow an average take it, the others are read by the fallback, the plain mean or, for an orientation distribution, the
-  pose expansion, each with its own `.se`, `.cutoff_error` and plan;
-  a `Protocol` keeps one entry per sequence). `result.se` is one standard error from that read's walkers. The orbit
-  averages (axial, full, ODF) are used only where
-  - the encoding of a row is collinear at the waveform's own precision (a float32 waveform is judged at a relative
-    residual of `4 eps sqrt(n_t)` of its largest sample, not at a fixed 1e-12, which no oblique float32 row met);
-  - the pack's spin weights are constant within every selected pool: weights that vary within a pool (a position-dependent
-    weight, as a recertified merge writes) are not invariant under the symmetry, the average would estimate another
-    quantity, and the read is the plain weighted mean, with `result.plan.estimator_note` saying why;
-  - the selection is a pool by id (a boolean walker mask is never averaged), the field term is off or uniform over the
-    compartment, and the encoding is balanced.
-
-  Pass `estimator="naive"` to get the previous result for the same waveform and read settings, bit for bit (checked on ten
-  cases: relaxation over two windows, relaxivity, a pose, `tol=None`, and others). An explicit estimator that the read does
-  not allow is refused by name (`axial-orbit: ...`, `full-orbit: ...`, `odf: ...`, `... needs the pose expansion`,
-  `unknown replay estimator`), and so is a `ScannerSequence.select` row outside `range(n_meas)`.
-
-  Two qualifications to this summary. On an eligible pack that declares straight fibres, the automatic estimator can
-  select a conditional Gaussian axial-diffusion read whose value, standard error and transverse-only plan differ from
-  the ordinary walk estimate, and an explicit `axial` can be refused with `axial_diffusion` diagnostics (the geometry,
-  increment declaration, physics step, occupancy, gradient or field). And the bit-for-bit promise of
-  `estimator="naive"` holds only where the same read remains admitted, with its timing, occupancy clock and input
-  waveform unchanged.
-
-  **What a user sees who upgrades the reader alone**, with dmipy-fit 3.1.0 (its pin is `dmipy-replay>=0.3.1,<0.4`):
-  dmipy-fit's own values stay bit-identical, since its engine reads the plain mean; `pack.replay()` on a pack with a declared
-  symmetry changes within its stated error, by up to 1.0e-2 in the signal on the committed test packs (2.6e-4 to 1.0e-2 on the
-  five comparisons fit 3.1.0's tests make against `pack.replay()`, the largest on a pack of two windows, imaginary parts
-  included), so fit's engine and `pack.replay()` no longer agree to 1e-7 until `estimator="naive"` is passed;
-  `estimator="naive"` returns the 0.3.5 numbers bit for bit (checked on the committed packs; a sequence whose grid
-  runs past its echo is the exception -- see Fixed); and fit's phantom models on an oriented `ModelSubstrate` are
-  refused (next item) until fit states its angular band, which is a change of its own in dmipy-fit.
-
-  Pairing, plainly: the comparison above with dmipy-fit 3.1.0 is conditional -- fit states `dmipy-replay<0.4`, so
-  reading it against this release forces a pairing outside fit's stated dependency, and the released simulator 3.0.2
-  states `>=0.3.5,<0.4` as well. The 0.3.5 pairing advice is valid for 0.3.5; it does not by itself establish
-  pairing with this release.
-- **A closed-form pose response must state its angular band.** `analytic_pose_response` (and so `ReplayPhantom.replay` with
-  an oriented model substrate) refuses a form that has no `angular_band(seq) -> (L, eps)`, or one past 256 orders, by name.
-  A response sampled at finitely many poses cannot bound its own content between the samples, so a closed form now states
-  its band (within `eps` of a spherical polynomial of degree `L` in the substrate axis); the grid is sized to it, the content
-  up to `L` is computed, and `eps` is carried into the bound. `FreeWater` states `(0, 0.0)`. A dependant's own forms need the
-  method: dmipy-fit's `ModelSubstrate` does not state it yet, and its phantom models are refused until it does (a change in
-  dmipy-fit, not in this one). The requirement applies where an analytic projection is needed -- a phantom that evaluates
-  the model directly at each point pose needs no band -- and the projection also refuses an invalid band record, an
-  unsupported input row-subsetting and a response that exceeds its declaration, by name; it can compute different
-  coefficients and bounds than before.
-
-- **`compression.occupancy_at` requires `event_clock_offset`.** Its third argument is followed by the keyword-only
-  `event_clock_offset` (s), which has no default: a call without it raises `TypeError`. Released dmipy-sim 3.0.1 calls it
-  without (`replay.continuation.end_state`).
-- **A window cut from a longer walk states where it opens.** A read that mixes stored event times with the acquisition
-  clock places them by `provenance.window`: its `index`, or its `t0` (s), which the prefix packs of released dmipy-sim
-  3.0.1 state. A record with neither is refused as `window_opening_missing`.
-
-### Changed
-
-- Replay results show the per-measurement `.cutoff_error` estimate beside `.se`. It uses half the projected
-  phase variance of omitted stored bands and modes, assuming independent contributions. A restricted-cylinder replay
-  exceeded the estimate by roughly a tenth. Use `tol=None` without explicit count limits for a full stored read
-  with zero cutoff error, including when comparing with an exact solution.
-- Opening a pack now checks its surface-relaxivity promise. Two packs are refused by name that the last release
-  opened: one whose envelope allows a positive relaxivity but whose contact channel is not stored
-  (`surface_promise_without_channel`), and one whose `surface_relaxivity` flag contradicts the bound it states
-  (`surface_flag_mismatch`). Such a pack never held what a relaxivity read needs, or says two things about it: walk
-  it again, or build it with an envelope whose relaxivity bound is zero. In the same way a header that contradicts
-  itself or its file is refused: a field flag against the field channel's declaration (`field_flag_mismatch`), or a
-  channel declared absent whose tensors are stored (`channel_storage_mismatch`). A check of the header alone, without the
-  tensor names, judges only what the header declares.
-
-- The Miller recurrence for the spherical Bessel functions is written once (`so3.miller_step`, `so3.miller_normalise`,
-  generic over the array namespace); the host, JAX and torch kernels call it.
-
-- The decode-band test no longer forces `OPENBLAS_CORETYPE=Haswell`, which crashed (SIGSEGV) on AVX-512 AMD hosts. It forces
-  `Nehalem` and `Sandybridge` instead (kernel paths other than the host's, within the same stated band), each refused by
-  name where numpy detects no SSE4.2 / AVX, so a successful whole-band session ran at least two comparisons. A session that selects the whole decode
-  band and runs fewer than two comparisons now exits non-zero (it used to pass with every case skipped), and a forced core
-  equal to the host's own OpenBLAS default is skipped by name (so is the combined case where no other core is runnable); a setting run twice counts once. Test-only; the decode is unchanged.
-- `from_pgste_waveform` returns a sequence of family `'waveform'`, not `'pgste'`. It accepts any designed gradient
-  waveform, so labelling it `'pgste'` made a consumer that routes by family (a PGSE closed form for `pgse`/`pgste`)
-  treat it as a canonical PGSTE. Only `pgste(...)` carries `'pgste'`. The stimulated-echo structure is unchanged
-  (`stimulated_echo`, `TM`, `encoding.ste_flip_angles`). Nothing in this package reads family `'pgste'`.
-
-- **The Bloch route recovers the longitudinal magnetisation toward 1.** `replay_bloch` (numpy and JAX)
-  serves every schedule a finite T1 states, where 0.3.5 decayed `M_z` toward zero: between and during pulses each
-  pool's `M_z` follows `M_z(t+dt) = 1 + (M_z(t) - 1) exp(-dt/T1)`: the equilibrium is 1 per walker for every pool, a pool's water
-  weight being counted once, in the spin weights, so a tissue at rest stays at rest. A walker starts at
-  `M = (0, 0, 1)` and relaxes with the rate of the pool it is in; the regrown part carries no phase from before and is the same for every walker of a pool. With
-  no finite T1 stated the numbers are bit for bit 0.3.5's. The numbers move exactly where a later pulse tips
-  regrown magnetisation back into the read: stimulated echoes, inversion and saturation recovery, and
-  repeated-excitation trains with a finite T1. One example, a 20-pulse 60-degree train (one pulse every 100 ms,
-  T1 1.0 s, T2 80 ms, read at 1.901 s) on static walkers: 0.3.5 reads `-1.979818315260757e-07j` (its decay-only
-  model), the recovering route reads `-0.12265408440730785j`.
-
-### Fixed
-
-- **A Hub token is sent only to the Hub's own host.** It went with every request, and urllib copied it into a redirect
-  to another host (the Hub's CDN); a redirect to another host, and a CDN location kept from an earlier read, now go
-  without it.
-
-- **A lumen read on a rung that ends before the echo bounds its error** (`reuse.read_lumens`). For a view whose
-  walk ends before the echo, the phase contribution to `ObjectRead.dropped` is `min(p, 2)` per measurement, with
-  `p = gamma (a + |c|) int |G_perp| dt + gamma a |g1| int |gate| dt + gamma int |G_z| sqrt(z2 + 2 D t) dt` over the
-  omitted span. The transverse bound uses the lumen radius and the axial rms includes the spread from the start
-  of the walk. The bound applies to the read's mean. The omitted-gradient contribution is zero when the gradient
-  is off over that span, and the total omitted error is zero when the view covers the echo.
-  `read_lumens` completes bulk relaxation (`T2`, `T1`) and wall contact (`rho2`, `rho1`) over the full gate.
-  Wall contact adds `2 (1 - exp(-x))` to the bound, where `x` is the mean contact exponent over the missing span.
-  This allowance covers correlation between phase and contact. `pool` and `compose_voxel` propagate the bound.
-  The reader serves an echo beyond the scaled walk when its omitted-tail bound meets the rung's cap. Above the cap,
-  `reuse_rung_too_short` reports the scaled walk duration and the echo time. A sheath with an active gradient or
-  field gate beyond its scaled surface window is refused as `surface_window`.
-- **An echo beyond the walk is refused by name, on every route that takes one.** `echo_beyond_walk` names the echo
-  time and the walk's duration, both printed in full so the two times always differ. It is enforced by `replay`,
-  `replay_bloch`, `walker_signals`, `walker_phases`, `field_term_active`, `plan` and `waveform_band`, and so by
-  every route that delegates to them (`study` included); until now the scalar per-walker routes served an overlong
-  echo, and a 0.3.5 user sees one refused where it was read out to the grid's end. The refusal compares the
-  sequence's readout TIME with the walk, not its grid span: a zero tail past the echo neither counts nor demands a
-  window the pack does not hold.
-- **Nothing after the stated readout counts.** Relaxation, surface contact, gradient phase and field phase all stop
-  at the echo: a 5 ms echo on a 7 ms grid with T2 = 31 ms reads exp(-5/31) = 0.8510449577, where 0.3.5 read
-  0.7978725137 by relaxing through the 2 ms of dead time. A sequence with several echoes is refused by name
-  (`multi_echo_read`) on a route that reads one value per measurement; `replay_bloch` reads each echo at its own
-  time. A sequence whose grid ends at its echo is read bit for bit as before.
-- **An echo at the walk's end with a pulse at the same instant reads the state after the pulse** (-i for a hard
-  90°), as an in-walk echo after a pulse does; it read the state before the pulse.
-- **An imported Pulseq file's clock begins at its first pulse, whatever its frequency offset.** A preparation played
-  before the excitation -- an inversion at zero offset -- now starts the walk instead of lying outside it, and the
-  echo, the grid span and an explicit `readout_s` interval shift with the clock; the b-value can change as well when
-  a slice gradient or another nonzero moment remains at the echo (the encoding gate still opens at the excitation
-  centre, but that does not keep b fixed). The onset claim holds for native imports without a preserved dmipy grid
-  or RF schedule. Signals of imported block pulses were up to 0.7 % too high in the cases checked, and a block
-  example with a nonzero remaining moment exceeds that; a walk made to the old imported clock may now fail
-  `echo_beyond_walk`.
-- A relaxation read of a later window taken on its own (`pack.window(i)` with `i > 0`, or a pack that dmipy-sim cut from a
-  longer walk at `t0 > 0`) applied no T1 or T2 to walkers whose pool is stored as events: it returned 1 where, for example,
-  0.56 is exact. The whole pack and its first window were read correctly.
-- The default axial read's J0 is a table on numpy alone, exact to 1e-14 for arguments up to 10,000; `orbit.axial_orbit` no longer
-  needs the `pose` extra. The default read of 100,000 walkers in 64 directions takes about 1.5 times as long as the plain mean.
-- A pack that was cut from the middle of a longer walk and then continued is refused when its windows are read
-  (`window_clocks_mixed`): the event times of its parts are on two clocks. A pack cut from the start of a walk is not affected.
-
-- The analytic pose projection (`analytic_pose_response`) no longer reports a bound a kernel can exceed: a response
-  sampled at finitely many poses cannot bound its own content between the samples, so the declared angular band and its `eps`
-  are carried into the bound. (Forms that state no band are refused: see Breaking.)
-- Watson zonal ratios keep full accuracy at every concentration: the series (positive weights, a window of
-  `14 sqrt(kappa)` terms around its peak, no gamma-function cancellation) is used up to `kappa = 1e10`, where the
-  leading asymptote is below `1e-13` for every order to 64; the first-order asymptote that took over at `kappa = 700`
-  was off by `4e-3` at order 16. Equal-concentration Bingham distributions take the same evaluation. Invalid
-  concentration, degree and axis inputs now receive explicit refusals by name instead of a silent clip or a numerical
-  failure.
-- `ScannerSequence.select` slices every row-indexed concomitant record the accessors read (an ndarray phase, a
-  flat phase, an array of positions), not only tuples and lists.
+| What you do | Direction and size in an example | Why the new result is right | How to get the old value |
+| --- | --- | --- | --- |
+| Call `pack.replay` or `pack.study` on a pack with a declared symmetry | For a 2,000-trajectory, 32-band cylinder at b = 1,000 s/mm², diffusion alone across the axis rose **0.792086 → 0.800791** (+0.008704). With T2 of 50 and 80 ms it rose by 0.007682 and 0.008035. The same changes appeared at 3 and 7 T in a study without active susceptibility, and turning the cylinder swapped the affected directions. An independent 2,000-trajectory, 64-band cylinder at the same b-value, with square 1 ms gradient lobes 4 ms apart and TE = 6 ms fell **0.855060 → 0.852860** across the axis. | Averaging over symmetry-equivalent orientations preserves the expected signal and reduces Monte Carlo noise. The change can have either sign. An eligible straight-fibre pack can also integrate independent Gaussian diffusion along the fibre, changing the signal, standard error and plan. | Pass `estimator="naive"` to either call for the old weighted mean on the same pack and waveform with the same timing and read settings, provided the read is still admitted. |
+| Compare a replay signal with a saved dmipy-fit 3.1 result | Five fit comparisons on stored test packs, including a complex read across two windows, differed by 0.00026–0.010 in absolute signal after changing the replay default. | Fit 3.1 used the direct weighted mean. The new reader can use symmetry averaging. | Compare with `estimator="naive"` on the same admissible read. For a supported fit-and-replay installation use fit 4.0 with replay 0.4. |
+| Run a magnetic or diffusivity-adjusted `pack.study`, even with `estimator="naive"` | On a magnetic pack with B₀ along x, a signal fell **0.67326185 → 0.67244300** (new standard error 0.00449557). A tissue at D = 1.6 × 10⁻⁹ m²/s on a 2 × 10⁻⁹ m²/s walk can now be read without manually making a time-scaled view. | Each tissue, scanner and acquisition uses replay's field direction, field strength, field bands, tissue clock and eligibility checks. A batch can share a band count different from a read of one row. | The estimator option restores the mean only. For the old field or timing calculation there is no way back, keep 0.3.5. |
+| Use finite T1 in `replay_bloch` with a later pulse that tips recovered magnetisation | At TE = 6 ms, T1 = 1 s and 90% B1 with the 90ₓ–180ᵧ–90ₓ composite refocusing pulse, the b = 0 magnitude fell **0.7406 → 0.7398**. The diffusion-weighted transverse cylinder read fell 0.592908 → 0.592225 and the axial read rose 0.020720 → 0.020730. With the 64-band cylinder above, T2 = 50 ms and zero offset, the b = 0 magnitude rose 0.884076 → 0.884118. At 225 Hz it rose 0.893079 → 0.893708. A static 20-pulse 60° train at 100 ms spacing (T1 = 1 s, T2 = 80 ms, read at 1.901 s) grew from about −1.98 × 10⁻⁷ i to −0.122654 i. | Longitudinal magnetisation recovers towards equilibrium in each pool, during and between pulses, with water fractions counted once. A later pulse can add recovered magnetisation to the echo or cancel part of it. This applies to imperfect spin echoes, stimulated echoes, recovery preparations and pulse trains in NumPy and JAX. | No way back, keep 0.3.5. Omitting T1 changes the physical model. |
+| Read an analytic free-water voxel with `ReplayPhantom.replay_bloch` | With T1 = 1 s and T2 = 50 ms, a stimulated echo (90° pulses at 0, 5 and 25 ms, read at 30 ms, no field) moved **−0.5379 → −0.7846**. A spin echo (3 ms pulses starting at 0 and 10 ms, read at 21.5 ms) moved **0.651 → 0.671 − 0.002i** at zero offset and **0.651 → 0.507 − 0.036i** at 50 Hz. A gradient echo (2 ms 30° pulse, read at 12 ms, 50 Hz) moved **0.393 → −0.375 − 0.124i**. A short-pulse spin echo stayed within 0.004. | RF, field, T1 and T2 act together through the sequence, as they do for a packed substrate. The scalar `ReplayPhantom.replay` calculation is unchanged by this fix. | No way back, keep 0.3.5. |
+| Read during a pulse with a carrier offset | Two 60° pulses at 500 and 1,000 Hz, starting at 0.20 and 2.60 ms and lasting 1.50 and 0.76 ms, changed **0.10 − 0.64i → −0.26 + 0.61i** at the 3.14 ms readout (113 Hz uniform offset, T1 = 90 ms, T2 = 25 ms). | The signal is expressed in the scanner's rotating frame at every readout, including during an offset pulse. | No legacy read option, keep 0.3.5 for the previous output. |
+| End the propagated sequence inside a finite pulse | The echo agrees with a longer propagation read at the same instant. The change depends on how much of the pulse extended beyond the endpoint. | Only rotations played before the endpoint contribute. The remainder is no longer compressed into the last time step. A pulse beginning after the interval is refused with `RF event at t = … lies outside the walk`. | No way back, keep 0.3.5. |
+| Construct a `B1Pulse.windowed_sinc` | On a 1 ms Hamming-windowed pulse sampled at 1 µs, a 90° request with two or three zero crossings per side gave **79.1° or 68.9° → 90°**. A 180° request gave **158.3° or 137.8° → 180°**. A 700° request with three crossings gave **535.94° → 700°**. | Signed RF area determines the flip of a fixed-phase pulse. Negative side lobes undo some rotation. Check peak B1 against scanner limits with the corrected calibration. | Remove any manual compensation when targeting the desired flip. To retain an old played pulse, reuse its saved samples and declare the signed-area flip. |
+| Compare TE or relaxation with preparation | For a 3 ms excitation, centre it at least 1.5 ms after sequence start. In FEXI, reported TE and transverse time each decrease by the nonzero preparation interval, with the existing pulse, gradient, mixing and readout placement. A scalar T1 read no longer attenuates during idle time before excitation. | TE starts at excitation. The builder translates the played grid and readout with any specified preparation, and the walk covers them from sequence start. | Use the full grid or readout timestamp for time measured from sequence start. For the previous relaxation calculation, keep 0.3.5. |
+| Read an echo on a grid that extends past it | With TE = 5 ms, a 7 ms grid and T2 = 31 ms, the signal rose **0.7978725137 → 0.8510449577**. | Relaxation, wall contact, gradient phase and field phase stop at the stated readout. | To reproduce relaxation through the tail, state the grid end as the readout if that is the intended measurement. For the original acquisition and previous calculation, keep 0.3.5. |
+| Put a hard 90° pulse at the readout at the end of the walk | The complex signal changed **0 → −i** for a spin initially at equilibrium. | The endpoint read includes the pulse at that instant. | No way back for that schedule, keep 0.3.5. |
+| Import native Pulseq RF without a preserved dmipy grid or RF schedule | At a 20 µs sample interval, a file with a zero-offset 0.8 ms inversion before excitation moved the readout from **4.96 to 7.20 ms**. In checked block-pulse examples the old signal was up to 0.7% too high, with a larger difference when a gradient moment remained at the echo. The b-value can change in that case. | The sequence clock starts at the onset of the first pulse at any carrier offset. The diffusion-encoding gate still starts at the excitation centre. | Recheck the readout and walk length after re-import. For the old import calculation, keep 0.3.5 or use the saved acquisition if it still gives the intended read. |
+| Read a later window alone with event-stored pool occupancy and relaxation | A standalone later-window read that returned **1** returned approximately **0.56** with relaxation. The whole pack and first window already applied it. | The reader aligns events on the original walk clock before applying T1 and T2 in the requested window. | No way back for that relaxing read, keep 0.3.5. |
+| Project a dispersed closed-form substrate over orientations | Coefficients and error bounds can change with the declared degree and residual. For isotropic `FreeWater`, the angular degree and residual are both zero. | The projection resolves the declared orders and includes the residual in the error bound. Sampling a finite set of directions cannot bound response between the samples. | No legacy projection option, keep 0.3.5. |
+| Evaluate Watson orientation distributions or equal-concentration Bingham distributions | At concentration 700 and harmonic order 16, the former asymptotic approximation erred by about 0.004. The evaluation uses a positive-term series up to concentration 10¹⁰, where the leading asymptote is below 10⁻¹³ through order 64. | The series avoids cancellation at high concentration and supplies the same stable ratios to the equal-concentration Bingham case. | No way back, keep 0.3.5. |
+| Read concomitant phase or position records after `ScannerSequence.select` | A result now uses the selected measurement's own phase and position entries, including arrays and flattened phase records. The difference depends on the rows selected. | All row-indexed records used by the accessors follow the selection. | To use another record, supply it explicitly. For the old selection behavior, keep 0.3.5. |
+| Dispatch on the family returned by `from_pgste_waveform` | The family string changes from `pgste` to `waveform`. The stimulated-echo structure, mixing time and flip angles are retained. | An arbitrary designed gradient need not satisfy the canonical PGSTE assumptions used by closed-form models. | Use `pgste(...)` for a canonical PGSTE. For the legacy family string on arbitrary input, keep 0.3.5. |
 
 ### Added
 
-- **A pack's address names its commit.** `hf://owner/name@REVISION/path` reads a commit sha, a tag or a branch (a branch
-  with a slash is percent-encoded, `feature%2Fx`); without `@` it is main, as before. One parser serves every route that
-  takes an address: `ReplayPack.open`, `ReplayPack.load` (with and without `windows=`), `read_rpk` (which now also takes an
-  `hf://` address), `hub.fetch`, `fetch_windows`, `fetch_tree`, `manifest` and `packs`, for the single-pack, the columnar
-  and the time-segment layouts. A `revision=` beside an address that states another revision is refused by name (the
-  same one is fine), and a `revision=` given for a local path or directory is refused instead of ignored.
-  The opened pack states what it was read at in `pack.pinned` (repository, path, the full commit sha; `pinned.uri` is
-  `hf://owner/name@<sha>/path`, which reopens exactly it), the same on every route and also when a branch or nothing was
-  given. Every file of one open is asked for by that sha, so a branch that moves between two requests cannot mix two
-  commits, and an answer that states another commit (`X-Repo-Commit`) is refused. The cache is keyed by the commit sha,
-  and a full sha that is cached needs no network. `hub.packs` lists each pack by its pinned address.
-- Three refusals, each naming the address: `UnknownRevision`, `NoSuchFile` and `PrivateOrMissing` (all `ValueError`s,
-  under `HubError`; the Hub answers a private dataset and an absent one alike, and the message says so, names where a
-  token is read from and whether one was found, and never shows it).
-- **Refusals by name since 0.3.5, on routes 0.3.5 already served** (a read that 0.3.5 served may now stop with one of
-  these, each named first in its message; none of these names exists in 0.3.5):
-  - a partitioned phantom (`replay_weighted_voxels`, `phantom.partition`): `voxel_finer_than_certified`;
-  - columnar packs (`ColumnarPack`): `per_pool_read_of_whole_cell`, `columnar_block_digest_mismatch`,
-    `columnar_padding_nonzero`, `columnar_column_block_absent`, `columnar_column_codec_unsupported`,
-    `columnar_column_layout_unsupported`, `columnar_bands_mismatch`;
-  - a pack stored with subtractive host dither, read by `walker_phases`, `replay` and the field and position decodes:
-    `host_dither_route`, `host_dither_record_unknown`, `host_dither_runs_invalid`, `host_coding_field_absent`;
-  - the header columns a hub or remote pack references: `header_column_wrong_version`, `header_column_inline`,
-    `header_column_missing`, `header_column_descriptor`, `header_column_sha256_mismatch`, `header_column_payload`;
-  - the weights column of a seeded design: `design_mask_mismatch`, `design_table_mismatch`.
-  The pack-opening refusals of surface relaxivity, a duplicate header key and a header against its file are named under
-  Changed and Added below.
-- Refusal names on routes new since 0.3.5 only (`dither_*`, `linked_channel_invalid`, `g_*`, `reuse_*` with
-  `pore_outside_ladder`, `lamella_outside_ladder`, `sheath_*` and `pore_rotation_seed`, `surface_*` except the two on pack
-  opening, `weighted_field_*`): see the module of each route (`dither`, `columnar_origins`, `g_pools`, `g_menu`, `reuse`,
-  `surface_read`, `weighted_field`).
+- Inspect `result.estimator`, `result.se` and `result.cutoff_error` to see the calculation, sampling standard error and estimated signal contribution of omitted time modes. A mixed acquisition reports per-measurement estimators and plans, grouped by sequence in a `Protocol`. A `study` reports standard errors per tissue, scanner and measurement, with NaN where replay supplies none. Use an individual Bloch replay with explicit bound-pool parameters for a relaxing bound pool. Use `tol=None` without count limits to read all stored modes. The error estimate assumes independent omitted contributions and uses half their projected phase variance. One restricted-cylinder read exceeded it by roughly a tenth.
+- Use the automatic symmetry estimate on balanced, collinear gradient rows when weights are constant within each selected pool and its field is off or uniform. Collinearity respects the waveform's numeric precision. A boolean trajectory mask or position-dependent weights use the direct mean, with the reason in `result.plan.estimator_note`. Orientation distributions can use an expansion over poses.
+- Inspect field eligibility with `field_scopes` and `field_term_active`. The verified case with a uniform induced field is the interior of a single isolated hollow cylinder, with an impermeable, non-binding wall and only the sheath magnetic. Periodic copies, combined sources and incomplete declarations are treated as varying fields. In one short spin echo the default plan dropped all 16 field modes, while a full read kept a 0.00633306 rad residual and was refused on the varying field. A PGSE with 0.5 ms pulses 4 ms apart, b = 10⁵ s/m², 3 T and susceptibility −10⁻⁶ retained 9 of 128 modes and 0.29 rad peak residual and was refused.
+- Use `phase_split` for gradient phase vectors plus per-trajectory field phase where the field scope allows it. Use `axial_orbit` for a cylinder and `full_orbit` for a sphere to average over equivalent gradient directions, or `axial_read` and `full_read` for averages with a standard error and optional empirical Bernstein bound. The bound requires equal effective weights over selected trajectories. The symmetry axis follows the read frame, and the declared symmetry must hold for the geometries the trajectories reach.
+- Use `odf_read` and a `FOD` for a Watson, Bingham, measured or isotropic orientation distribution. `FOD.bingham(frame, kappa, lmax)` constructs a Bingham distribution. The spherical harmonic calculation selects the smallest even order meeting `trunc_tol` and reports the bounds, chosen order, per-trajectory signals, standard error and optional empirical Bernstein bound. Pass a `FOD` rather than raw coefficients.
+- Select the recorded echoes on a refocusing schedule. Replay and planning use the encoding, relaxation and field history up to a single selected echo. Use vector Bloch replay for multiple readouts. Only rephasings reached before the next pulse qualify.
+- Build double or triple diffusion encoding with `dde` or `tde`, and four or more pairs with `mde` (which also accepts two or three). Each pair can have its own direction and timing. Mixing intervals separate pairs, and the b-tensor sums the paired contributions. Use `slew_rate=` for trapezoidal ramps, `timing=` for a `SequenceTiming` budget and `TE=` on the sample grid. For `tde` or `mde` inspect `build_record.pair_starts_s` and `b_per_pair` for the played starts and sample-integrated b-values, including ramps.
+- Build a constant-gradient spin echo or Carr–Purcell train with `constant_gradient(G, T, n_echoes=...)`. Specify gradient strength in T/m and total time in seconds. Use `refocus=False, allow_unrefocused=True` for the free-induction decay. The free-diffusion signal at a fixed total time has an attenuation exponent proportional to `G² T³ / n_echoes²` for the refocused train.
+- Build balanced steady-state free precession with `bssfp(TR, flip_deg, n_dummy=...)`. Specify enough dummy pulses to reach the intended steady state. Read its T1, T2 and off-resonance response with `acquisition.epg.bssfp_signal`, which sums the coherence pathways. `pathway_weight` refuses this new family because it has no single pathway.
+- Build multi-echo GRE with `mgre`, inversion or spoiled saturation recovery with `inversion_recovery` or `saturation_recovery`, and variable-flip spoiled GRE with `vfa_spgr`. Use `B1Pulse.gaussian` for a sampled Gaussian preparation or `ogse(..., shape="sine")` for a sine gradient on a compatible sample grid. Inspect `total_nutation_rad` or `total_nutation_deg` for the integrated RF rotation rate.
+- Pin a Hub pack with `hf://owner/name@REVISION/path` or an explicit `revision=`. A slash in a branch name is percent-encoded. All reads for an open resolve to one commit. Use `pack.pinned.uri` or `hub.packs` to record a reproducible address. A cached full commit can reopen without network access. `read_rpk` also accepts Hub addresses.
+- Read additional columnar layouts with stored origins, linked channels, quantization offsets, external header columns or verified seeded spin-weight designs. Reuse simulated motion inside sealed pores and myelin sheaths via the documented `reuse` and `surface_read` routes. Their feature and codec checks report incompatible records by name. See `columnar_origins`, `dither`, `weighted_field`, `g_pools`, `g_menu`, `reuse` and `surface_read` for their route-specific refusals.
+- Read a g-ratio menu for impermeable walls and starts outside. It reports the water and starting pools for each allowed read. With `pools=`, a total needs one voxel containing the whole walked cell and all its water represented. A total including unwalked plain axons is refused. Read outside water without `pools=`.
 
-- Pack headers and metadata are parsed by ONE function, `dmipy_replay.replay.container.loads_header`, which refuses a repeated key by
-  name (`header_duplicate_key: <path>`), an escaped spelling of a key included; a plain `json.loads` kept the last of two equal keys.
+### Fixed
 
-- Field scope for the orientation-average reads (`dmipy_replay.replay.orbit`). `field_scopes(pack)` declares each compartment
-  `off`, `uniform` or `varying` from the pack's whole declared field structure: only the lumen of ONE isolated hollow cylinder (a
-  source with one centre, one inner and one outer radius, summation `none` as the writer records a field without images, no cell side and no periodic axis, accepted as a STRICT schema of exactly the writer's record: the key set equals the writer's — an extra key such as `n_images`, `lattice_rows` or `series_order`, and a missing key, are both refused — and every value has its exact type, checked without NumPy coercion: a boolean is not a number, the centre is exactly two real numbers, `channels` is the writer's own channel list, `mean_subtracted` exactly false, `L` null, `periodic` three false booleans; matched by the walls' centres and radii, the
-  wall impermeable and non-binding, the sheath the only magnetic pool) is `uniform`; a lattice, a strand superposition or any
-  incomplete record is `varying`. `check_field_scope` refuses a field-active read of a `varying` compartment by name. A short spin
-  echo is not field-free by itself: under the default `tol=` the resolved plan drops its field modes (0 of 16 on the committed
-  short spin echo, zero residual) and the read is served, while `tol=None` keeps all 16 modes and the residual (0.00633306 rad) —
-  the read is then field-active and refused on a varying field. What the default plan drops is a property of each read, not of
-  spin echoes: a PGSE of 0.5 ms pulses 4 ms apart at b = 1e5 s/m^2, 3 T and chi_iso = -1e-6 keeps 9 of 128 modes (peak residual
-  0.29 rad) and is refused on a varying field; `field_term_active` answers for the read as it resolves. The isolated-source schema
-  takes exactly a finite Python `float` for the centre and radii (the writer's type: no int, NumPy scalar, `Fraction` or
-  `Decimal`; refused by type before any arithmetic), and `ensemble` refuses non-floating input dtypes and values beyond the
-  documented domain instead of clipping them (the bound is computed on the values the mean is).
-  `phase_split(pack, build, bvalues, **read)` returns `(w, ew, M, Phi)`: the gradient-only phase vectors and the per-walker field
-  phases, where the scope allows. **`phase_vectors` keeps its `(w, ew, M)` return and still refuses every field-active read**;
-  the four-tuple is the new function's. `axial_read`, `full_read` and `ensemble` give the averaged reads with their standard
-  error and an optional empirical-Bernstein bound (one-sided Theorem 4 at delta / 4 per tail; refused unless the returned value is
-  the plain mean of the selected walkers, which it then is exactly: zero-weight rows of an unselected pool take no part, and equal
-  weights normalised by their sum are averaged as the plain mean; `symmetry(pack, compartment)` judges only the pools the read starts in). The axis of an axial read is the declared axis in the frame of the phase vectors (`read_axis`: the stored
-  frame, or the lab frame under `orientation=`); an arbitrary boolean walker mask or caller weights are refused, and a
-  substrate declares a symmetry only where its walkers cannot reach the domain box (a reflecting or periodic square box has
-  quarter-turn symmetry only, so free diffusion in a box declares none).
+- Read `dmipy_replay.__version__` to get the installed distribution version. An uninstalled source tree reports `"unknown"` when there is no distribution metadata.
+- Select trajectories, voxels or byte ranges from a columnar field view and retain the exact values stored for weighted field data, using the same decoding as an opened pack.
+- Follow a Hub redirect or reuse a cached download address without forwarding the Hub token to another host.
+- Read a lumen (the inside of a hollow fibre) with `reuse.read_lumens` when the error bound for the unwalked tail fits the selected trajectory set's limit. The `ObjectRead.dropped` bound includes omitted gradient and field phase and wall-contact uncertainty. The read completes bulk and surface relaxation over the full interval. Pool and voxel composition carry the bound forward.
+- Call `orbit.axial_orbit` with NumPy alone. Its J₀ evaluation agrees to 10⁻¹⁴ through argument 10,000. In a 100,000-trajectory, 64-direction comparison the axial read took about 1.5 times the direct mean. A study with 24 tissues, 50,000 trajectories and 64 directions took about three times the old study time.
+- Rebuild a `dde` or `tde` sequence with `instantaneous()` while retaining the requested slew rate, timing budget and TE.
 
-- `dmipy_replay.replay.odf_read`: the orientation-distribution read of a pack -- each walker's axially averaged
-  kernel (:func:`dmipy_replay.replay.orbit.axial_orbit`, as a function of the cosine between the encoding
-  direction and the fibre axis) convolved with any orientation distribution in spherical harmonics by
-  Funk--Hecke, `odf_read(pack, build, bvalues, directions, fod, *, axis, trunc_tol=1e-9, eb_conf=None, **read)`.
-  The ODF is a `dmipy_replay.replay.fod.FOD` (Watson, Bingham -- new `FOD.bingham(frame, kappa, lmax)` -- a
-  measured FOD, or the isotropic powder), whose coefficients come from dmipy-analytic's own forms; a bare
-  coefficient array is refused. The convolution sum's `l_max` is adaptive: the read chooses the smallest even
-  order whose proved truncation bound -- dropping the orders above `L` moves a walker's read by at most
-  `sum_{l>L} sqrt(4 pi/(2l+1)) |kappa_l| ||p_l||_2` (Cauchy--Schwarz and the addition theorem), the ensemble
-  value by the `|ew|`-weighted mean of those -- meets `trunc_tol`, and returns the bound with the read
-  (`ODFRead.bound`, `ODFRead.walker_bound`, `ODFRead.l_max`) alongside the value, its standard error and the
-  optional empirical-Bernstein bound, all formed by the one shared helper `orbit.ensemble_read(w, ew, values,
-  eb_conf=...)` from the per-walker values (`ODFRead.per_walker`). The kernel's Legendre coefficients are the
-  closed form `kernel_coeffs(M, axis, lmax)` = `(2l+1) i^l j_l(|M|) P_l(axis . M/|M|)`, numpy alone. An axis
-  density is antipodally symmetric, so only the kernel's even orders enter. The phases come from
-  `orbit.phase_vectors` (the one band contraction), which refuses by name a read carrying a
-  susceptibility-field term; `orbit.ensemble_read` is now also the error bar of the orbit reads' tests.
-  Oracles: `kappa = 0` reproduces `full_orbit` exactly, `kappa -> infinity` approaches the undispersed
-  `axial_orbit` read within the proved bound, and a measured FOD, an intermediate-`kappa` Watson and a
-  Bingham match dense orientation quadrature per walker (`tests/test_odf_read.py`).
-- `dmipy_replay.replay.orbit`: the closed-form symmetry-orbit average of each walker's phase read, `axial_orbit(M, polar_angle, *, axis)`
-  (`exp(i cos(theta) M_a) J0(sin(theta) |M_perp|)`, a cylinder) and `full_orbit(M)` (`sin|M| / |M|`, a sphere), for the
-  walkers' phase vectors `M`, which `phase_vectors(pack, build, bvalues)` forms from `ReplayPack.walker_phases` (the one
-  band contraction) at the three coordinate directions. The mean over walkers of the average has the expectation of the
-  mean over walkers of `exp(i n . M)` at one direction, with less variance. `tools/measure_orbit_variance.py` measures
-  the saving on an isolated sphere and cylinder; `tools/make_orbit_packs.py` walks them. Both forms need numpy
-  alone. `phase_vectors` serves the gradient term only: a read that carries a
-  susceptibility-field term (`ReplayPack.field_term_active`, e.g. an unrefocused gradient echo with a tissue chi and a
-  scanner B0) is refused by name, because that term is the same for every direction and `n . M` would count it `sum(n)` times.
-- `mde(directions, delta, Delta, mixing_times, *, G=None, bvalues=None, dt, slew_rate=np.inf, timing=None, TE=None)`:
-  multiple diffusion encoding, N >= 2 PGSE pairs (a direction, and optionally a `delta` and `Delta`, per pair) with a
-  mixing time between each two, as a spin echo; family `'mde'`. `dde` (N = 2) and `tde` (N = 3) are special cases that
-  keep their signatures, outputs and families. The docstring cites the DDE conventions of Shemesh et al., Magn Reson Med
-  75:82 (2016) and says that "MDE" is this package's name for the N-pair generalisation. Tested at N = 4 against
-  hand-assembled pairs (`tests/test_mde.py`).
-- `dde` and `tde` take `slew_rate=`, `timing=` and `TE=` (defaults: square lobes, no budget, the smallest TE: the
-  sequences built so far are unchanged). A finite `slew_rate` gives every lobe ramps of `|G| / slew_rate` on top of
-  `delta`, and the b-tensor is the sum of the pairs' trapezoid b (`tests/test_pair_plan.py`); `tde(bvalues=...)` then
-  solves each pair for the b asked for. `timing` is a `SequenceTiming` budget; `TE` a whole multiple of `dt`.
-- `pgse`, `dde` and `tde` are one, two and three pairs of one plan (`SpinEchoPairs` in `sequences/assemble.py`): the
-  ramps, the timing budget, the TE search and the grid are implemented once, and a test refuses a second definition of
-  a pair. `pgse` is byte-identical to before; `dde` and `tde` are value-identical (the stored `G` differs only in the sign
-  bit of zero samples, `-0.0` against `+0.0`, and every other field is byte-identical), swept in
-  `tests/test_pairs_identity.py`.
-- `ogse` (every shape) is a pair of the same plan: its lobe is the oscillating block, so the placement, the gap checks,
-  the 180's window, the timing budget and TE exist once; the whole-lobe and sine whole-step rules stay in its sampler. Its
-  outputs are byte-identical to before, in every shape (swept against the previous release in `tests/test_pairs_identity.py`).
-  `sequences.assemble.SpinEcho` is now the one-pair `SpinEchoPairs`.
-- The `dde`, `tde` and `mde` rules for a pair on a `dt` grid (whole steps, `delta <= Delta`, positive mixing, the 180 on a
-  sample) are stated once, and one test refuses a builder that places a lobe or checks a gap of its own
-  (`tests/test_one_plan_guard.py`).
-- The `build_record` of `tde` and `mde` states each pair as assembled: `pair_starts_s` is the time of its first played
-  sample (ramps, budget and TE included; a list of `N`, or `(n_measurements, N)` when ramps place a batch's measurements
-  differently), `b_per_pair` the b of the samples it plays (stated for every slew rate, not only for a `bvalues` target;
-  it was the closed-form square b, to which it agrees within 1e-7 relative).
-- The `dde` and `tde` build specs carry `slew_rate`, `timing` and `TE`, so `instantaneous()` rebuilds the call it was given.
-- `constant_gradient(G, T, *, n_echoes=1, refocus=True, allow_unrefocused=False, gradient_directions=None,
-  n_t_per_echo=100)`: a steady gradient `G` (T/m) held from the 90 at t = 0 to the echo at `T`, the 180 at `T / 2`
-  (the classic steady-gradient spin echo); `n_echoes > 1` is the Carr-Purcell / CPMG train of it over the total time
-  `T`. `G` and `T` have no default; the axis defaults to z; the gradient has no ramps. Family `'constant_gradient'`.
-  Oracles (`tests/test_constant_gradient_oracle.py`): free diffusion attenuates the echo by
-  `exp(-gamma^2 G^2 D T^3 / 12)` (Hahn 1950, `exp(-(2/3) gamma^2 G^2 D tau^3)` at `T = 2 tau`) and the `n`-echo train
-  by `exp(-gamma^2 G^2 D T^3 / (12 n^2))` (Carr and Purcell 1954); `refocus=False` (refused unless
-  `allow_unrefocused=True`) is the free-induction decay, `exp(-gamma^2 G^2 D T^3 / 3)`. `seq.b()` follows the package's
-  grid integral: a refocused echo to `2 / n_t_per_echo^2`, the unrefocused decay to `3 / n_t_per_echo`.
-- `bssfp(TR, flip_deg, *, n_dummy, phase_increment_deg=180.0, TE=None, n_t_per_TR=40)`: balanced steady-state free
-  precession, `n_dummy + 1` pulses at `TR` with an RF phase increment per pulse, read at `TE` (default `TR / 2`) after
-  the last. Gradients balance over each TR, so the train's EPG has one coherence order. Family `'bssfp'`; the build
-  record states the TR, TE, flip, phase increment, dummy count and the balance. `n_dummy` has no default (a steady
-  state needs a few T1 of pulses). `dmipy_replay.acquisition.epg.bssfp_signal` plays the built train's RF schedule
-  through the extended phase graph with stated T1, T2 and off-resonance. It agrees with the Freeman-Hill closed form
-  (banding profile, with and without phase cycling) and with the Scheffler on-resonance form. `pathway_weight` refuses a
-  `'bssfp'` sequence, whose readout is not a single pathway.
-- `dde(n1, n2, G, delta, Delta, mixing_time, *, dt)`: double diffusion encoding, two PGSE blocks along `n1` and `n2`
-  separated by a mixing time, with the 180 in the middle of the mixing time. Its b-tensor is
-  `b1 n1 n1^T + b2 n2 n2^T` (no cross term) and it returns the same `ScannerSequence` as the other builders.
-- `tde(n1, n2, n3, G, delta, Delta, mixing_time, *, dt, bvalues=None)`: triple diffusion encoding, three PGSE pairs along
-  `n1`, `n2`, `n3` with a mixing time between each two (`mixing_time` is a scalar or a pair), the 180 at the centre of
-  the middle pair. Each pair's amplitude is stated as `G` or as its `b` (`bvalues=`, with `G=None`). Its b-tensor is
-  `sum_k b_k n_k n_k^T` (no cross term, no dependence on the mixing times). Family `'tde'`; `build_record` states the
-  timings, the 180, TE and the b per pair as built. Refusals name `tde` and the argument.
-- **More sequence builders.** `mgre(echo_times, ...)` builds a multi-echo gradient echo -- one excitation, a readout at
-  each echo time; a route that reads one value per measurement refuses it by name (`multi_echo_read`), and
-  `replay_bloch` reads each echo at its own time. `inversion_recovery(TI, TE=..., dt=...)` and
-  `saturation_recovery(TS, ...)` prepare an inversion or a spoiled saturation and read after a recovery interval,
-  which `replay_bloch` serves with the longitudinal recovery toward equilibrium (see the Changed entry above).
-  `vfa_spgr(...)` builds a spoiled GRE train per flip angle, `B1Pulse.gaussian(...)` a sampled Gaussian pulse for
-  finite-pulse preparations, and `ogse(..., shape="sine")` the sine OGSE option with its whole-step and grid
-  rejection.
-- **Additions to what can be read, route by route** -- distinct from changed numbers on an old supported pack:
-  columnar origin runs, linked channels, subtractive host dither, sealed-pore and sheath reuse (`sealed_pore_reuse/1`,
-  `myelin_water_reuse/1`) and verified seeded designs each open on the routes their module documents
-  (`columnar_origins`, `dither`, `reuse`, `surface_read`, the weights design routes). Header columns and feature- or
-  codec-gated pack layouts change which records open on which routes; the refusals named above say which.
+### Internal
+
+- Share the spherical Bessel recurrence across NumPy, JAX and PyTorch.
+- Assemble PGSE, DDE, TDE, MDE and OGSE with shared pair timing and validation. Identity tests cover pre-existing builder outputs, allowing the sign bit of zero gradient samples for DDE and TDE.
+- Require distinct supported OpenBLAS comparisons in the full decoding test selection and avoid a forced Haswell kernel that crashed on some AMD hosts.
+- Keep orientation-averaging measurement tools and regression checks for sequence assembly, steady gradients, steady state and dispersed orientation calculations.
+- Parse pack headers and metadata through one duplicate-key-checking reader.
 
 ## [0.3.5] - 2026-12-22
 
