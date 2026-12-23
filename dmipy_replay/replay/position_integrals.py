@@ -1,7 +1,7 @@
 """Idealised pulses read from one stored column: instants and stretches, one reference.
 
-The format (second version) stores an idealised pulse as a few numbers per walker, never
-as a fine path. One column holds both kinds of entry, three numbers per entry and walker,
+An idealised pulse is stored as a few numbers per walker, never as a fine path. One column
+holds both kinds of entry, three numbers per entry and walker,
 substrate frame, unwrapped, and **both kinds have one reference: the walker's position at
 a named anchor time**. The anchor is an entry in the list — the zero row — and costs no
 bytes per walker; the start position is stored once, as today.
@@ -21,12 +21,12 @@ name. Times are exact (rational or decimal text) and compared exactly: an instan
 that is not stored is refused, naming the nearest stored one — never interpolated, never
 read from bands.
 
-The first spelling of this column (declared edges, stretches only, anchor at the walker
-start, float32) remains readable bit for bit; it is the anchor-at-start case of the same
-one meaning. The views carry the column: ``at_length_scale`` scales the displacements,
-``at_diffusivity`` moves every edge and instant to ``t D / D'`` (the moved times are stated
-exactly and the old time is refused with the nearest new one), ``prefix`` drops the entries
-past its end, and a walker prefix slices the column's rows.
+A column declared with edges (stretches only, anchor at the walker start, float32) reads
+as the anchor-at-start case of the same one meaning, bit for bit. The views carry the
+column: ``at_length_scale`` scales the displacements, ``at_diffusivity`` moves every edge
+and instant to ``t D / D'`` (the moved times are stated exactly, and a time outside the
+moved set is refused with the nearest moved one), ``prefix`` drops the entries past its
+end, and a walker prefix slices the column's rows.
 """
 from fractions import Fraction
 from math import isclose
@@ -89,7 +89,7 @@ def _canonical(record):
     """The record normalised: ``(entries, anchor, length_scale, clock_scale, spelling)``.
 
     Each entry is ``{kind, t0, t1, row}`` with exact :class:`Fraction` times and ``row`` the
-    index into the stored array (``None`` for the anchor, the zero row). The first spelling
+    index into the stored array (``None`` for the anchor, the zero row). The edges spelling
     (declared ``edges_s``, stretches only, anchor at the walker start) normalises to a
     virtual anchor entry at time zero.
     """
@@ -160,7 +160,7 @@ def check(meta, arrays):
 
 
 def _check_edges_spelling(meta, record, values, labels):
-    """The first spelling: declared edges, stretches only, anchor at the walker start."""
+    """The edges spelling: declared edges, stretches only, anchor at the walker start."""
     wp = meta["walk_params"]
     edges = np.asarray(record["edges_s"], dtype=np.float64)
     step = float(record["step_s"])
@@ -190,7 +190,7 @@ def _check_edges_spelling(meta, record, values, labels):
 
 
 def _check_entries_spelling(meta, record, values, labels):
-    """The second spelling: a list of entries, one anchor, whole numbers of a stated step."""
+    """The entries spelling: a list of entries, one anchor, whole numbers of a stated step."""
     wp = meta["walk_params"]
     for key in ("entries", "kinds", "array", "frame", "sequence_notice", "field", "relaxation", "band_hz", "anchor_s",
                 "walk_step_s", "q_max_rad_per_m", "gradient_t_per_m_max", "depth_bits",
@@ -269,7 +269,7 @@ def _instant_row(entries, anchor, t, *, exact):
 
 
 def _edge_index(edges, time):
-    """The first spelling's edge lookup: exact up to float noise, else the nearest edges named."""
+    """The edges spelling's edge lookup: exact up to float noise, else the nearest edges named."""
     right = int(np.searchsorted(edges, time))
     nearest = edges[max(0, right - 1): min(len(edges), right + 1)]
     for edge in nearest:
@@ -279,7 +279,7 @@ def _edge_index(edges, time):
 
 
 def _span_rows(entries, a, b):
-    """The second spelling's lobe cover: the stored stretch rows from ``a`` to ``b`` exactly."""
+    """The entries spelling's lobe cover: the stored stretch rows from ``a`` to ``b`` exactly."""
     rows = []
     cur = a
     for e in entries:
@@ -540,7 +540,7 @@ def prefix_view(pack, t):
 
     The anchor (the zero row) is kept whatever its time; an entry that would cross ``t`` is
     dropped whole, never cut. A read at a dropped instant or edge is refused, naming the
-    nearest stored one that remains.
+    nearest stored one inside the prefix.
     """
     if FEATURE not in pack.meta.get("requires", []):
         raise ValueError("position_integrals_missing: a prefix read cuts the stored instants and stretches; "

@@ -1,7 +1,7 @@
 """Idealised pulses read from stored instants and stretches: closed forms, views, refusals.
 
-The packs are small files written by ``data/ideal_pulses/make_fixture.py`` in the
-second-version form (one column, instants and stretches, one anchor — the zero row — and
+The packs are small files written by ``data/ideal_pulses/make_fixture.py`` in the form of
+`docs/ideal-pulses.md` (one column, instants and stretches, one anchor — the zero row — and
 whole numbers of a stated step); every file opened here is checked against its sha256.
 Free water answers ``exp(-b D)`` with ``K = 0``; the sphere answers its exact long-time
 limits (MSD per axis ``2 R^2 / 5``, ``K = -3/7``, pair signal ``|F(q)|^2`` with the sphere

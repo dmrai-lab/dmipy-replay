@@ -77,7 +77,7 @@ times it answers -3/7.
 
 `pack.at_length_scale(s)` scales the displacements by `s` (diffusivity by `s²`);
 `pack.at_diffusivity(D)` moves every edge and instant to `t D / D'` — the moved times are
-stated exactly in the view's descriptor and the old time is refused with the nearest new
-one; `pack.prefix(t)` drops the entries past `t`; `pack.walkers(a, b)` slices the column's
+stated exactly in the view's descriptor, and a time outside the moved set is refused with
+the nearest moved one; `pack.prefix(t)` drops the entries past `t`; `pack.walkers(a, b)` slices the column's
 rows. The stored rows stay byte-identical through every view; the similarity is applied in
 float64 when a phase or a moment is formed.

@@ -1,6 +1,6 @@
 # Idealised-pulse fixtures
 
-Small packs in the second-version form: one column of instants and stretches, three numbers
+Small packs in the form of `docs/ideal-pulses.md`: one column of instants and stretches, three numbers
 per entry and walker, both kinds referenced to the walker's position at one named anchor
 time. The anchor is an entry in the list — the zero row — and costs no bytes per walker, so
 the stored array has one row fewer than the entry list. Entries are whole numbers of a
