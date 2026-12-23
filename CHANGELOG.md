@@ -68,6 +68,17 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Breaking
 
+- **A finite pulse that begins before the sequence is refused.** A pulse is stated by its centre `t_s` and its length
+  `duration_s`, so one centred earlier than half its length (for example a 2 ms excitation centred at `t = 0`) begins
+  before `t = 0`. `replay_bloch` pressed its first half into `t = 0` and ended it at half its length, where
+  dmipy-sim's forward engine started it at the first step and played all of it; the two engines gave different states.
+  Both now refuse it by name, `rf_pulse_starts_before_sequence`, and the message states the earliest valid centre,
+  `duration_s / 2`. Nothing is shifted or clipped. A hard pulse (`duration_s = 0`) at `t = 0`
+  and a pulse that begins exactly at 0 play as before, and the replay of a window (`t0` given) is unchanged. Move the
+  pulse's centre to half its length to keep it; the values of the pulse it replaces differ, because the reader had
+  cut its first half. A sequence built with `SequenceTiming(t_excite=...)` and the default `t_prep = 0` holds such
+  an excitation: it can still be built, drawn and measured, and to replay it state a `t_prep` of at least
+  `t_excite / 2`.
 - `pack.study(study)` now uses the same estimator as `pack.replay` for each measurement. Values can change when a pack
   declares a symmetry that allows averaging. Pass `estimator="naive"` to request the direct walker mean. The study
   result's `.se` gives the standard error for each tissue, scanner and measurement.

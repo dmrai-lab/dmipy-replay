@@ -104,6 +104,10 @@ def _bloch_timeline(rf_events, n_t, h, t0=None):
     its carrier window kept on the original clock; nothing is refused, since what lies outside is another window's
     (the whole schedule is checked against the whole walk once, without ``t0``).
 
+    Without ``t0`` a finite pulse whose window begins before 0 (centre earlier than half its length) is refused by
+    name, ``rf_pulse_starts_before_sequence``, with the nearest valid pulse in the message: the same pulse centred at
+    half its length. Nothing is shifted or clipped.
+
     A finite pulse's sub-rotations each belong to the piece they open. One that would act at or after the end has not
     been played: a walk that ends inside a pulse leaves the state a longer walk has at that instant."""
     T = (int(n_t) - 1) * float(h)
@@ -117,6 +121,12 @@ def _bloch_timeline(rf_events, n_t, h, t0=None):
     windows = [(*e.window, e.offset_hz) for e in schedule]
     for e, (a, b, offset_hz) in zip(schedule, windows):
         t_s, dur = e.t_s, e.duration_s
+        if t0 is None and dur > 0.0 and a < -tol:
+            raise ValueError(
+                f"rf_pulse_starts_before_sequence: the finite pulse {e.label!r} centred at t_s = {t_s:.6g} s with "
+                f"duration_s = {dur:.6g} s begins at {a:.6g} s, before the sequence starts at 0. Centre it at "
+                f"t_s = {dur / 2.0:.6g} s (half its length) or later; for the excitation of a sequence built from a "
+                f"SequenceTiming, state t_prep = {dur / 2.0:.6g} s or more")
         if t0 is None and (t_s < -tol or (a if dur > 0.0 else t_s) > T + tol):
             raise ValueError(f"RF event at t = {t_s:.6g} s lies outside the walk [0, {T:.6g}] s")
         nsub = max(1, int(round(dur / float(h)))) if dur > 0.0 else 1

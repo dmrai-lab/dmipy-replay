@@ -435,6 +435,51 @@ def test_a_pulse_that_begins_after_the_walk_is_refused_and_one_that_runs_past_it
             _replay(engine, [event], 100, start=None)
 
 
+@pytest.mark.parametrize('centre_steps', [0.0, 10.0, 49.0])
+@pytest.mark.parametrize('offset', [0.0, 500.0])
+def test_a_pulse_that_begins_before_the_sequence_is_refused_with_the_nearest_valid_one(engine, centre_steps, offset):
+    """A finite pulse is stated by its centre, so one centred earlier than half its length begins before ``t = 0``.
+    Neither is the pulse shifted to start at 0 nor are its first steps cut: it is refused by name and the message
+    states the same pulse centred at half its length."""
+    length = 100
+    event = RFEvent(centre_steps * DT, 60.0, axis_deg=23.0, duration_s=length * DT, offset_hz=offset)
+    with pytest.raises(ValueError, match='rf_pulse_starts_before_sequence') as refused:
+        _replay(engine, [event], 140)
+    assert f't_s = {length * DT / 2:.6g} s (half its length)' in str(refused.value)
+    assert f'begins at {(centre_steps - length / 2) * DT:.6g} s' in str(refused.value)
+    with pytest.raises(ValueError, match='rf_pulse_starts_before_sequence'):
+        _bloch_timeline([event], 141, DT)
+    # The pulse beside it, stated the way the message states it, plays.
+    _replay(engine, [RFEvent(length * DT / 2, 60.0, axis_deg=23.0, duration_s=length * DT, offset_hz=offset)], 140)
+
+
+def test_a_hard_pulse_at_zero_and_a_window_of_the_walk_are_not_refused(engine):
+    _replay(engine, [RFEvent(0.0, 90.0)], 50)
+    # The replay of a window (``t0`` given) takes the schedule of the whole walk as it is: what lies before the window
+    # belongs to another window, and the whole schedule is checked once, without ``t0``.
+    early = RFEvent(20 * DT, 60.0, duration_s=100 * DT)
+    first, _ = _replay(engine, [early], 40, start=0)
+    _replay(engine, [early], 40, start=40, M_init=first)
+
+
+@pytest.mark.parametrize('relax', [False, True])
+@pytest.mark.parametrize('offset', [0.0, 500.0])
+@pytest.mark.parametrize('written', ['centre', 'half-length', 'just-before'])
+def test_the_nearest_valid_pulse_and_a_pulse_that_begins_at_zero_match_the_water_frame(engine, relax, offset, written):
+    """The pulse the refusal names, centred at half its length, begins at exactly 0 and is played to the engine's own
+    step error against the water frame, however its centre is written. A centre one rounding below half the
+    length is within the tolerance (1e-9 of the step) and is played too."""
+    length = 100
+    centre = {'centre': length / 2 * DT, 'half-length': (length * DT) / 2.0,
+              'just-before': np.nextafter(length * DT / 2.0, 0.0)}[written]
+    event = RFEvent(centre, 60.0, axis_deg=23.0, duration_s=length * DT, offset_hz=offset)
+    steps, fields = length + 20, [113.0, -113.0]
+    T1, T2 = (0.09, 0.025) if relax else (np.inf, np.inf)
+    expected = _water_oracle([event], steps, fields, T1, T2)
+    actual, _ = _replay(engine, [event], steps, fields=fields, T1=T1, T2=T2)
+    np.testing.assert_allclose(actual[0], expected, atol=_splitting_tolerance([event], fields, T1, T2), rtol=0)
+
+
 def test_random_trains_agree_with_the_bloch_equations(engine):
     rng = np.random.default_rng(20261223)
     for case in range(12):
@@ -619,3 +664,16 @@ def test_offset_train_through_pack_reads(route, count, frequency, duration, peri
     ref = _water_oracle(events, steps, [field], T1, T2, dt=dt)[:, 0]
     np.testing.assert_allclose(got, ref[0] + 1j * ref[1],
                                atol=_splitting_tolerance(events, [field], T1, T2, dt=dt), rtol=0)
+
+
+def test_a_built_sequence_plays_with_half_the_excitation_as_preparation_and_is_refused_without_it(engine):
+    """``SequenceTiming`` centres the excitation on ``t_prep``: at the default 0 it can be built but not played, and the
+    message states the ``t_prep`` that lets it."""
+    from dmipy_replay.acquisition.timing import SequenceTiming
+
+    budget = dict(t_excite=100 * DT, t_refocus=0.0, t_readout_pre_echo=0.0)
+    steps = 400
+    excitation = SequenceTiming(**budget).rf_events(steps * DT)[0]
+    with pytest.raises(ValueError, match=f'state t_prep = {50 * DT:.6g} s or more'):
+        _replay(engine, [excitation], steps)
+    _replay(engine, [SequenceTiming(**budget, t_prep=50 * DT).rf_events(steps * DT)[0]], steps)
