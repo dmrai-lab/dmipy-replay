@@ -13,6 +13,8 @@ from dmipy_replay.replay.bloch import _bloch_timeline, replay_bloch
 from dmipy_replay.replay.bloch_jax import replay_bloch_jax
 from dmipy_replay.sequences.pulseq import from_pulseq
 
+from test_built_timings import _PREP_FAMILIES, _EXCITE, _PREP, _REFOCUS, _prepared_echo
+
 DT = 20e-6
 FLOAT32_ATOL = 3e-5   # roundoff in the JAX scan over hundreds of pieces
 
@@ -435,6 +437,52 @@ def test_a_pulse_that_begins_after_the_walk_is_refused_and_one_that_runs_past_it
             _replay(engine, [event], 100, start=None)
 
 
+@pytest.mark.parametrize('centre_steps', [0.0, 10.0, 49.0])
+@pytest.mark.parametrize('offset', [0.0, 500.0])
+def test_a_pulse_that_begins_before_the_sequence_is_refused_with_the_nearest_valid_one(engine, centre_steps, offset):
+    """A finite pulse is stated by its centre, so one centred earlier than half its length begins before ``t = 0``.
+    Neither is the pulse shifted to start at 0 nor are its first steps cut: it is refused by name and the message
+    states the same pulse centred at half its length."""
+    length = 100
+    event = RFEvent(centre_steps * DT, 60.0, axis_deg=23.0, duration_s=length * DT, offset_hz=offset)
+    with pytest.raises(ValueError, match='rf_pulse_starts_before_sequence') as refused:
+        _replay(engine, [event], 140)
+    assert f't_s = {length * DT / 2:.6g} s (half its length)' in str(refused.value)
+    assert f'SequenceTiming, state t_prep = {length * DT / 2:.6g} s or more' in str(refused.value)
+    assert f'begins at {(centre_steps - length / 2) * DT:.6g} s' in str(refused.value)
+    with pytest.raises(ValueError, match='rf_pulse_starts_before_sequence'):
+        _bloch_timeline([event], 141, DT)
+    # The pulse beside it, stated the way the message states it, plays.
+    _replay(engine, [RFEvent(length * DT / 2, 60.0, axis_deg=23.0, duration_s=length * DT, offset_hz=offset)], 140)
+
+
+def test_a_hard_pulse_at_zero_and_a_window_of_the_walk_are_not_refused(engine):
+    _replay(engine, [RFEvent(0.0, 90.0)], 50)
+    # The replay of a window (``t0`` given) takes the schedule of the whole walk as it is: what lies before the window
+    # belongs to another window, and the whole schedule is checked once, without ``t0``.
+    early = RFEvent(20 * DT, 60.0, duration_s=100 * DT)
+    first, _ = _replay(engine, [early], 40, start=0)
+    _replay(engine, [early], 40, start=40, M_init=first)
+
+
+@pytest.mark.parametrize('relax', [False, True])
+@pytest.mark.parametrize('offset', [0.0, 500.0])
+@pytest.mark.parametrize('written', ['centre', 'half-length', 'just-before'])
+def test_the_nearest_valid_pulse_and_a_pulse_that_begins_at_zero_match_the_water_frame(engine, relax, offset, written):
+    """The pulse the refusal names, centred at half its length, begins at exactly 0 and is played to the engine's own
+    step error against the water frame, however its centre is written. A centre one rounding below half the
+    length is within the tolerance (1e-9 of the step) and is played too."""
+    length = 100
+    centre = {'centre': length / 2 * DT, 'half-length': (length * DT) / 2.0,
+              'just-before': np.nextafter(length * DT / 2.0, 0.0)}[written]
+    event = RFEvent(centre, 60.0, axis_deg=23.0, duration_s=length * DT, offset_hz=offset)
+    steps, fields = length + 20, [113.0, -113.0]
+    T1, T2 = (0.09, 0.025) if relax else (np.inf, np.inf)
+    expected = _water_oracle([event], steps, fields, T1, T2)
+    actual, _ = _replay(engine, [event], steps, fields=fields, T1=T1, T2=T2)
+    np.testing.assert_allclose(actual[0], expected, atol=_splitting_tolerance([event], fields, T1, T2), rtol=0)
+
+
 def test_random_trains_agree_with_the_bloch_equations(engine):
     rng = np.random.default_rng(20261223)
     for case in range(12):
@@ -619,3 +667,64 @@ def test_offset_train_through_pack_reads(route, count, frequency, duration, peri
     ref = _water_oracle(events, steps, [field], T1, T2, dt=dt)[:, 0]
     np.testing.assert_allclose(got, ref[0] + 1j * ref[1],
                                atol=_splitting_tolerance(events, [field], T1, T2, dt=dt), rtol=0)
+
+
+def test_a_spin_echo_moved_as_the_message_says_refocuses_a_static_field(engine):
+    """The excitation at half its length, the 180 and the readout moved by the same time: a spread of static offsets is
+    back in phase at the readout, up to the dephasing inside the finite 90 itself (its effective centre lies 0.137 of
+    its length before the middle). Moving the excitation alone leaves the spread clearly out of phase."""
+    length, half_echo = 100, 300
+    late = length // 2
+    fields = np.linspace(-100.0, 100.0, 9)
+    def spread(refocus, steps):
+        state, _ = _replay(engine, [RFEvent(late * DT, 90.0, duration_s=length * DT), RFEvent(refocus * DT, 180.0)],
+                           steps, fields=fields)
+        m = np.asarray(state)[:, 0] + 1j * np.asarray(state)[:, 1]
+        return abs(m.mean()) / np.abs(m).mean()
+    moved, alone = spread(late + half_echo, late + 2 * half_echo), spread(half_echo, 2 * half_echo)
+    assert 1 - moved < 0.01 and 1 - alone > 5 * (1 - moved), (moved, alone)
+
+
+def _prepared_echo_spread(sequence, fields, *, hard):
+    from dmipy_replay.replay.bloch import _build_crusher
+
+    rf = [replace(e, duration_s=0.0) for e in sequence.rf] if hard else sequence.rf
+    rate, _ = _build_crusher(sequence.crusher, sequence.dt, sequence.n_t)
+    if sequence.stimulated_echo and sequence.crusher is None:
+        # Select the stored pathway by winding it before storage and unwinding it after recall.
+        # A different winding during storage cancels pathways left in the transverse plane.
+        store, recall = sequence.rf[1:]
+        rate[round(store.window[0] / sequence.dt) - 2] = 2 * np.pi
+        rate[round((store.t_s + recall.t_s) / (2 * sequence.dt))] = 6 * np.pi
+        rate[round(recall.window[1] / sequence.dt) + 2] = 2 * np.pi
+    offsets = np.arange(17) / 17 if np.any(rate) else np.zeros(1)
+    extra = (2 * np.pi * sequence.dt * fields[:, None, None] + offsets[None, :, None] * rate[None, None, :])
+    extra = extra.reshape(-1, sequence.n_t)
+    walk = np.zeros((*extra.shape, 3))
+    echoes = replay_bloch(walk, sequence.dt, sequence.G, sequence.dt, rf, extra_phase_per_step=extra,
+                          echo_steps=sequence.readout, echo_per_walker=True)
+    return echoes[0].reshape(len(sequence.readout), len(fields), -1).mean(axis=-1)
+
+
+@pytest.mark.parametrize("family", _PREP_FAMILIES)
+def test_builder_finite_pulses_keep_coherence_at_the_prepared_readout(family):
+    from dmipy_replay import SequenceTiming
+
+    sequence = _prepared_echo(family, SequenceTiming(_EXCITE, _REFOCUS, 2e-3, t_prep=_PREP))
+    fields = np.linspace(-100.0, 100.0, 9)
+    hard = _prepared_echo_spread(sequence, fields, hard=True)
+    finite = _prepared_echo_spread(sequence, fields, hard=False)
+    assert np.min(np.abs(hard)) > 0.49
+    if sequence.rf.n_refocusing or sequence.stimulated_echo:
+        np.testing.assert_allclose(hard, np.broadcast_to(hard[:, 4:5], hard.shape), atol=1e-10, rtol=0)
+    # Compare phase coherence independently of flip efficiency. The hard pulse sets the phase reference
+    # at each offset, including free precession for the gradient echoes.
+    phase = finite / hard
+    coherence = np.abs(phase.mean(axis=1)) / np.abs(phase).mean(axis=1)
+    # The effective time of a rectangular 90 is earlier by (2/pi - 1/2) times its length.
+    # For equal store and recall rotations their conjugate transfer coefficients cancel in phase.
+    # Bound each 180's additional displacement by its half-width and the midpoint raster by half a step.
+    delay = (2 / np.pi - 0.5) * _EXCITE + sequence.rf.n_refocusing * _REFOCUS / 2 + sequence.dt / 2
+    floor = np.mean(np.cos(2 * np.pi * fields * delay))
+    print(f"{family}: hard=1 finite={coherence.tolist()} floor={floor:.9f}")
+    assert np.all(coherence >= floor)

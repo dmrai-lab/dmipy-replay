@@ -66,8 +66,27 @@ the project follows [Semantic Versioning](https://semver.org/).
   use that echo's diffusion encoding, relaxation and field history. Echo times include only rephasings
   reached before the next pulse. Multiple stated readouts can be read with vector Bloch replay.
 
+### Echo time with preparation
+
+- Builders measure TE from the centre of excitation. Set `t_prep` to at least half the excitation
+  duration to play a finite excitation. The encoding and readout move with the RF schedule. The walk
+  must cover the full grid, including preparation. The default preparation time is zero.
+
 ### Breaking
 
+- With a nonzero preparation time, FEXI reports TE and transverse time without the preparation.
+  Its RF pulses, gradient blocks, mixing time and readout keep their previous placement. Scalar relaxation
+  excludes the idle time before excitation from T1 attenuation.
+
+- **A finite pulse that begins before the sequence is refused.** A pulse is stated by its centre `t_s` and its length
+  `duration_s`, so one centred earlier than half its length (for example a 2 ms excitation centred at `t = 0`) begins
+  before `t = 0`. `replay_bloch` pressed its first half into `t = 0` and ended it at half its length, where
+  dmipy-sim's forward engine started it at the first step and played all of it; the two engines gave different states.
+  Both now refuse it by name, `rf_pulse_starts_before_sequence`, and the message states the earliest valid centre,
+  `duration_s / 2`. Nothing is shifted or clipped. A hard pulse (`duration_s = 0`) at `t = 0`
+  and a pulse that begins exactly at 0 play as before, and the replay of a window (`t0` given) is unchanged. Move the
+  pulse's centre to half its length to keep it; the values of the pulse it replaces differ, because the reader had
+  cut its first half.
 - `pack.study(study)` now uses the same estimator as `pack.replay` for each measurement. Values can change when a pack
   declares a symmetry that allows averaging. Pass `estimator="naive"` to request the direct walker mean. The study
   result's `.se` gives the standard error for each tissue, scanner and measurement.

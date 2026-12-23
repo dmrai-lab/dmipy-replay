@@ -294,3 +294,120 @@ def test_ogse_b0_rows_state_a_finite_delta_from_their_siblings(shape):
     assert D[0] == D[1] and D[0] in set(D[2:].tolist())
     notes = [a for a in seq.build_record["timing_adjustments"] if a["name"] == "Delta" and a["row"] in (0, 1)]
     assert len(notes) == 2 and all(a["built"] is None and a["from_row"] >= 2 for a in notes)
+
+
+_PREP_DT = 20e-6
+_EXCITE = 2e-3
+_REFOCUS = 0.12e-3
+_PREP = _EXCITE / 2
+_TE = 60e-3
+_AXIS = [1., 0., 0.]
+_OTHER = [0., 1., 0.]
+_THIRD = [0., 0., 1.]
+_PREP_FAMILIES = (
+    "pgse", "pgste", "ogse-trapezoid", "ogse-cosine", "ogse-sine", "dde", "tde", "mde",
+    "fexi", "cpmg", "splice", "from_btensor_waveform", "from_pgste_waveform",
+    "gre", "mgre", "ste", "pte", "from_waveform",
+)
+
+
+def _prepared_echo(family, timing):
+    from dmipy_replay import sequences as seqs
+
+    step = _PREP_DT
+    grid = dict(TE=_TE, n_t=3001, timing=timing, slew_rate=np.inf)
+    weight = dict(bvalues=2e7)
+    if family == "pgse":
+        return seqs.pgse(_AXIS, 4e-3, 20e-3, **weight, **grid)
+    if family == "pgste":
+        return seqs.pgste(_AXIS, 4e-3, 20e-3, **weight, **grid)
+    if family.startswith("ogse"):
+        return seqs.ogse(_AXIS, 100, 10e-3, shape=family.split("-")[1], Delta=20e-3, **weight, **grid)
+    if family == "dde":
+        return seqs.dde(_AXIS, _OTHER, 0.03, 3e-3, 8e-3, 6e-3, dt=step, timing=timing, TE=_TE)
+    if family == "tde":
+        return seqs.tde(_AXIS, _OTHER, _THIRD, 0.03, 3e-3, 8e-3, 6e-3, dt=step, timing=timing, TE=_TE)
+    if family == "mde":
+        return seqs.mde([_AXIS, _OTHER, _THIRD, _AXIS], 2e-3, 5e-3, [4e-3] * 3, G=0.03,
+                        dt=step, timing=timing, TE=_TE)
+    if family == "fexi":
+        return seqs.fexi(_AXIS, 3e-3, 8e-3, 20e-3, b_f=2e7, dt=step, slew_rate=np.inf, timing=timing, **weight)
+    if family == "cpmg":
+        return seqs.cpmg(3, 20e-3, n_t_per_echo=1000, timing=timing, **weight)
+    if family == "splice":
+        return seqs.splice(_AXIS, 4e-3, 20e-3, 2, 20e-3, TE_prep=_TE, n_t_per_echo=1000,
+                           timing=timing, slew_rate=np.inf, **weight)
+    if family.startswith("from_"):
+        G = np.zeros((3001, 3))
+        G[300:500, 0] = G[2500:2700, 0] = 0.03
+        if family == "from_waveform":
+            G[2500:2700, 0] *= -1
+            return seqs.from_waveform(G[None], step, [_AXIS], TE=_TE, timing=timing)
+        if family == "from_btensor_waveform":
+            return seqs.from_btensor_waveform(G, step, timing=timing)
+        return seqs.from_pgste_waveform(G, step, store_idx=1000, recall_idx=2000,
+                                       gradient_directions=[_AXIS], timing=timing)
+    if family == "gre":
+        return seqs.gre(delta=3e-3, Delta=8e-3, **weight, **grid)
+    if family == "mgre":
+        return seqs.mgre([20e-3, 40e-3, _TE], delta=3e-3, Delta=8e-3,
+                         **weight, **{k: v for k, v in grid.items() if k != "TE"})
+    if family == "ste":
+        return seqs.ste(16e-3, **weight, **grid)
+    if family == "pte":
+        return seqs.pte(_AXIS, 16e-3, **weight, **grid)
+    raise AssertionError(family)
+
+
+@pytest.mark.parametrize("family", _PREP_FAMILIES)
+def test_preparation_translates_the_whole_echo_once(family):
+    timing = dr.SequenceTiming(_EXCITE, _REFOCUS, 2e-3)
+    relative = _prepared_echo(family, timing)
+    prepared = _prepared_echo(family, replace(timing, t_prep=_PREP))
+    prefix = round(_PREP / prepared.dt)
+    assert prepared.dt == relative.dt
+    assert prepared.T == pytest.approx(relative.T + _PREP)
+    assert prepared.readout == tuple(index + prefix for index in relative.readout)
+    np.testing.assert_array_equal(prepared.G[:, prefix:], relative.G)
+    np.testing.assert_array_equal(prepared.G_eff[:, prefix:], relative.G_eff)
+    assert not np.any(prepared.G[:, :prefix])
+    np.testing.assert_allclose([e.t_s for e in prepared.rf], [e.t_s + _PREP for e in relative.rf], atol=1e-15, rtol=0)
+    np.testing.assert_array_equal(prepared.encoding.TE, relative.encoding.TE)
+    np.testing.assert_array_equal(prepared.encoding.bvalues, relative.encoding.bvalues)
+    np.testing.assert_allclose(prepared.b(), relative.b(), rtol=1e-12, atol=1e-8)
+    np.testing.assert_allclose(prepared.btensor(), relative.btensor(), rtol=1e-12, atol=1e-8)
+    if relative.TM is None:
+        assert prepared.TM is None
+    else:
+        assert prepared.TM == pytest.approx(relative.TM)
+    if relative.crusher is not None:
+        np.testing.assert_allclose(prepared.crusher["windows_s"], np.asarray(relative.crusher["windows_s"]) + _PREP,
+                                   atol=1e-15, rtol=0)
+    if family in ("tde", "mde"):
+        np.testing.assert_allclose(prepared.build_record["pair_starts_s"],
+                                   np.asarray(relative.build_record["pair_starts_s"]) + _PREP, atol=1e-15, rtol=0)
+        assert prepared.build_record["t180_s"] == pytest.approx(relative.build_record["t180_s"] + _PREP)
+        assert prepared.build_record["TE_s"] == relative.build_record["TE_s"]
+
+
+def test_preparation_moves_the_windows_but_is_outside_the_echo_time_budget():
+    timing = dr.SequenceTiming(3e-3, 6e-3, 2e-3)
+    prepared = replace(timing, t_prep=1.5e-3)
+    floor = 12e-3
+    assert prepared.min_TE() == timing.min_TE() == floor
+    assert prepared.resolve_TE() == prepared.resolve_TE(floor) == floor
+    te = 40e-3
+    origin = np.arange(401) * 1e-4
+    np.testing.assert_array_equal(prepared.on_mask(origin + prepared.t_prep, te), timing.on_mask(origin, te))
+    assert prepared.on_mask([0.0, prepared.t_prep / 2], te).tolist() == [0.0, 0.0]
+    np.testing.assert_allclose(prepared.encoding_windows(te),
+                               np.array(timing.encoding_windows(te)) + prepared.t_prep)
+    assert prepared.windows(te)[0] == (0.0, prepared.t_prep + timing.t_excite, "excitation")
+    np.testing.assert_allclose([e.t_s for e in prepared.rf_events(te)], [1.5e-3, 21.5e-3])
+
+
+def test_default_pgse_grid_reads_within_half_a_step_of_the_prepared_echo():
+    timing = dr.SequenceTiming(3e-3, 6e-3, 4e-3, t_prep=1.5e-3)
+    seq = dr.pgse(_AXIS, 4e-3, 20e-3, bvalues=2e7, TE=70e-3, timing=timing)
+    assert seq.rf.refocus_time == pytest.approx(36.5e-3)
+    assert seq.T == pytest.approx(71.5e-3, abs=seq.dt / 2)

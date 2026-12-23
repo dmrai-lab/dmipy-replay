@@ -1,27 +1,18 @@
 """The timing budget of a spin echo: where the gradient may not be on.
 
-A scanner's sequence is not only its gradient and its pulses -- the pulses take time, the readout takes
-time, a preparation may precede them -- and diffusion encoding is OFF during all of it. :class:`SequenceTiming`
-is that budget for a spin echo whose 180 sits at ``TE/2`` (the refocus condition): the excitation lead-in,
-the refocusing window (RF, and any crusher time around it), the readout tail before the echo, an optional
-preparation. Everything else is derived from it -- the smallest echo time both encoding windows exist for,
-the gradient-off windows and their mask on a grid, and the finite RF schedule the budget implies. The two
-encoding windows it leaves are generally UNEQUAL, since the lead-in and the readout tail differ: any
-pre/post-180 asymmetry of a designed waveform is a consequence of the budget, never a knob::
-
-    [prep + excite] [== pre-180 encode ==] [180] [== post-180 encode ==] [readout -> echo]
-    0               t_lead                 TE/2 -+ t_refocus/2          TE - t_ro_pre     TE
-
-Times in seconds; ``t = 0`` is the excitation centre (echo time is centre-to-centre, as a scanner counts
-it), so the excitation pulse straddles t = 0. Build it from a readout description (:meth:`from_readout`)
-or from a real ``.seq`` (:meth:`from_pulseq`). A :class:`~dmipy_replay.acquisition.scanner_sequence.ScannerSequence` carries one as ``timing`` when it was built to a budget, and
-``validate()`` then refuses gradient inside its windows.
+The timing budget describes intervals from the centre of excitation. The sequence grid starts
+``t_prep`` seconds before that centre. Preparing a sequence moves the excitation, refocusing pulse,
+encoding windows and readout together.
 """
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass, replace
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from .rf import RFEvent, RFSchedule
+
+if TYPE_CHECKING:
+    from .scanner_sequence import ScannerSequence
 
 __all__ = ["SequenceTiming"]
 
@@ -32,15 +23,15 @@ class SequenceTiming:
 
     ``t_excite`` is the 90's duration (encoding starts after it), ``t_refocus`` the gradient-off window
     around the 180 at ``TE/2`` (the RF and any crusher time), ``t_readout_pre_echo`` the readout's start
-    to the echo (post-180 encoding must end before it), ``t_prep`` an optional preparation before the
-    excitation, ``TE`` the native echo time when the budget came from a real sequence (``None`` = whatever
+    to the echo (post-180 encoding must end before it), ``t_prep`` the time from the start of the sequence to the
+    excitation centre, ``TE`` the native echo time when the budget came from a real sequence (``None`` = whatever
     a builder chooses at or above :meth:`min_TE`).
     """
     t_excite: float
     t_refocus: float
     t_readout_pre_echo: float
     t_prep: float = 0.0
-    TE: float = None
+    TE: float | None = None
 
     def __post_init__(self):
         for k in ("t_excite", "t_refocus", "t_readout_pre_echo", "t_prep"):
@@ -56,12 +47,12 @@ class SequenceTiming:
 
     @property
     def t_lead(self):
-        """Dead time from t = 0 (the excitation centre) until encoding may begin."""
-        return self.t_prep + self.t_excite
+        """Time on the sequence grid when encoding may begin."""
+        return self.sequence_time(self.t_excite)
 
     def min_TE(self):
         """The smallest echo time for which both the pre- and the post-180 encoding windows exist."""
-        return max(2.0 * (self.t_lead + self.t_refocus / 2.0),
+        return max(2.0 * (self.t_excite + self.t_refocus / 2.0),
                    2.0 * (self.t_readout_pre_echo + self.t_refocus / 2.0))
 
     def resolve_TE(self, TE=None):
@@ -73,19 +64,30 @@ class SequenceTiming:
                              f"an encoding window would vanish")
         return te
 
+    def sequence_time(self, elapsed_s: float) -> float:
+        """Map seconds since excitation to seconds since the start of the sequence."""
+        return self.t_prep + elapsed_s
+
+    def echo_elapsed(self, sequence_s: float) -> float:
+        """The interval from excitation to a time on the sequence grid."""
+        return sequence_s - self.t_prep
+
+    def relative(self) -> "SequenceTiming":
+        """The same budget on a grid whose origin is the excitation centre."""
+        return replace(self, t_prep=0.0) if self.t_prep else self
+
     def windows(self, TE=None):
-        """The gradient-off windows ``[(t0, t1, what), ...]`` for an echo at ``TE``: the lead-in, the refocusing
-        window centred on ``TE/2``, the readout tail."""
+        """The gradient-off windows on the sequence grid, as ``(start, stop, role)``."""
         te = self.resolve_TE(TE)
+        half_refocus = self.t_refocus / 2.0
         return [(0.0, self.t_lead, "excitation"),
-                (te / 2.0 - self.t_refocus / 2.0, te / 2.0 + self.t_refocus / 2.0, "refocus"),
-                (te - self.t_readout_pre_echo, te, "readout")]
+                (self.sequence_time(te / 2.0 - half_refocus), self.sequence_time(te / 2.0 + half_refocus), "refocus"),
+                (self.sequence_time(te - self.t_readout_pre_echo), self.sequence_time(te), "readout")]
 
     def encoding_windows(self, TE=None):
         """The two windows the gradient may be on: ``((pre0, pre1), (post0, post1))``."""
-        te = self.resolve_TE(TE)
-        return ((self.t_lead, te / 2.0 - self.t_refocus / 2.0),
-                (te / 2.0 + self.t_refocus / 2.0, te - self.t_readout_pre_echo))
+        (_, lead, _), (refocus_start, refocus_stop, _), (readout_start, _, _) = self.windows(TE)
+        return ((lead, refocus_start), (refocus_stop, readout_start))
 
     def on_mask(self, t, TE=None):
         """``1.0`` where the gradient may be on at the times ``t``, ``0.0`` in an off window."""
@@ -96,11 +98,33 @@ class SequenceTiming:
         return on
 
     def rf_events(self, TE=None):
-        """The finite RF schedule the budget implies: a 90 of ``t_excite`` centred on ``t_prep`` (the excitation
-        centre is t = 0 when there is no preparation) and a 180 of ``t_refocus`` centred on ``TE/2``."""
+        """The finite 90 at excitation and 180 half an echo time later."""
         te = self.resolve_TE(TE)
-        return RFSchedule([RFEvent(self.t_prep, 90, 'Mz→Mxy', duration_s=self.t_excite),
-                           RFEvent(te / 2.0, 180, 'refocus', duration_s=self.t_refocus)])
+        return RFSchedule([RFEvent(self.sequence_time(0.0), 90, 'Mz→Mxy', duration_s=self.t_excite),
+                           RFEvent(self.sequence_time(te / 2.0), 180, 'refocus', duration_s=self.t_refocus)])
+
+    def place(self, sequence: "ScannerSequence", *, whole_steps: bool = False) -> "ScannerSequence":
+        """Place an excitation-relative build on the sequence grid.
+
+        Preserve the step and the gradient samples. RF centres and crusher windows move by the exact
+        preparation time. The gradient and readout move to the nearest sample.
+        """
+        if self.t_prep == 0.0:
+            return sequence
+        steps = self.t_prep / sequence.dt
+        prefix = round(steps)
+        if whole_steps and abs(steps - prefix) > 1e-6 * max(1.0, steps):
+            raise ValueError(f"t_prep = {self.t_prep:.6g} s must be a whole multiple of dt = {sequence.dt:.6g} s")
+        crusher = sequence.crusher
+        if crusher is not None:
+            crusher = dict(crusher, windows_s=[(self.sequence_time(start), self.sequence_time(stop))
+                                               for start, stop in crusher["windows_s"]])
+        record = sequence.build_record
+        if record is not None and "pair_starts_s" in record:
+            record = dict(record, pair_starts_s=record["pair_starts_s"] + prefix * sequence.dt)
+        return replace(sequence, timing=self, rf=sequence.rf.shifted(self.t_prep),
+                       G=np.pad(sequence.G, ((0, 0), (prefix, 0), (0, 0))),
+                       readout=tuple(i + prefix for i in sequence.readout), crusher=crusher, build_record=record)
 
     @classmethod
     def from_readout(cls, *, t_excite, t_refocus, readout_duration, partial_fourier, t_prep=0.0, TE=None):

@@ -371,7 +371,8 @@ class SpinEchoPairs:
 
     def __init__(self, n_pairs, gap, mixing=None, timing=None, pad=0.0):
         self.n_pairs = int(n_pairs)
-        self.gap, self.mixing, self.timing, self.pad = gap, mixing, timing, float(pad)
+        self.gap, self.mixing, self.pad = gap, mixing, float(pad)
+        self.timing = None if timing is None else timing.relative()
         self.truncates_to_margin = self.n_pairs == 1
 
     def _chains(self, spans, g, m):
@@ -480,7 +481,7 @@ class StimulatedEcho:
     def __init__(self, TM, flips=(90.0, 90.0, 90.0), timing=None):
         self.TM = float(TM)
         self.flips = tuple(float(a) for a in flips)
-        self.timing = timing
+        self.timing = None if timing is None else timing.relative()
 
     def te_min(self, spans, g):
         w = _dur(self.timing, "t_excite")
@@ -493,7 +494,7 @@ class StimulatedEcho:
         t_store = d + s_max + w / 2.0
         t_recall = t_store + self.TM
         a1, a2, a3 = self.flips
-        schedule = RFSchedule([RFEvent(_dur(self.timing, "t_prep"), a1, 'Mz→Mxy', duration_s=w),
+        schedule = RFSchedule([RFEvent(0.0, a1, 'Mz→Mxy', duration_s=w),
                                RFEvent(t_store, a2, 'store', duration_s=w),
                                RFEvent(t_recall, a3, 'recall', duration_s=w)])
         end1, start2 = t_store - w / 2.0, t_recall + w / 2.0
@@ -512,13 +513,13 @@ class GradientEcho:
     truncates_to_margin = False
 
     def __init__(self, timing=None):
-        self.timing = timing
+        self.timing = None if timing is None else timing.relative()
 
     def te_min(self, spans, g):
         return _lead(self.timing) + float(np.max(spans)) + _tail(self.timing)
 
     def layout(self, spans, g, TE, dt, n_t):
-        schedule = RFSchedule([RFEvent(_dur(self.timing, "t_prep"), 90, 'Mz→Mxy',
+        schedule = RFSchedule([RFEvent(0.0, 90, 'Mz→Mxy',
                                        duration_s=_dur(self.timing, "t_excite"))])
         cap = None
         if self.timing is not None:
@@ -551,7 +552,7 @@ class PreparedEchoTrain:
         self.gap = gap                    # callable (m, g) -> seconds between the preparation's two blocks
         self.prep_flip, self.beta = float(prep_flip_deg), float(beta_deg)
         self.refocus_axis = float(refocus_axis_deg)
-        self.timing = timing
+        self.timing = None if timing is None else timing.relative()
 
     def te_min(self, spans, g):
         prep = SpinEchoPairs(1, self.gap, timing=self.timing).te_min(spans, g)
@@ -579,7 +580,7 @@ class PreparedEchoTrain:
     def layout(self, spans, g, TE, dt, n_t):
         te_prep = self.TE_prep
         w = _dur(self.timing, "t_refocus")
-        ev = [RFEvent(_dur(self.timing, "t_prep"), 90, 'Mz→Mxy', duration_s=_dur(self.timing, "t_excite")),
+        ev = [RFEvent(0.0, 90, 'Mz→Mxy', duration_s=_dur(self.timing, "t_excite")),
               RFEvent(te_prep / 2.0, self.prep_flip, 'refocus', axis_deg=self.refocus_axis, duration_s=w)]
         ev += [RFEvent(te_prep + (k + 0.5) * self.TE_echo, self.beta, 'refocus', axis_deg=self.refocus_axis,
                        duration_s=w) for k in range(self.n_echoes)]
@@ -600,7 +601,7 @@ class EchoTrain:
             raise ValueError(f"polarity must be 'constant' or 'alternate', got {polarity!r}")
         self.n_echoes, self.TE_echo = int(n_echoes), float(TE)
         self.polarity, self.beta, self.refocus_axis = polarity, float(beta_deg), float(refocus_axis_deg)
-        self.timing = timing
+        self.timing = None if timing is None else timing.relative()
 
     def te_min(self, spans, g):
         return self.n_echoes * self.TE_echo
@@ -626,7 +627,7 @@ class EchoTrain:
 
     def layout(self, spans, g, TE, dt, n_t):
         tm = self.timing
-        schedule = RFSchedule([RFEvent(_dur(tm, "t_prep"), 90, 'Mz→Mxy', duration_s=_dur(tm, "t_excite"))] +
+        schedule = RFSchedule([RFEvent(0.0, 90, 'Mz→Mxy', duration_s=_dur(tm, "t_excite"))] +
                               [RFEvent((k + 0.5) * self.TE_echo, self.beta, 'refocus', axis_deg=self.refocus_axis,
                                        duration_s=_dur(tm, "t_refocus"))
                                for k in range(self.n_echoes)])
@@ -1130,9 +1131,10 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
         G = G * scale[:, None, None]
         g = g_ramp * scale
     if rows is not None:
-        return _pair_sum_sequence(G, rows, sign, dt, schedule, te, te_min, TE is None, family=family, build_spec=build_spec,
-                                  timing=timing, slew=None if square else slew, unrepresentable=unrepresentable,
+        seq = _pair_sum_sequence(G, rows, sign, dt, schedule, te, te_min, TE is None, family=family, build_spec=build_spec,
+                                  timing=assembler.timing, slew=None if square else slew, unrepresentable=unrepresentable,
                                   amplitudes=g if state_pairs else None, bounds=bounds)
+        return (seq if timing is None else timing.place(seq, whole_steps=True)).validate()
     b_out = b_from_gradient(G * sign, dt) if b_target is None else b_target
     extra = {} if encoding is None else dict(encoding(g_ramp, te, te_min))     # the ramps as played: g_ramp / slew
     q = _peak_q(G * sign, dirs, dt) if state_q else None
@@ -1147,8 +1149,10 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
         record = _state_timings(extra, Delta=separation)
     enc = Encoding(bvalues=b_out, gradient_directions=dirs, TE=np.full(n_m, te), qvalues=q, gradient_strengths=g,
                    minimum_te=te_min, te_auto=TE is None, **extra)
-    seq = ScannerSequence(G=G, dt=dt, rf=schedule, timing=timing, family=family, encoding=enc,
+    seq = ScannerSequence(G=G, dt=dt, rf=schedule, timing=None if timing is None else timing.relative(), family=family, encoding=enc,
                           build_spec=build_spec, build_record=record)
+    if timing is not None:
+        seq = timing.place(seq, whole_steps=grid_dt is not None or hasattr(assembler, "n_t_of"))
     if not square:
         seq.check_slew(slew)
     return seq.validate()

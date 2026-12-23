@@ -891,7 +891,8 @@ def relaxation_logweight_runs(arrays, column, T2_per_comp, T1_per_comp, chi, act
     next entry's (the last to ``t1``), and the log-weight is ``-sum_runs (r2(label) [chi(t_b) - chi(t_a)] +
     r1(label) [lon(t_b) - lon(t_a)])`` with ``chi`` the transverse gate's running integral (:class:`CumulativeGate`)
     and ``lon = active - chi`` the longitudinal periods' (``active`` the acquisition's own extent: a stored period of
-    a stimulated echo relaxes at T1, the walk beyond the echo relaxes at nothing). O(events), one run per walker
+    a stimulated echo relaxes at T1, and the walk before excitation or past the echo carries no pathway).
+    O(events), one run per walker
     when nothing crosses; no grid, no ``dt``.
 
     The bounds ``t0``/``t1`` and the gates are on the acquisition's own clock; the stored event times are on the
