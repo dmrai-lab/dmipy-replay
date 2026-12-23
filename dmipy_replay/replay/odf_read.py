@@ -42,6 +42,31 @@ is proved, not measured. The ensemble value ``sum_w ew_w f_w / sum_w w_w`` inher
 ``sum_w |ew_w| B_w(L) / sum_w w_w`` (triangle inequality), and that is the bound ``trunc_tol`` is held to and
 returned as :attr:`ODFRead.bound`; :attr:`ODFRead.walker_bound` holds the per-walker ``B_w(L)``.
 
+**Free diffusion along the fibre.** For a balanced collinear encoding, let ``q(s)`` be the time integral
+of its signed scalar gradient, including the gyromagnetic ratio. On a physics step of width ``h``,
+the phase uses the step average ``q_bar`` against the linear path's displacement. At axial cosine
+``t`` the independent Gaussian displacement has phase variance ``2 D h (t q_bar)^2``. Multiplying
+the characteristic functions of the steps gives ``exp(-A_w t^2)``, with
+``A_w = sum_steps D h q_bar^2`` (the discrete walk's ``b D`` at unit axial cosine). Averaging the
+transverse phase over its azimuth gives
+
+    K_w(t) = exp(-A_w t^2) J0(sqrt(1 - t^2) |M_perp,w|).
+
+Both factors are even. The same Funk--Hecke sum and Cauchy--Schwarz tail bound apply with the
+Legendre coefficients of this kernel. The coefficient projection uses positive Gauss--Legendre
+weights and integrates ``P_l`` times any polynomial of degree at most ``d = 2 n - 1 - l_odf`` exactly
+at ``n`` nodes. On the Bernstein ellipse of radius 2 write ``z = cos(theta + i log(2))``; both
+``|Im z|`` and ``|Im sin(theta + i log(2))|`` are at most ``3/4``. The Gaussian and the azimuthal
+integral for J0 give ``|K_w(z)| <= H_w = exp(9 A_w/16 + 3 |M_perp,w|/4)``.
+The kernel is entire because the J0 series contains only even powers of its argument. Its Chebyshev
+coefficients of positive degree ``k`` are bounded by ``2 H_w 2^(-k)`` by the Laurent coefficient
+formula on that ellipse. The Chebyshev polynomial through degree ``d`` has uniform residual at most
+``2 H_w 2^(-d)`` on the real interval. Using ``|P_l| <= 1`` in the integral and in the quadrature
+therefore bounds the error in ``kappa_l`` by ``8 (2l + 1) H_w 2^(-d)``. The tail calculation uses
+the magnitudes of the projected coefficients and adds their error allowances over the ODF's
+whole band, including retained orders. These bounds concern the angular approximation in exact
+arithmetic. The ODF coefficient band defines the supplied density.
+
 **Error bars.** The ensemble value, its standard error and the optional empirical-Bernstein bound are
 :func:`dmipy_replay.replay.orbit.ensemble_read`, the one helper the orbit reads share, formed from the
 per-walker ``f_w`` returned as :attr:`ODFRead.per_walker`. ``|f_w| <= 1`` holds whenever the ODF's
