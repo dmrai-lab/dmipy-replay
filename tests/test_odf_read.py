@@ -813,7 +813,7 @@ def test_free_axial_kernel_has_zero_odd_orders_and_preserves_the_tail_bound():
 @pytest.mark.parametrize("estimator", ["axial-orbit", "odf"])
 @pytest.mark.parametrize("declaration", ["permeable", "unstated_wall", "binding", "unstated_binding",
                                           "finite", "curved", "across_fibre", "unstated_axis", "axis_not_z"])
-def test_free_axial_refuses_undeclared_geometry(free_axial_cylinder, estimator, declaration):
+def test_free_axial_refuses_undeclared_physics(free_axial_cylinder, estimator, declaration):
     """The free read asks the header for what makes the split exact and refuses by name what breaks it: a
     permeable wall or an undeclared permeability, a wall that binds water or leaves ``mt_reactivity``
     undeclared, a finite or curved wall, a wall across the fibre, an unstated frame axis or one that is not
