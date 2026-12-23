@@ -382,6 +382,22 @@ def test_column_selection_uses_the_right_walkers(writer_columns):
     assert WEIGHTED_FIELD_ESCAPES not in view.meta["requires"]
 
 
+def test_a_view_of_one_pool_keeps_each_walkers_own_exact_values(writer_escape_paths, tmp_path):
+    """The rows of the other pool leave in the middle of every range, so a row kept at its old place is another walker."""
+    from dmipy_replay import open_columnar
+
+    pack = read_rpk(writer_escape_paths / "writer-escape-fixture.rpk")
+    pool = (np.arange(pack.n_walkers) % 3 == 1).astype(pack.arrays["comp_static"].dtype)
+    pack = ReplayPack({**pack.arrays, "comp_static": pool}, pack.meta)
+    listed = pack.arrays["weighted_field_g1_rows"][pack.arrays["weighted_field_g1_codes_escape_index"][:, 0]]
+    assert set(pool[listed]) == {0, 1}                                       # exact values in both pools
+    layout = open_columnar(str(_column_layout(tmp_path / "pools", pack).parent), allow_uncertified=True)
+    for which in (0, 1):
+        view = layout.view(modes=layout.path_groups[-1], pools=[which])
+        assert view.n_walkers == np.count_nonzero(pool == which)
+        _check_field_rows(pack, view, np.flatnonzero(pool == which))
+
+
 def test_a_later_window_does_not_inherit_the_first_windows_exact_list(writer_columns, tmp_path):
     from dmipy_replay import open_columnar
 
