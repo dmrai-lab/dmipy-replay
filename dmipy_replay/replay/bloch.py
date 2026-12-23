@@ -307,6 +307,10 @@ def replay_bloch(trajectory, h, G, dt_wf, rf_events, *,
     This is the numpy REFERENCE: a Python loop over measurements and pieces written so each operator is one
     readable line.
 
+    The magnetisation and every signal are stated in ONE frame, the one turning at the scanner's reference frequency, at
+    every sample, inside a pulse too. A pulse with ``offset_hz`` turns its B1 axis in that frame: at time ``t`` it stands
+    at ``axis_deg + 360 offset_hz (t - start)`` degrees.
+
     Coherence pathways / refocusing are EMERGENT: the 180 conjugates the accumulated phase, so the spin echo
     forms by itself. **Pass the PHYSICAL (same-sign-lobe) gradient** (``ScannerSequence.G``, on its own grid).
 

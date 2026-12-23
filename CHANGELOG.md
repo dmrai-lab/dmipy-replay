@@ -8,6 +8,26 @@ the project follows [Semantic Versioning](https://semver.org/).
 - Columnar field views now preserve declared exact weighted-field values across walker, voxel and byte-range
   selections, using the same decoder as replay packs.
 
+### Free water in a voxel, and echoes inside a pulse
+
+- **Free water in an analytic voxel gave wrong values in `ReplayPhantom.replay_bloch`, in every release up to 0.3.5.**
+  Its relaxation was counted as T2 over the whole echo time, and the voxel's field was put on after the last pulse.
+  The voxel now takes the pulses, the field and both relaxation times together, as a packed substrate does. Examples
+  (T1 1 s, T2 50 ms):
+
+  | Sequence | 0.3.5 | Now |
+  | --- | ---: | ---: |
+  | Stimulated echo, short 90° pulses at 0, 5 and 25 ms, read at 30 ms, no field | −0.538 | −0.784 |
+  | Spin echo, 3 ms pulses starting at 0 and 10 ms, read at 21.5 ms, no field | 0.651 | 0.671 − 0.002i |
+  | The same with a field of 50 Hz | 0.651 | 0.507 − 0.036i |
+  | Gradient echo, one 30° pulse of 2 ms, read at 12 ms, field of 50 Hz | 0.393 | −0.375 − 0.124i |
+
+  A spin echo with short pulses was right and stays the same to 0.004. `ReplayPhantom.replay`, which plays no pulses,
+  is not touched.
+- **A signal read inside a pulse with a carrier offset is now stated in the scanner's frame.** It was stated in the
+  turning frame of the pulse. Two 60° pulses at 500 and 1,000 Hz with an echo inside the second gave 0.10 − 0.64i in
+  0.3.5 where −0.26 + 0.61i is right. Echoes after the pulses keep their values.
+
 ### RF flip calibration
 
 - `B1Pulse.windowed_sinc` now scales the signed area of the envelope. Negative side lobes undo part of

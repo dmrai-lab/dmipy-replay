@@ -436,6 +436,52 @@ def test_analytic_voxel_plays_the_field_during_the_offset_train(tmp_path, count,
     assert signals[0, 0] == pytest.approx(ref[0] + 1j * ref[1], abs=_splitting_tolerance(events, [field], T1, T2))
 
 
+@pytest.mark.parametrize('field', [0.0, 50.0])
+@pytest.mark.parametrize('pulses,steps', [
+    ([(0, 0, 90, 90), (5e-3, 0, 90, 90), (25e-3, 0, 90, 90)], 1500),
+    ([(0, 3e-3, 90, 90), (10e-3, 3e-3, 180, 0)], 1075),
+    ([(0, 2e-3, 30, 90)], 600),
+], ids=['stimulated-echo', 'long-spin-echo', 'gradient-echo'])
+def test_free_water_in_a_voxel_relaxes_and_precesses_with_the_pulses(tmp_path, pulses, steps, field):
+    """T1 while the magnetisation is stored, T2 while it is transverse, the field on during the pulses."""
+    from dmipy_replay import Tissue
+    from dmipy_replay.phantom import FreeWater
+    from dmipy_replay.replay.phantom import read_rph, write_rph
+
+    T1, T2 = 1.0, 0.05
+    path = tmp_path / 'water.rph'
+    write_rph(path, voxel_index=[[0, 0, 0]], substrate_id=[[0]], geometric_fraction=[[1.0]],
+              substrates=[FreeWater(m0=1.0, tissue=Tissue(D=3e-9, T1=T1, T2=T2)).to_meta()],
+              grid=dict(shape=(1, 1, 1), voxel_size_m=(1e-3,) * 3), pose_quat=np.array([[[1.0, 0.0, 0.0, 0.0]]]),
+              id='water', license='CC0-1.0', citation='test')
+    events = [RFEvent(start + length / 2, flip, axis_deg=axis, duration_s=length) for start, length, flip, axis in pulses]
+    seq = ScannerSequence(G=np.zeros((1, steps + 1, 3)), dt=DT, rf=events)
+    options = dict(off_resonance=2 * np.pi * field / GAMMA) if field else {}
+    _, signals = read_rph(path).replay_bloch(seq, off_resonance_tolerance=None, complex_signal=True, **options)
+
+    # The Bloch equations of one still spin, each stretch between pulse edges solved exactly.
+    from scipy.linalg import expm
+    omega, m, now = 2 * np.pi * field, np.array([0.0, 0.0, 1.0, 1.0]), 0.0
+
+    def stretch(state, seconds, b1):
+        return expm(seconds * np.array([[-1 / T2, -omega, b1.imag, 0], [omega, -1 / T2, -b1.real, 0],
+                                        [-b1.imag, b1.real, -1 / T1, 1 / T1], [0, 0, 0, 0]])) @ state
+
+    for start, length, flip, axis in pulses:
+        m = stretch(m, start - now, 0j)
+        angle, turn = np.deg2rad(flip), np.exp(1j * np.deg2rad(axis))
+        if length:
+            m = stretch(m, length, angle / length * turn)
+        else:
+            generator = np.zeros((4, 4))
+            generator[0, 2], generator[1, 2] = angle * turn.imag, -angle * turn.real
+            generator[2, 0], generator[2, 1] = -angle * turn.imag, angle * turn.real
+            m = expm(generator) @ m
+        now = start + length
+    m = stretch(m, steps * DT - now, 0j)
+    assert signals[0, 0] == pytest.approx(m[0] + 1j * m[1], abs=1e-3)
+
+
 @pytest.mark.parametrize('count,frequency,length,period', [(2, 500.0, 100, 200), (4, 1000.0, 38, 107)])
 def test_pulseq_offset_train_plays_the_stated_start_phases(engine, count, frequency, length, period):
     # A native Pulseq train uses the file's block clock and RF delay. Build
