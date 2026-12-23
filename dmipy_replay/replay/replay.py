@@ -1546,12 +1546,15 @@ class ReplayPack:
         """The g-ratio MENU read of a position-free ``request`` per voxel of the walk, off the released grouped
         g-channel layout of the pack's weighted field: per walker the request's Legendre lead and the four quartile
         sketches' Gaussian read with their Jensen term, per voxel the two-level mean with its standard error, one per
-        echo. ``request`` is a :class:`~dmipy_replay.replay.g_menu.GRequest` (per outer-radius quartile a histogram of
+        echo. The limits were measured with impermeable walls and starts outside. The result names the outside water
+        and lists the start pools. ``request`` is a
+        :class:`~dmipy_replay.replay.g_menu.GRequest` (per outer-radius quartile a histogram of
         g, an optional drift) or a per-cylinder table, read only as its quartiles' histograms. The request is judged
         at the level of the pack's ``g_promise`` its dephasing selects; outside a limit it is refused by name with the
         nearest valid request, which ``accept_nearest=True`` serves and records. Returns a
         :class:`~dmipy_replay.replay.g_menu.GMenuVoxels`. With ``pools`` and both diffusivities, the result also
-        carries the lumen and myelin-water reads and the total voxel signal with its standard error."""
+        carries the lumen and myelin-water reads and the total signal with its standard error for a single voxel
+        covering the whole walked cell."""
         from .g_menu import replay_g_menu_voxels
         return replay_g_menu_voxels(self, waveform, voxel, n_voxels=n_voxels, request=request, tissue=tissue,
                                     scanner=scanner, orientation=orientation, accept_nearest=accept_nearest,

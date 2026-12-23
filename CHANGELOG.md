@@ -7,6 +7,16 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 - Columnar field views now preserve declared exact weighted-field values across walker, voxel and byte-range
   selections, using the same decoder as replay packs.
+- The g-ratio menu now enforces its measured limits for impermeable walls and starts outside.
+  Exchanging water, partial starts of exchanging water, and starts inside walls require a direct read.
+  A permeability reference requires a joint read. The menu reports the water and starting pools for
+  each allowed read.
+- With `pools=`, a g-ratio total requires one voxel covering the whole walked cell, where the stored
+  water shares apply. A total with unwalked plain axons is refused because the decoder lacks their
+  signal. The outside-water read is available without `pools=`.
+- A read that omits required sealed-lumen or myelin water now raises `tissue_water_missing`. The
+  message directs the reader to the reuse route and gives the omitted share when the header states
+  the water areas.
 
 ### Free water in a voxel, and echoes inside a pulse
 

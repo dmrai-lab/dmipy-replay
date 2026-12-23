@@ -57,6 +57,20 @@ Pack readers require a certified per-voxel floor and grid. Pass `allow_uncertifi
 Its plans and views carry the advisory `"uncertified pack"`. Columnar planning on a layout without
 a floor requires the caller to supply `floor=`.
 
+## The g-ratio menu
+
+`pack.replay_g_menu_voxels(...)` reads all walkers in a voxel as one water signal. The result gives the signal
+and its standard error per echo, names the water as `extra-axonal`, and lists the pack's starting pool IDs in
+`start_pools`. The limits were measured with impermeable walls and starts outside. The menu refuses exchanging
+water (`g_limits_unmeasured`), a partial start of exchanging water (`g_partial_exchange_start`), and starts
+inside impermeable walls (`g_pool_not_decoded`). Packs with a permeability reference require a joint read
+(`g_read_needs_permeability`).
+
+With `pools=`, the total combines outside water, decoded sealed lumens and decoded myelin water by their water
+shares for a single voxel covering the entire walked cell. A sub-cell total raises `g_pool_total_needs_whole_cell`.
+A cell with unwalked plain axons raises `g_pool_composition_incomplete` because those axons contribute water that
+the composition cannot decode.
+
 ## The knobs
 
 | knob | how | tier |
