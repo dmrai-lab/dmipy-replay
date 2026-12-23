@@ -125,7 +125,8 @@ def _bloch_timeline(rf_events, n_t, h, t0=None):
             raise ValueError(
                 f"rf_pulse_starts_before_sequence: the finite pulse {e.label!r} centred at t_s = {t_s:.6g} s with "
                 f"duration_s = {dur:.6g} s begins at {a:.6g} s, before the sequence starts at 0. Centre it at "
-                f"t_s = {dur / 2.0:.6g} s (half its length) or later, and move what follows it by as much")
+                f"t_s = {dur / 2.0:.6g} s (half its length) or later, and move what follows it by as much. "
+                f"For a sequence built with SequenceTiming, state t_prep = {dur / 2.0:.6g} s or more.")
         if t0 is None and (t_s < -tol or (a if dur > 0.0 else t_s) > T + tol):
             raise ValueError(f"RF event at t = {t_s:.6g} s lies outside the walk [0, {T:.6g}] s")
         nsub = max(1, int(round(dur / float(h)))) if dur > 0.0 else 1

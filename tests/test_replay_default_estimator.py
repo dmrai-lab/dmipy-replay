@@ -408,3 +408,48 @@ def test_the_averaged_axial_read_holds_a_block_of_temporaries_and_equals_the_who
     peak = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
     assert peak < 1.5 * n * m * 16                            # the result (complex128) plus a block; the whole-array form holds ~4 such arrays
+
+
+@pytest.mark.parametrize("route", ["replay", "replay_bloch", "walker_signals"])
+def test_preparation_counts_toward_the_pack_horizon(route):
+    pack = pack_of("sphere.rpk")
+    te = pack.T_window
+    timing = dr.SequenceTiming(0.0, 0.0, 0.0, t_prep=te / 10)
+    seq = dr.gre(te, n_t=101, timing=timing)
+    assert seq.encoding.TE[0] == te
+    with pytest.raises(ValueError, match="echo_beyond_walk: the full sequence grid including preparation"):
+        getattr(pack, route)(seq)
+
+
+@pytest.mark.parametrize("storage", [False, True], ids=["spin", "stimulated"])
+def test_idle_preparation_does_not_count_as_t1_storage(storage):
+    pack = pack_of("sphere.rpk")
+    dt = pack.T_window / 1000
+    te, tm, prep = 600 * dt, 200 * dt, 100 * dt
+    t1 = 0.04
+    timing = dr.SequenceTiming(0.0, 0.0, 0.0, t_prep=prep)
+    kwargs = dict(bvalues=0, TE=te, n_t=601, slew_rate=np.inf, timing=timing)
+    if storage:
+        seq = dr.pgste([1, 0, 0], 50 * dt, tm, **kwargs)
+        expected = 0.5 * np.exp(-tm / t1)
+    else:
+        seq = dr.pgse([1, 0, 0], 50 * dt, 200 * dt, **kwargs)
+        expected = 1.0
+    tissue = dr.Tissue(T1={pool.name: t1 for pool in pack.substrate.pools})
+    np.testing.assert_allclose(pack.replay(seq, tissue=tissue), expected, atol=1e-12, rtol=0)
+
+
+def test_prepared_pathway_counts_only_storage_for_t1():
+    from dmipy_replay.phantom.substrates import FreeWater
+
+    pack = pack_of("sphere.rpk")
+    dt = pack.T_window / 1000
+    t1 = 0.04
+    timing = dr.SequenceTiming(0.0, 0.0, 0.0, t_prep=100 * dt)
+    sign = np.r_[np.zeros(100), np.ones(200), np.zeros(200), -np.ones(200), 0.0]
+    seq = dr.ScannerSequence(np.zeros((1, len(sign), 3)), dt, gate=sign, timing=timing)
+    tissue = dr.Tissue(T1={pool.name: t1 for pool in pack.substrate.pools})
+    water = FreeWater(m0=1.0, tissue=dr.Tissue(D=2e-9, T1=t1))
+    expected = np.exp(-200 * dt / t1)
+    np.testing.assert_allclose(pack.replay(seq, tissue=tissue), expected, atol=1e-12, rtol=0)
+    np.testing.assert_allclose(water.response(seq), expected, atol=1e-12, rtol=0)

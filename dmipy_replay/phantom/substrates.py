@@ -240,7 +240,13 @@ class FreeWater(_Declared):
         if t.T2 is not None:
             E = E * np.exp(-_echo_time(seq) / float(t.T2))
         if t.T1 is not None:
-            E = E * np.exp(-float(getattr(seq, "TM", 0.0) or 0.0) / float(t.T1))
+            TM = getattr(seq, "TM", None)
+            timing = getattr(seq, "timing", None)
+            if timing is not None and timing.t_prep > 0.0 and getattr(seq, "gate", None) is not None:
+                elapsed = timing.echo_elapsed(seq.echo_idx * seq.dt)
+                TM = max(0.0, elapsed - _echo_time(seq))
+            if TM is not None:
+                E = E * np.exp(-float(TM) / float(t.T1))
         return E
 
     def to_meta(self):
@@ -326,10 +332,15 @@ def substrate_from_meta(meta, *, pack=None):
 def _echo_time(seq):
     """The sequence's echo time (s): its encoding's, else its duration; for a pathway-gated waveform the time
     its pathway spends transverse, the stored time being its ``TM``."""
+    timing = getattr(seq, "timing", None)
     if getattr(seq, "gate", None) is not None:
+        if timing is not None and timing.t_prep > 0.0:
+            return float(np.count_nonzero(seq.gate[:seq.echo_idx]) * seq.dt)
         return float(seq.T) - float(seq.TM or 0.0)
     enc = getattr(seq, "encoding", None)
     TE = getattr(enc, "TE", None) if enc is not None else None
+    if timing is not None and timing.t_prep > 0.0 and (TE is None or seq.echo_idx < seq.n_t - 1):
+        return timing.echo_elapsed(seq.echo_idx * seq.dt)
     if TE is None:
         TE = getattr(seq, "T", None)
     return float(np.max(np.atleast_1d(TE)))

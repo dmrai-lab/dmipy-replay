@@ -13,6 +13,8 @@ from dmipy_replay.replay.bloch import _bloch_timeline, replay_bloch
 from dmipy_replay.replay.bloch_jax import replay_bloch_jax
 from dmipy_replay.sequences.pulseq import from_pulseq
 
+from test_built_timings import _PREP_FAMILIES, _EXCITE, _PREP, _REFOCUS, _prepared_echo
+
 DT = 20e-6
 FLOAT32_ATOL = 3e-5   # roundoff in the JAX scan over hundreds of pieces
 
@@ -446,6 +448,7 @@ def test_a_pulse_that_begins_before_the_sequence_is_refused_with_the_nearest_val
     with pytest.raises(ValueError, match='rf_pulse_starts_before_sequence') as refused:
         _replay(engine, [event], 140)
     assert f't_s = {length * DT / 2:.6g} s (half its length)' in str(refused.value)
+    assert f'SequenceTiming, state t_prep = {length * DT / 2:.6g} s or more' in str(refused.value)
     assert f'begins at {(centre_steps - length / 2) * DT:.6g} s' in str(refused.value)
     with pytest.raises(ValueError, match='rf_pulse_starts_before_sequence'):
         _bloch_timeline([event], 141, DT)
@@ -680,3 +683,48 @@ def test_a_spin_echo_moved_as_the_message_says_refocuses_a_static_field(engine):
         return abs(m.mean()) / np.abs(m).mean()
     moved, alone = spread(late + half_echo, late + 2 * half_echo), spread(half_echo, 2 * half_echo)
     assert 1 - moved < 0.01 and 1 - alone > 5 * (1 - moved), (moved, alone)
+
+
+def _prepared_echo_spread(sequence, fields, *, hard):
+    from dmipy_replay.replay.bloch import _build_crusher
+
+    rf = [replace(e, duration_s=0.0) for e in sequence.rf] if hard else sequence.rf
+    rate, _ = _build_crusher(sequence.crusher, sequence.dt, sequence.n_t)
+    if sequence.stimulated_echo and sequence.crusher is None:
+        # Select the stored pathway by winding it before storage and unwinding it after recall.
+        # A different winding during storage cancels pathways left in the transverse plane.
+        store, recall = sequence.rf[1:]
+        rate[round(store.window[0] / sequence.dt) - 2] = 2 * np.pi
+        rate[round((store.t_s + recall.t_s) / (2 * sequence.dt))] = 6 * np.pi
+        rate[round(recall.window[1] / sequence.dt) + 2] = 2 * np.pi
+    offsets = np.arange(17) / 17 if np.any(rate) else np.zeros(1)
+    extra = (2 * np.pi * sequence.dt * fields[:, None, None] + offsets[None, :, None] * rate[None, None, :])
+    extra = extra.reshape(-1, sequence.n_t)
+    walk = np.zeros((*extra.shape, 3))
+    echoes = replay_bloch(walk, sequence.dt, sequence.G, sequence.dt, rf, extra_phase_per_step=extra,
+                          echo_steps=sequence.readout, echo_per_walker=True)
+    return echoes[0].reshape(len(sequence.readout), len(fields), -1).mean(axis=-1)
+
+
+@pytest.mark.parametrize("family", _PREP_FAMILIES)
+def test_builder_finite_pulses_keep_coherence_at_the_prepared_readout(family):
+    from dmipy_replay import SequenceTiming
+
+    sequence = _prepared_echo(family, SequenceTiming(_EXCITE, _REFOCUS, 2e-3, t_prep=_PREP))
+    fields = np.linspace(-100.0, 100.0, 9)
+    hard = _prepared_echo_spread(sequence, fields, hard=True)
+    finite = _prepared_echo_spread(sequence, fields, hard=False)
+    assert np.min(np.abs(hard)) > 0.49
+    if sequence.rf.n_refocusing or sequence.stimulated_echo:
+        np.testing.assert_allclose(hard, np.broadcast_to(hard[:, 4:5], hard.shape), atol=1e-10, rtol=0)
+    # Compare phase coherence independently of flip efficiency. The hard pulse sets the phase reference
+    # at each offset, including free precession for the gradient echoes.
+    phase = finite / hard
+    coherence = np.abs(phase.mean(axis=1)) / np.abs(phase).mean(axis=1)
+    # The effective time of a rectangular 90 is earlier by (2/pi - 1/2) times its length.
+    # For equal store and recall rotations their conjugate transfer coefficients cancel in phase.
+    # Bound each 180's additional displacement by its half-width and the midpoint raster by half a step.
+    delay = (2 / np.pi - 0.5) * _EXCITE + sequence.rf.n_refocusing * _REFOCUS / 2 + sequence.dt / 2
+    floor = np.mean(np.cos(2 * np.pi * fields * delay))
+    print(f"{family}: hard=1 finite={coherence.tolist()} floor={floor:.9f}")
+    assert np.all(coherence >= floor)

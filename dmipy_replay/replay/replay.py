@@ -811,15 +811,20 @@ class ReplayPack:
             raise ValueError(f"this acquisition reaches window {reach - 1}; load windows=range({reach})")
 
     def _assert_echo_within_walk(self, waveform):
-        """Refuse, by name, an acquisition whose readout falls beyond the walk this pack holds.
+        """Check that the walk reaches the readout, or the full grid of an acquisition with preparation.
 
-        The echo time and the walk's duration are printed at full precision (``repr``), so the two times in
+        The acquisition and walk durations are printed at full precision (``repr``), so the two times in
         the message always differ: a small overrun that nine significant figures would round to the same
         string still names both times exactly.
         """
         if isinstance(waveform, ScannerSequence):
-            echo = max(waveform.readout) * waveform.dt
             duration = self.T_window * self.n_windows
+            if waveform.timing is not None and waveform.timing.t_prep > 0.0:
+                if waveform.T > duration * (1.0 + 1e-12):
+                    raise ValueError(f"echo_beyond_walk: the full sequence grid including preparation "
+                                     f"({waveform.T!r} s) exceeds the walk's duration {duration!r} s")
+                return
+            echo = max(waveform.readout) * waveform.dt
             if echo > duration * (1.0 + 1e-12):
                 raise ValueError(f"echo_beyond_walk: echo time {echo!r} s exceeds the walk's duration {duration!r} s")
 
@@ -2080,8 +2085,8 @@ class ReplayPack:
         name (``multi_echo_read``) -- the route forms ONE value per measurement, and which of the echoes that
         value would be is not the caller's to guess; ``"each"`` serves it, for a route that reads every echo
         at its own time (the vector-Bloch route, the g-menu read). Either way the acquisition ENDS at its
-        last readout: nothing after the echo counts -- no relaxation, no surface contact, no gradient or
-        field phase -- and a tail the grid plays past the echo never demands a window of the walk.
+        last readout for relaxation, surface contact, gradient and field phase. A prepared acquisition
+        also requires the walk to cover its full grid.
 
         ``_echo_guard`` (private) skips the user-facing echo check for a route that reads a similarity view on
         the view's own clock (the reuse read's ladder rungs): a rung can be walked shorter, in that clock, than
@@ -2158,7 +2163,17 @@ class ReplayPack:
         if chi_wf.shape[0] != G.shape[1]:
             raise ValueError(f"the sequence's coherence gate has {chi_wf.shape[0]} samples and its gradient {G.shape[1]}: "
                              "a gate is read on the waveform's own grid")
-        active_wf = np.ones(chi_wf.shape[0], np.float64)     # the acquisition's own extent: nothing relaxes past its echo
+        active_wf = np.ones(chi_wf.shape[0], np.float64)
+        if (waveform.timing is not None and waveform.timing.t_prep > 0.0
+                and (waveform.rf or waveform.gate is not None)):
+            # There is no stored coherence before excitation. A hard pulse uses the
+            # same sample as its transverse gate; a finite pulse starts at its leading edge.
+            start = waveform.timing.sequence_time(0.0)
+            if waveform.rf:
+                excite = waveform.rf[0]
+                start = round(excite.t_s / dt_wf) * dt_wf if excite.is_hard else excite.window[0]
+            ends = np.arange(1, n_wf + 1) * dt_wf
+            active_wf = np.clip((ends - start) / dt_wf, 0.0, 1.0)
         read_gate = np.asarray(waveform.effective_gate if waveform.gate is None else waveform.gate, np.float64).reshape(-1)
         if echo < n_wf - 1:
             # the same truncation on the gates: no T1/T2, no surface contact and no field phase past the echo

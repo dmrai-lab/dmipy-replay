@@ -2,7 +2,7 @@
 
 The standard builders take the measurement axis -- ``gradient_directions`` and either ``bvalues`` (the exact b to
 realise) or ``gradient_strengths`` (the amplitude to play) -- the family's shape parameters in the literature's
-own vocabulary, an optional ``TE`` (the grid runs from t = 0 to TE; the smallest that fits when omitted),
+own vocabulary, an optional ``TE`` (measured from the centre of excitation; the smallest that fits when omitted),
 ``n_t``, the ``slew_rate`` limit and an optional timing budget, and returns a validated
 :class:`~dmipy_replay.acquisition.scanner_sequence.ScannerSequence` carrying its ``Encoding`` and ``build_spec``::
 
@@ -370,20 +370,16 @@ def fexi(gradient_directions, delta, Delta, t_m, *, b_f, bvalues, dt, slew_rate=
 
     # the schedule: tau transverse on either side, the store and the recall t_m apart
     w = 0.0 if timing is None else float(timing.t_excite)
-    t_exc = 0.0 if timing is None else float(timing.t_prep)
-    lead = 0.0 if timing is None else float(timing.t_lead)
     tail = 0.0 if timing is None else float(timing.t_readout_pre_echo)
-    if timing is not None:
-        _samples(t_exc, dt, "the timing budget's t_prep")
     n_w = int(np.ceil(w / 2.0 / dt - 1e-9))                  # half a pulse, in whole samples
     side = (n_span + n_c + n_w) * dt
-    tau = int(np.ceil(max(lead - t_exc + side, side + tail) / dt - 1e-9)) * dt
-    t_store = t_exc + tau
+    tau = int(np.ceil(max(w + side, side + tail) / dt - 1e-9)) * dt
+    t_store = tau
     t_recall = t_store + n_m_mix * dt
     TE = t_recall + tau
     n_t = int(round(TE / dt)) + 1
     a1, a2, a3 = (float(a) for a in ste_flip_angles)
-    schedule = RFSchedule([RFEvent(t_exc, a1, 'Mz→Mxy', duration_s=w), RFEvent(t_store, a2, 'store', duration_s=w),
+    schedule = RFSchedule([RFEvent(0.0, a1, 'Mz→Mxy', duration_s=w), RFEvent(t_store, a2, 'store', duration_s=w),
                            RFEvent(t_recall, a3, 'recall', duration_s=w)])
     f_end = t_store - (n_w + n_c) * dt                       # the filter ends where its crusher begins
     d_start = t_recall + (n_w + n_c) * dt                     # the detection starts where its crusher ends
@@ -395,7 +391,7 @@ def fexi(gradient_directions, delta, Delta, t_m, *, b_f, bvalues, dt, slew_rate=
     crusher = {'windows_s': [(f_end, t_store - w / 2.0), (t_store + w / 2.0, t_recall - w / 2.0),
                              (t_recall + w / 2.0, d_start)],
                'n_cycles': [float(n_cyc), 3.0 * n_cyc, float(n_cyc)]}
-    seq = ScannerSequence(G=G, dt=dt, rf=schedule, timing=timing, crusher=crusher, family='fexi')
+    seq = ScannerSequence(G=G, dt=dt, rf=schedule, timing=None if timing is None else timing.relative(), crusher=crusher, family='fexi')
     # the declared b IS each block's b of the effective gradient the walk integrates
     bf_num, bd_num = fexi_bvalues(seq)
     sf = np.where((b_f_ > 0) & (bf_num > 0), np.sqrt(b_f_ / np.where(bf_num > 0, bf_num, 1.0)), 1.0)
@@ -415,13 +411,15 @@ def fexi(gradient_directions, delta, Delta, t_m, *, b_f, bvalues, dt, slew_rate=
                    tau_perp_SE=np.full(n_m, TE - n_m_mix * dt), ramp_time=eps_, minimum_te=TE_min, te_auto=True,
                    ste_flip_angles=(a1, a2, a3), **fields)
     seq = ScannerSequence(
-        G=G, dt=dt, rf=schedule, timing=timing, crusher=crusher, family='fexi', encoding=enc,
+        G=G, dt=dt, rf=schedule, timing=None if timing is None else timing.relative(), crusher=crusher, family='fexi', encoding=enc,
         notes="bipolar filter - crusher - store - t_m (exchange) - recall - crusher - bipolar detection",
         build_record=record,
         build_spec=('fexi', dict(gradient_directions=gradient_directions, delta=delta, Delta=Delta, t_m=t_m, b_f=b_f,
                                  bvalues=bvalues, dt=dt, slew_rate=slew_rate, timing=timing,
                                  crusher_duration=crusher_duration, crusher_cycles=crusher_cycles,
                                  ste_flip_angles=ste_flip_angles)))
+    if timing is not None:
+        seq = timing.place(seq, whole_steps=True)
     if not square:
         seq.check_slew(slew)
     return seq.validate()
@@ -523,7 +521,7 @@ def mgre(echo_times, *, gradient_directions=None, bvalues=None, gradient_strengt
         raise ValueError(f"mgre: echo_times are one or more increasing positive times (s); got {echo_times!r}")
     seq = gre(float(te[-1]), gradient_directions=gradient_directions, bvalues=bvalues,
               gradient_strengths=gradient_strengths, delta=delta, Delta=Delta, n_t=n_t, slew_rate=slew_rate,
-              timing=timing)
+              timing=None if timing is None else timing.relative())
     steps = te / seq.dt
     idx = np.rint(steps).astype(int)
     off = np.abs(steps - idx) > _INT_TOL
@@ -535,11 +533,12 @@ def mgre(echo_times, *, gradient_directions=None, bvalues=None, gradient_strengt
     if np.any(seq.G[:, idx[0]:, :] != 0):
         raise ValueError(f"mgre: the encoding runs past the first echo at {te[0] * 1e3:.4f} ms; every echo must read "
                          "the same encoding")
-    return replace(seq, readout=tuple(int(i) for i in idx), family='mgre',
+    seq = replace(seq, readout=tuple(int(i) for i in idx), family='mgre',
                    build_spec=('mgre', dict(echo_times=tuple(float(t) for t in te),
                                             gradient_directions=gradient_directions, bvalues=bvalues,
                                             gradient_strengths=gradient_strengths, delta=delta, Delta=Delta, n_t=n_t,
                                             slew_rate=slew_rate, timing=timing)))
+    return seq if timing is None else timing.place(seq, whole_steps=True).validate()
 
 
 # ── T1 recovery ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1221,7 +1220,7 @@ def _mde_grid(family, directions, G, bvalues, n_d, n_D, n_mix, *, dt, slew_rate,
         starts = starts[0]                         # (a ramp that depends on the amplitude can differ per measurement: (n_m, N))
     seconds = lambda n: n * dt if np.ndim(n) == 0 else [int(x) * dt for x in n]
     record = dict(family=family, delta_s=seconds(n_d), Delta_s=seconds(n_D), mixing_times_s=[m * dt for m in n_mix],
-                  pair_starts_s=starts.tolist(), t180_s=echo_idx * dt,
+                  pair_starts_s=starts.tolist(), t180_s=echo_idx * dt if timing is None else seq.rf.refocus_time,
                   TE_s=2.0 * echo_idx * dt, G_per_pair=built["pair_gradient_strengths"], b_per_pair=built["pair_bvalues"],
                   stated_defaults=dict(lead_in_s=pad * dt, readout_after_s=pad * dt, **stated_defaults),
                   amplitude_from='bvalues' if G is None else 'G')
@@ -1377,9 +1376,10 @@ def tde(n1, n2, n3, G, delta, Delta, mixing_time, *, dt, bvalues=None, slew_rate
 
 # ── readers of a played gradient ─────────────────────────────────────────────────────────────────────────────────
 
-def from_waveform(G, dt, gradient_directions, delta=None, Delta=None, TE=None, allow_unrefocused=False):
+def from_waveform(G, dt, gradient_directions, delta=None, Delta=None, TE=None, allow_unrefocused=False, *, timing=None):
     """An arbitrary gradient waveform as an acquisition; b numerically from ``G``. No pulses are declared, so
     the gradient must refocus on its own (``allow_unrefocused=True`` turns that refusal into a warning).
+    A timing budget adds an excitation, and the supplied waveform starts at its centre.
     When ``delta`` or ``Delta`` is supplied, measure that timing on rows with two lobes and record any
     difference from the declaration. Two-lobe timings are undefined on other rows.
     """
@@ -1403,6 +1403,9 @@ def from_waveform(G, dt, gradient_directions, delta=None, Delta=None, TE=None, a
                           encoding=Encoding(bvalues=bvalues, gradient_directions=gradient_directions, TE=TE_,
                                             qvalues=qvalues, gradient_strengths=gradient_strengths, **fields),
                           build_record=record)
+    if timing is not None:
+        schedule = RFSchedule([RFEvent(0.0, 90, 'Mz→Mxy', duration_s=timing.t_excite)])
+        seq = timing.place(replace(seq, rf=schedule, timing=timing.relative()))
     try:
         seq.validate()
     except ValueError as e:
@@ -1425,7 +1428,8 @@ def from_btensor_waveform(G, dt, *, echo_idx=None, TE=None, timing=None):
     the only position at which the static field refocuses at the echo, so a non-TE/2 ``echo_idx`` raises) and
     folds into ``G_eff`` through the schedule's sign, as for every family. With a ``timing`` budget the pulses
     are the finite 90 / 180 it implies and the sequence carries it (a designer's output built to a budget
-    arrives with the budget, and ``validate()`` holds the gradient to its windows).
+    arrives with the budget, and ``validate()`` holds the gradient to its windows). Supply the waveform and
+    pulse index on the excitation-relative grid. The timing budget places them on the sequence grid.
     """
     G = np.asarray(G, dtype=np.float32)
     if G.ndim == 2:
@@ -1447,15 +1451,16 @@ def from_btensor_waveform(G, dt, *, echo_idx=None, TE=None, timing=None):
     if timing is None:
         schedule = RFSchedule([RFEvent(0.0, 90, 'Mz→Mxy'), RFEvent(echo_idx * dt, 180, 'refocus')])
     else:
-        schedule = RFSchedule([RFEvent(timing.t_prep, 90, 'Mz→Mxy', duration_s=timing.t_excite),
+        schedule = RFSchedule([RFEvent(0.0, 90, 'Mz→Mxy', duration_s=timing.t_excite),
                                RFEvent(echo_idx * dt, 180, 'refocus', duration_s=refocus_window(timing))])
     sign = schedule.sign(np.arange(n_t) * dt)[None, :, None]
     bvalues_num = b_from_gradient(G * sign, dt)
-    return ScannerSequence(
-        G=G, dt=dt, rf=schedule, timing=timing, family='btensor',
+    seq = ScannerSequence(
+        G=G, dt=dt, rf=schedule, timing=None if timing is None else timing.relative(), family='btensor',
         encoding=Encoding(bvalues=bvalues_num, gradient_directions=gradient_directions, TE=TE_, minimum_te=T_total,
                           te_auto=te_auto),
-        build_spec=('from_btensor_waveform', dict(G=G, dt=dt, echo_idx=echo_idx, TE=TE, timing=timing))).validate()
+        build_spec=('from_btensor_waveform', dict(G=G, dt=dt, echo_idx=echo_idx, TE=TE, timing=timing)))
+    return (seq if timing is None else timing.place(seq)).validate()
 
 
 def from_pgste_waveform(G, dt, *, store_idx, recall_idx, gradient_directions=None, ste_flip_angles=(90., 90., 90.),
@@ -1470,7 +1475,7 @@ def from_pgste_waveform(G, dt, *, store_idx, recall_idx, gradient_directions=Non
     leave a residual static dephasing at the echo and are refused. The two same-sign lobes straddle a
     gradient-off mixing time ``TM`` on z.
 
-    ``store_idx`` / ``recall_idx`` are the samples of the store and recall pulses and set ``TM``.
+    ``store_idx`` / ``recall_idx`` are the pulse samples on the supplied excitation-relative grid and set ``TM``.
     ``delta`` and ``Delta`` are measured from the lobes. The sequence's ``family`` is ``'waveform'``, not
     ``'pgste'``: it is built from sampled gradients, not from a gradient strength and timings, so it is not a
     PGSTE a closed form applies to (its stimulated-echo structure stays on ``stimulated_echo``, ``TM`` and
@@ -1496,7 +1501,7 @@ def from_pgste_waveform(G, dt, *, store_idx, recall_idx, gradient_directions=Non
             f"static dephasing at the echo.")
     a1, a2, a3 = (float(a) for a in ste_flip_angles)
     w = 0.0 if timing is None else float(timing.t_excite)
-    schedule = RFSchedule([RFEvent(0.0 if timing is None else timing.t_prep, a1, 'Mz→Mxy', duration_s=w),
+    schedule = RFSchedule([RFEvent(0.0, a1, 'Mz→Mxy', duration_s=w),
                            RFEvent(store_idx * dt, a2, 'store', duration_s=w),
                            RFEvent(recall_idx * dt, a3, 'recall', duration_s=w)])
     sign = schedule.sign(np.arange(n_t) * dt)[None, :, None]
@@ -1510,15 +1515,16 @@ def from_pgste_waveform(G, dt, *, store_idx, recall_idx, gradient_directions=Non
     width, separation = pair_timings(G * sign, np.atleast_2d(gradient_directions), dt, square=None, require_pair=True)
     fields = dict(delta=delta_, Delta=delta_ + TM)
     record = _state_timings(fields, delta=width, Delta=separation)
-    return ScannerSequence(
-        G=G, dt=dt, rf=schedule, timing=timing, family='waveform',
+    seq = ScannerSequence(
+        G=G, dt=dt, rf=schedule, timing=None if timing is None else timing.relative(), family='waveform',
         encoding=Encoding(bvalues=bvalues_num, gradient_directions=gradient_directions, TE=TE_,
                           delta_built=fields["delta"], Delta_built=fields["Delta"], minimum_te=T_total,
                           te_auto=te_auto, ste_flip_angles=(a1, a2, a3), **fields),
         build_record=record,
         build_spec=('from_pgste_waveform', dict(G=G, dt=dt, store_idx=store_idx, recall_idx=recall_idx,
                                                 gradient_directions=gradient_directions,
-                                                ste_flip_angles=ste_flip_angles, TE=TE, timing=timing))).validate()
+                                                ste_flip_angles=ste_flip_angles, TE=TE, timing=timing)))
+    return (seq if timing is None else timing.place(seq)).validate()
 
 
 # ── views of a built sequence ────────────────────────────────────────────────────────────────────────────────────

@@ -198,7 +198,7 @@ class ScannerSequence:
     dt: float
     rf: RFSchedule = None
     readout: tuple = None
-    timing: SequenceTiming = None
+    timing: SequenceTiming | None = None
     encoding: Encoding = None
     crusher: dict = None
     family: str = "waveform"
@@ -308,7 +308,7 @@ class ScannerSequence:
 
     @property
     def T(self):
-        """The span of the grid (s): the echo time of a sequence read at its last sample."""
+        """The span of the grid (s), including time before the excitation centre."""
         return (self.n_t - 1) * self.dt
 
     @property
@@ -519,8 +519,9 @@ class ScannerSequence:
                                      f"(window {t0*1e3:.3f}-{t1*1e3:.3f} ms): a finite pulse needs zero gradient, "
                                      f"whether the encoding's or a readout's")
         if self.timing is not None:                    # the budget's dead times: the lead-in and the readout tails
-            if self.T < self.timing.min_TE() - 1e-9:
-                raise ValueError(f"TE = {self.T*1e3:.3f} ms is below min_TE = {self.timing.min_TE()*1e3:.3f} ms of the "
+            elapsed = self.timing.echo_elapsed(self.T)
+            if elapsed < self.timing.min_TE() - 1e-9:
+                raise ValueError(f"TE = {elapsed*1e3:.3f} ms is below min_TE = {self.timing.min_TE()*1e3:.3f} ms of the "
                                  f"timing budget: an encoding window would vanish")
             windows = [(0.0, self.timing.t_lead, "lead-in")]
             windows += [(i * self.dt - self.timing.t_readout_pre_echo, i * self.dt, "readout") for i in self.readout]

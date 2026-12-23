@@ -596,3 +596,32 @@ def test_the_forward_engine_recovers_on_a_sealed_cylinder():
         tol = 3.0 * np.hypot(se_reader, se_engine) + f32
         for seed in range(engine.shape[0]):
             assert abs(complex(S[row]) - complex(engine[seed, row])) <= tol
+
+
+def test_t2_of_a_prepared_hard_spin_echo_counts_te():
+    from dmipy_replay.phantom.substrates import FreeWater
+    from dmipy_replay.spec.tissue import Tissue
+
+    prep, te, dt, t2 = 4e-3, 40e-3, 1e-4, 0.05
+    timing = dr.SequenceTiming(0.0, 0.0, 0.0, t_prep=prep)
+    seq = dr.pgse([1, 0, 0], 4e-3, 20e-3, bvalues=0, TE=te, n_t=401, timing=timing)
+    walk = np.zeros((1, seq.n_t, 3))
+    np.testing.assert_allclose(abs(replay_bloch(walk, dt, seq.G, seq.dt, seq.rf, T2=t2)), np.exp(-te / t2),
+                               rtol=1e-12)
+    water = FreeWater(m0=1.0, tissue=Tissue(D=2e-9, T2=t2))
+    np.testing.assert_allclose(water.response(seq), np.exp(-te / t2), rtol=1e-12)
+    np.testing.assert_allclose(water.response(dr.ScannerSequence(seq.G, seq.dt, rf=seq.rf, timing=timing)),
+                               np.exp(-te / t2), rtol=1e-12)
+
+
+def test_free_water_t2_uses_the_selected_prepared_echo():
+    from dataclasses import replace
+    from dmipy_replay.phantom.substrates import FreeWater
+    from dmipy_replay.spec.tissue import Tissue
+
+    t2, te = 0.05, 0.02
+    timing = dr.SequenceTiming(0.0, 0.0, 0.0, t_prep=2e-3)
+    seq = dr.cpmg(3, te, n_t_per_echo=100, timing=timing)
+    first_echo = replace(seq, readout=seq.readout[:1])
+    water = FreeWater(m0=1.0, tissue=Tissue(D=2e-9, T2=t2))
+    np.testing.assert_allclose(water.response(first_echo), np.exp(-te / t2), rtol=1e-12)
