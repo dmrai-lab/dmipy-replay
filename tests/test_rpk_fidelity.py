@@ -416,3 +416,19 @@ def test_a_pack_without_a_measured_accuracy_does_not_claim_one(tmp_path, fidelit
     with pytest.raises(ValueError, match=REFUSAL) as refused:
         read_rpk(pack)
     assert "states no accuracy per voxel" in str(refused.value) and "whole pack" not in str(refused.value)
+
+
+@pytest.mark.parametrize("allowed", [False, True])
+@pytest.mark.parametrize("route", ["read", "remote"])
+def test_a_pack_of_an_older_format_says_so_before_its_accuracy(tmp_path, monkeypatch, route, allowed):
+    """No option opens such a pack, so the refusal must not name one that does not help."""
+    def older(meta):
+        meta["walk_params"]["n_t"] = 11
+        meta["fidelity"] = dict(certified="measured", err_max=2.58835e-4, floor_max=2.15966e-5)
+
+    pack = _with_header(DATA / FILE, tmp_path / "older.rpk", older)
+    if route == "remote":
+        _Hub(pack, tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="walk_params.n_t`, which this revision does not read") as refused:
+        read_rpk(pack, allow_uncertified=allowed) if route == "read" else RemotePack(URI, allow_uncertified=allowed)
+    assert "allow_uncertified" not in str(refused.value)

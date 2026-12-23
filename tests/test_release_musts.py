@@ -463,7 +463,7 @@ def test_file_fidelity_precedes_tensor_descriptor_shape(tmp_path):
     from dmipy_replay.replay.replay import read_rpk
 
     header = json.dumps({
-        "__metadata__": {"rpk": "{}"},
+        "__metadata__": {"rpk": json.dumps({"walk_params": {"block": 1}})},
         "pos_x": {"dtype": "F32", "shape": [1], "data_offsets": [0, 0]},
     }).encode()
     path = tmp_path / "double-fault.rpk"
