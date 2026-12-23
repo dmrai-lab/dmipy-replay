@@ -594,7 +594,9 @@ def test_free_axial_kernel_has_zero_odd_orders_and_preserves_the_tail_bound():
     for l in range(0, lmax + 1, 2):
         basis = np.polynomial.legendre.Legendre.basis(l)(t)
         exact = (2 * l + 1) / 2 * (kernel @ (w * basis))
-        assert np.all(np.abs(exact - coeffs[l, :, 0]) <= errors[l, :, 0] + 3e-13)
+        # J0 and the independent quadrature both round before coefficient normalization.
+        roundoff = (2 * l + 1) * 2e-14
+        assert np.all(np.abs(exact - coeffs[l, :, 0]) <= errors[l, :, 0] + roundoff)
     # Compare in an oblique direction by integrating the finite-band density.
     # The large-kappa constructor uses the analytic limit and needs no extras.
     fod = FOD.watson(1e12, lmax=lmax)
