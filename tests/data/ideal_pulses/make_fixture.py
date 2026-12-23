@@ -1,95 +1,182 @@
-"""Regenerate the idealised-pulse fixtures: small packs in the second-version form.
+"""Regenerate the idealised-pulse fixtures in the writer's form (feature position_integrals/2).
 
-Two packs, both written with the reader's own container writer (safetensors, the meta JSON
-in ``__metadata__["rpk"]``), so the reader's tests open real files:
+Two packs, written with the reader's own container writer and the lab's stream codec, so the
+reader's tests open real files in the form `docs/ideal-pulses.md` describes:
 
-- ``free.rpk``: free diffusion, two waters (labels 0 and 1, D = 2.3 and 1.0 um^2/ms), 512
-  walkers on a 5e-5 s step grid to 0.1 s. The anchor is at 0.02 s; instants at 0.01, 0.03,
-  0.05, 0.08 s; stretches over [0.03, 0.05] and [0.05, 0.08] s, summed by each step's
-  midpoint displacement from the anchor times the step (the writer's own rule). The path is
+- ``free.rpk`` — free diffusion, two waters (labels 0 and 1, D = 2.3 and 1.0 µm²/ms), 512
+  walkers on a 5e-5 s grid to 0.1 s. Entries: instants at 0, 0.01, 0.02 (the anchor, the zero
+  row), 0.03, 0.05, 0.07 s and stretches over [0.03, 0.05] and [0.05, 0.07] s (equal durations,
+  so a balanced lobe pair reads them). The path is
   exact in distribution at every grid time (Gaussian increments), so the instants carry no
-  step error; the stretches carry the midpoint rule's integration error on the 5e-5 s grid.
-- ``sphere.rpk``: diffusion in a reflecting sphere of radius 5 um, D = 2.3 um^2/ms, 512
-  walkers on a 5e-6 s grid to 0.1 s, mirror reflection at the wall, uniform start. The
-  anchor is at 0.06 s; instants at 0.05, 0.07, 0.09 s — all past 4 R^2/D, where positions
-  are independent uniforms in the sphere to within e^-18, so the exact long-time oracles
-  apply (MSD per axis 2R^2/5 between two instants, K = -3/7, pair signal |F(q)|^2 with the
-  sphere form factor F). The walk's own step error (5e-6 s grid, mirror reflection) is
-  stated here and covered by the tests' Monte Carlo tolerances.
+  step error; the stretches are trapezoid sums on the 5e-5 s grid.
+- ``sphere.rpk`` — diffusion in a reflecting sphere of radius 5 µm, D = 2.3 µm²/ms, 512
+  walkers on a 5e-6 s grid to 0.1 s, mirror reflection at the wall, uniform start. Entries:
+  instants at 0, 0.05, 0.06 (the anchor), 0.07, 0.09 s — all past 4 R²/D except the start,
+  where positions are independent uniforms in the sphere to within e^-18, so the exact
+  long-time limits apply (MSD per axis 2R²/5, K = -3/7, pair signal |F(q)|²).
 
-Both columns store whole numbers of a stated step (2^-33 m, and 2^-33 m s for the free
-pack's stretches), rounded to nearest, losslessly in float32 (the step is a power of two
-and every multiple fits the mantissa — the maker asserts it). Run this script to refresh
-the packs and their checksums; the tests check the sha256 of every file they open.
+Both follow the writer's conventions: times as exact rational text, the anchor instant
+declared as the zero row (no stream), the start instant at time 0 declared, each entry's
+whole numbers stochastically rounded on its ``number_step`` lattice (derived from the
+rounding budget and the largest q or G, as the writer derives them), depth in signed bits,
+and each entry coded with the lab's codec into its own stream and chunk table.
+``ideal-position-example.rpk`` beside them is the writer's own example pack, brought in as
+it is with its sha256.
+
+Run this script to refresh the two packs and ``SHA256SUMS``; the tests check the sha256 of
+every file they open. ``build_free`` / ``build_sphere`` also serve the repetition tests with
+fresh seeds.
 """
 import hashlib
 import json
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
+from dmipy_analytic.constants import GAMMA
 
+from dmipy_replay.replay.codec import CODEC, MAX_BITS, encode_chunks
 from dmipy_replay.replay.container import write_safetensors
 
 ROOT = Path(__file__).parent
-STEP_M = 2.0 ** -33          # the stated step of the stored whole numbers (m; m s for stretches)
-NOTICE = "idealised pulses, not playable on a scanner"
-Q_MAX = 1e6                  # rad/m (1 rad/um)
-G_MAX = 1.2                  # T/m
+NOTICE = "Idealised pulses, not playable on a scanner"
+Q_MAX = 1e6                  # rad/m, the largest q the packs certify
+G_MAX = 1.2                  # T/m, the largest gradient they certify
+BUDGET = 3 ** 0.5 * 1e-3     # rad, the rounding budget (phase), as the writer's example
+CHUNK = 512                  # walkers per coded chunk (a power of two)
 
 
-def _quantize(values, step):
-    """Whole numbers of ``step``, rounded to nearest, stored losslessly in float32."""
-    k = np.rint(np.asarray(values, np.float64) / step)
-    assert np.abs(k).max() < 2 ** 24, "the multiples must fit the float32 mantissa"
-    out = (k * step).astype(np.float32)
-    assert np.all(np.asarray(out, np.float64) == k * step), "float32 must hold the multiples exactly"
-    return out, float(np.abs(np.asarray(values, np.float64) - k * step).max()), int(np.abs(k).max()).bit_length() + 1
+def _text(fr):
+    return str(Fraction(fr))
 
 
-def _record(entries, anchor_s, step_m, rounding_m, depth, walk_step, with_stretches,
-            rounding_m_s=None, depth_s=None):
+def _frac(x):
+    """A float as the exact rational of its decimal text, as the writer states times."""
+    return Fraction(str(x))
+
+
+def _precision(kind):
+    """The writer's lattice: number_step = budget / (sqrt(3) * sensitivity)."""
+    sensitivity = Q_MAX if kind == "instant" else GAMMA * G_MAX
+    return BUDGET / (np.sqrt(3) * sensitivity), sensitivity
+
+
+def _round_row(values, number_step, entry, seed):
+    """Stochastic rounding on the declared lattice, keyed by the entry, as the writer does."""
+    identity = f"{entry['kind']}:{entry.get('time_s', entry.get('from_s'))}".encode("ascii")
+    counter = np.random.PCG64(np.random.SeedSequence([seed, *identity]))
+    scaled = np.asarray(values, np.float64) / number_step
+    lower = np.floor(scaled)
+    rounded = lower + (np.random.Generator(counter).random(scaled.shape) < scaled - lower)
+    rounded = rounded.astype(np.int64)
+    error = np.linalg.norm(rounded * number_step - values, axis=1)
+    return rounded, float(error.max())
+
+
+def _entry_meta(entry, values, anchor_text, seed):
+    """One entry's descriptor row and coded arrays, in the writer's form."""
+    item = {k: v for k, v in entry.items() if k != "index"}
+    item["anchor_s"] = anchor_text
+    if values is None:                                   # the anchor: the zero row
+        item.update(rounding_max=0.0, number_step=None, rounding_phase_max=0.0,
+                    zero=True, bits=0, stream=None, chunks=None)
+        return item, {}
+    number_step, sensitivity = _precision(entry["kind"])
+    rounded, rounding_max = _round_row(values, number_step, entry, seed)
+    magnitude = max(int(rounded.max()), -1 - int(rounded.min()))
+    bits = 1 + max(0, magnitude).bit_length()
+    if bits > MAX_BITS:
+        raise ValueError(f"entry requires {bits} bits; the codec holds at most {MAX_BITS}")
+    stream = f"position_integrals_{entry['index']}"
+    chunks = f"position_integrals_{entry['index']}_chunks"
+    stream_arr, chunks_arr = encode_chunks(rounded, bits, CHUNK, codec=CODEC)
+    arrays = {stream: stream_arr, chunks: chunks_arr}
+    item.update(rounding_max=rounding_max, number_step=number_step,
+                rounding_phase_max=sensitivity * rounding_max, zero=False, bits=bits,
+                stream=stream, chunks=chunks)
+    return item, arrays
+
+
+def _declare(spec):
+    """Entry declarations in the writer's form: instants and stretches on the exact clock."""
+    entries = []
+    for kind, left, right in spec:
+        if kind == "instant":
+            entries.append({"kind": "instant", "time_s": _text(left), "units": "m"})
+        else:
+            entries.append({"kind": "stretch", "from_s": _text(left), "to_s": _text(right),
+                            "units": "m s"})
+    for i, e in enumerate(entries):
+        e["index"] = i                                   # maker-internal; not written
+    return entries
+
+
+def _entry_times(entries):
+    times = set()
+    for e in entries:
+        if e["kind"] == "instant":
+            times.add(Fraction(e["time_s"]))
+        else:
+            times.add(Fraction(e["from_s"]))
+            times.add(Fraction(e["to_s"]))
+    return sorted(times)
+
+
+def _record(entries_meta, anchor, duration, step, steps, diffusivity, entries):
+    roundoff = float(sum(e["rounding_phase_max"] for e in entries_meta))
+    instant_max = [e["rounding_max"] for e in entries_meta if e["kind"] == "instant"]
+    stretch_max = [e["rounding_max"] for e in entries_meta if e["kind"] == "stretch"]
+    times = _entry_times(entries)
+    shortest = min(b - a for a, b in zip(times, times[1:]))
     record = {
-        "kinds": sorted({e["kind"] for e in entries}),
-        "entries": entries,
-        "anchor_s": anchor_s,
-        "array": "position_integrals",
-        "frame": "substrate",
-        "sequence_notice": NOTICE,
-        "field": "unavailable",
-        "relaxation": "unavailable",
-        "band_hz": None,
-        "step_m": step_m,
-        "depth_bits": depth,
-        "rounding_max_m": rounding_m,
-        "walk_step_s": walk_step,
-        "q_max_rad_per_m": Q_MAX,
-        "gradient_t_per_m_max": G_MAX,
-        "view_length_scale": 1.0,
-        "view_clock_scale": 1.0,
-        "labels": {"column": "comp_static", "at": "the start and every instant"},
-        "storage": "float32 whole numbers of the stated step, rounded to nearest",
+        "anchor_s": _text(anchor),
+        "duration_s": _text(duration),
+        "step_s": _text(step),
+        "steps": steps,
+        "diffusivity_m2_per_s": _text(diffusivity),
         "clock": "seconds from walk start",
+        "shortest_interval_s": _text(shortest),
+        "step_rule_substeps": {"step law": 1, "regime": 1, "collision lookup": 1, "declared times": 1},
+        "frame": "substrate",
+        "unwrapped": True,
+        "notice": NOTICE,
+        "bands_per_window": 0,
+        "band_hz": None,
+        "q_rad_per_m_max": Q_MAX,
+        "gradient_t_per_m_max": G_MAX,
+        "rounding_budget": BUDGET,
+        "codec": CODEC,
+        "chunk_walkers": CHUNK,
+        "rounding_rule": "stochastic rounding",
+        "pool_at_start": "comp_static",
+        "pool_at_instants": "comp_static",
+        "permeability": "sealed",
+        "reserved": ["local_time_instants", "field_instants"],
+        "rounding_signal_bound": roundoff,
+        "rounding_max_m": max(instant_max),
+        "rounding_max_m_s": max(stretch_max) if stretch_max else 0.0,
+        # lab: fallback-ok a pack without stretches has no stretch rounding, so the bound is 0
+        "start_position": "position_start",
+        "entries": entries_meta,
     }
-    if with_stretches:
-        record["step_m_s"] = STEP_M
-        record["rounding_max_m_s"] = rounding_m_s
-        record["depth_bits_s"] = depth_s
-    return record
+    return record, roundoff
 
 
-def _meta(name, substrate, walk_params, record, n_walkers, err_max, floor):
+def _meta(name, substrate, walk_params, record, roundoff, counts, step_error):
+    floor = float(1 / np.sqrt(min(counts.values())))
     return {
         "id": name,
         "license": "CC0-1.0",
         "citation": "",
-        "requires": ["position_integrals/1"],
+        "requires": ["position_integrals/2"],
         "substrate": substrate,
         "walk_params": walk_params,
-        "compression": {"channels": {"position_integrals": record}},
+        # the mirror is an independent copy, as a file round-trip leaves it
+        "compression": {"K": 0, "channels": {"position_integrals": json.loads(json.dumps(record))}},
         "fidelity": {
-            "certified": "rounding bound and Monte Carlo floor of this fixture",
-            "continuum_step_error": "stated in the fixture README",
-            "err_max": err_max,
+            "certified": "rounding and variance bound",
+            "continuum_step_error": step_error,
+            "err_max": roundoff,
             "floor_max": floor,
             "per_voxel": {
                 "floor_median": floor,
@@ -102,7 +189,7 @@ def _meta(name, substrate, walk_params, record, n_walkers, err_max, floor):
                     "attach": "substrate",
                 },
             },
-            "pool_floors": {"0": floor},
+            "pool_floors": {str(p): float(1 / np.sqrt(c)) for p, c in counts.items()},
         },
         "provenance": {},
     }
@@ -130,85 +217,89 @@ def _substrate(pools, box, description):
     }
 
 
+def _pools(spec):
+    return [{"id": p, "name": name, "D": d, "water_fraction": w, "T2": None, "T1": None,
+             "susceptibility": None} for p, name, d, w in spec]
+
+
 def build_free(seed=20231):
-    """Free diffusion, two waters, anchor at 0.02 s, instants and stretches; ``(meta, arrays)``."""
+    """Free diffusion, two waters, anchor at 0.02 s; ``(meta, arrays)`` in the writer's form."""
     rng = np.random.default_rng(seed)
     n_per, h, T = 256, 5e-5, 0.1
     steps = int(round(T / h))
     d_of = {0: 2.3e-9, 1: 1.0e-9}
-    labels = np.repeat([0, 1], n_per).astype(np.int16)
+    labels = np.repeat([0, 1], n_per).astype(np.int8)
     n = 2 * n_per
-    anchor_step = int(round(0.02 / h))
-    instant_steps = {0.01: int(round(0.01 / h)), 0.03: int(round(0.03 / h)),
-                     0.05: int(round(0.05 / h)), 0.08: int(round(0.08 / h))}
-    stretch_spans = [(0.03, 0.05), (0.05, 0.08)]
     box = 5e-5
-    x = rng.uniform(-box, box, size=(n, 3))
+    starts = rng.uniform(-box, box, size=(n, 3))
+    x = starts.copy()
     path = np.empty((steps + 1, n, 3))
     path[0] = x
     for k in range(1, steps + 1):
         sigma = np.where(labels == 0, np.sqrt(2 * d_of[0] * h), np.sqrt(2 * d_of[1] * h))
         x = x + rng.normal(size=(n, 3)) * sigma[:, None]
         path[k] = x
-    xa = path[anchor_step]
-    rows = []
-    for t, k in instant_steps.items():
-        rows.append(path[k] - xa)
-    for a, b in stretch_spans:
-        ka, kb = int(round(a / h)), int(round(b / h))
-        total = np.zeros((n, 3))
-        for k in range(ka, kb):
-            mid = 0.5 * (path[k] + path[k + 1]) - xa
-            total += mid * h
-        rows.append(total)
-    # entry order: instant 0.01, anchor 0.02, instant 0.03, stretch 0.03-0.05,
-    #              instant 0.05, stretch 0.05-0.08, instant 0.08
-    entries = [
-        {"kind": "instant", "time_s": "0.01"},
-        {"kind": "anchor", "time_s": "0.02"},
-        {"kind": "instant", "time_s": "0.03"},
-        {"kind": "stretch", "from_s": "0.03", "to_s": "0.05", "units": "m s"},
-        {"kind": "instant", "time_s": "0.05"},
-        {"kind": "stretch", "from_s": "0.05", "to_s": "0.08", "units": "m s"},
-        {"kind": "instant", "time_s": "0.08"},
-    ]
-    # rows holds the four instants (0.01, 0.03, 0.05, 0.08) then the two stretches
-    instant_rows = rows[:4]
-    stretch_rows = rows[4:]
-    q_inst, r_inst, depth = _quantize(np.stack(instant_rows, axis=1), STEP_M)
-    q_str, r_str, depth_s = _quantize(np.stack(stretch_rows, axis=1), STEP_M)
-    # stored row order matches the entries' non-anchor order:
-    # instant 0.01, instant 0.03, stretch 0.03-0.05, instant 0.05, stretch 0.05-0.08, instant 0.08
-    stored = np.stack([q_inst[:, 0], q_inst[:, 1], q_str[:, 0], q_inst[:, 2], q_str[:, 1], q_inst[:, 3]], axis=1)
-    record = _record(entries, "0.02", STEP_M, r_inst, depth, h, True,
-                     rounding_m_s=r_str, depth_s=depth_s)
-    pools = [
-        {"id": 0, "name": "extra", "D": d_of[0], "water_fraction": 0.5, "T2": None, "T1": None,
-         "susceptibility": None},
-        {"id": 1, "name": "intra", "D": d_of[1], "water_fraction": 0.5, "T2": None, "T1": None,
-         "susceptibility": None},
-    ]
-    substrate = _substrate(pools, box, "free diffusion, two waters (fixture)")
+    F = Fraction
+    anchor = F(1, 50)                                     # 0.02 s
+    declared = _declare([
+        ("instant", F(0), None),
+        ("instant", F(1, 100), None),                     # 0.01
+        ("instant", anchor, None),                         # the anchor, the zero row
+        ("instant", F(3, 100), None),                     # 0.03
+        ("stretch", F(3, 100), F(1, 20)),                 # 0.03 - 0.05
+        ("instant", F(1, 20), None),                      # 0.05
+        ("stretch", F(1, 20), F(7, 100)),                 # 0.05 - 0.07
+        ("instant", F(7, 100), None),                     # 0.07
+    ])
+    xa = path[int(round(float(anchor) / h))]
+    entries_meta, arrays = [], {"comp_static": labels, "position_start": starts.astype(np.float32)}
+    for e in declared:
+        if e["kind"] == "instant":
+            t = F(e["time_s"])
+            values = None if t == anchor else path[int(round(float(t) / h))] - xa
+        else:
+            ka = int(round(float(F(e["from_s"])) / h))
+            kb = int(round(float(F(e["to_s"])) / h))
+            total = np.zeros((n, 3))
+            for k in range(ka, kb):
+                total += (0.5 * (path[k] + path[k + 1]) - xa) * h
+            values = total
+        item, coded = _entry_meta(e, values, _text(anchor), seed)
+        entries_meta.append(item)
+        arrays.update(coded)
+    record, roundoff = _record(entries_meta, anchor, F(1, 10), _frac(h), steps, _frac(d_of[0]),
+                               declared)
+    pools = _pools([(0, "extra", d_of[0], 0.5), (1, "intra", d_of[1], 0.5)])
     walk_params = {"T_max": T, "diffusivity": d_of[0], "seed": seed, "first_walker": 0,
                    "n_walkers": n, "block": {"h": h, "n_blocks": steps},
                    "position_integrals": record}
-    err_max = Q_MAX * r_inst + 2 * np.pi * G_MAX * r_str
-    meta = _meta("free", substrate, walk_params, record, n, err_max, 1.0 / np.sqrt(n))
-    return meta, {"position_integrals": stored, "comp_static": labels}
+    meta = _meta("free", _substrate(pools, box, "free diffusion, two waters (fixture)"),
+                 walk_params, record, roundoff, {0: n_per, 1: n_per},
+                 "instants exact in distribution (Gaussian increments); stretches trapezoid "
+                 "sums on the 5e-5 s grid")
+    return meta, arrays
 
 
 def build_sphere(seed=20232):
-    """Reflecting sphere, anchor at 0.06 s, instants at 0.05, 0.07, 0.09 s; ``(meta, arrays)``."""
+    """Reflecting sphere, anchor at 0.06 s; ``(meta, arrays)`` in the writer's form."""
     rng = np.random.default_rng(seed)
     n, h, T, R, D = 512, 5e-6, 0.1, 5e-6, 2.3e-9
     steps = int(round(T / h))
-    anchor_step = int(round(0.06 / h))
-    instant_steps = [int(round(t / h)) for t in (0.05, 0.07, 0.09)]
-    want = sorted(set(instant_steps + [anchor_step]))
-    x = rng.normal(size=(n, 3))
-    x /= np.linalg.norm(x, axis=1, keepdims=True)
-    x *= (R * rng.random(n) ** (1.0 / 3.0))[:, None]
-    saved = {}
+    F = Fraction
+    anchor = F(3, 50)                                     # 0.06 s
+    declared = _declare([
+        ("instant", F(0), None),
+        ("instant", F(1, 20), None),                      # 0.05
+        ("instant", anchor, None),                        # the anchor, the zero row
+        ("instant", F(7, 100), None),                     # 0.07
+        ("instant", F(9, 100), None),                     # 0.09
+    ])
+    starts = rng.normal(size=(n, 3))
+    starts /= np.linalg.norm(starts, axis=1, keepdims=True)
+    starts *= (R * rng.random(n) ** (1.0 / 3.0))[:, None]
+    x = starts.copy()
+    want = {int(round(float(F(e["time_s"])) / h)) for e in declared}
+    saved = {0: x.copy()}
     sigma = np.sqrt(2 * D * h)
     for k in range(1, steps + 1):
         x = x + rng.normal(size=(n, 3)) * sigma
@@ -218,34 +309,37 @@ def build_sphere(seed=20232):
             x[out] -= 2 * (r[out] - R)[:, None] * x[out] / r[out][:, None]
         if k in want:
             saved[k] = x.copy()
-    xa = saved[anchor_step]
-    rows = [saved[k] - xa for k in instant_steps]
-    entries = [
-        {"kind": "instant", "time_s": "0.05"},
-        {"kind": "anchor", "time_s": "0.06"},
-        {"kind": "instant", "time_s": "0.07"},
-        {"kind": "instant", "time_s": "0.09"},
-    ]
-    q_inst, r_inst, depth = _quantize(np.stack(rows, axis=1), STEP_M)
-    record = _record(entries, "0.06", STEP_M, r_inst, depth, h, False)
-    pools = [{"id": 0, "name": "intra", "D": D, "water_fraction": 1.0, "T2": None, "T1": None,
-              "susceptibility": None}]
-    substrate = _substrate(pools, R, "diffusion in a reflecting sphere of radius 5 um (fixture)")
+    xa = saved[int(round(float(anchor) / h))]
+    entries_meta, arrays = [], {"comp_static": np.zeros(n, dtype=np.int8),
+                                "position_start": starts.astype(np.float32)}
+    for e in declared:
+        t = F(e["time_s"])
+        values = None if t == anchor else saved[int(round(float(t) / h))] - xa
+        item, coded = _entry_meta(e, values, _text(anchor), seed)
+        entries_meta.append(item)
+        arrays.update(coded)
+    record, roundoff = _record(entries_meta, anchor, F(1, 10), _frac(h), steps, _frac(D), declared)
+    pools = _pools([(0, "intra", D, 1.0)])
     walk_params = {"T_max": T, "diffusivity": D, "seed": seed, "first_walker": 0,
                    "n_walkers": n, "block": {"h": h, "n_blocks": steps},
                    "position_integrals": record}
-    meta = _meta("sphere", substrate, walk_params, record, n, Q_MAX * r_inst, 1.0 / np.sqrt(n))
-    labels = np.zeros(n, dtype=np.int16)
-    return meta, {"position_integrals": q_inst, "comp_static": labels}
+    meta = _meta("sphere", _substrate(pools, R, "diffusion in a reflecting sphere of radius 5 um (fixture)"),
+                 walk_params, record, roundoff, {0: n},
+                 "mirror reflection at the wall on the 5e-6 s grid; instants past 4 R^2/D "
+                 "carry the exact long-time limits")
+    return meta, arrays
 
 
 def main():
     checks = []
-    for name, maker in (("free", build_free), ("sphere", build_sphere)):
-        meta, arrays = maker()
+    for name, builder in (("free", build_free), ("sphere", build_sphere)):
+        meta, arrays = builder()
         file = ROOT / f"{name}.rpk"
         write_safetensors(file, arrays, {"rpk": json.dumps(meta)})
         checks.append(f"{hashlib.sha256(file.read_bytes()).hexdigest()}  {file.name}")
+    example = ROOT / "ideal-position-example.rpk"
+    if example.exists():
+        checks.append(f"{hashlib.sha256(example.read_bytes()).hexdigest()}  {example.name}")
     (ROOT / "SHA256SUMS").write_text("\n".join(checks) + "\n")
     print("\n".join(checks))
 

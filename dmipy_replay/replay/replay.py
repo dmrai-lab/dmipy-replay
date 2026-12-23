@@ -1067,9 +1067,6 @@ class ReplayPack:
         for k in list(arrays):
             if k.split("/")[-1].endswith("_events_t"):
                 arrays[k] = np.asarray(arrays[k], np.float64) / a
-        if _integrals.FEATURE in self.meta.get("requires", []):
-            _integrals.scale_record(meta, self.meta["walk_params"][_integrals.SOURCE], length=1.0, clock=1 / a)
-            arrays[_integrals.SOURCE] = self.arrays[_integrals.SOURCE]
         out = type(self)(arrays, meta, source=self.source)
         out.certificate_limit = self.certificate_limit
         return out
@@ -1165,9 +1162,6 @@ class ReplayPack:
             diffusivity=dict(walked=before.get("diffusivity", {}).get("walked", D0), replayed=wp.get("diffusivity")),
             b_max=dict(walked=before.get("b_max", {}).get("walked", b_max), served=acq.get("b_max")),
             certificate="measured at the walked lengths; the view at G is the walk at s G, served up to G_max / s")
-        if _integrals.FEATURE in self.meta.get("requires", []):
-            _integrals.scale_record(meta, self.meta["walk_params"][_integrals.SOURCE], length=s, clock=1.0)
-            arrays[_integrals.SOURCE] = self.arrays[_integrals.SOURCE]
         out = type(self)(arrays, meta, source=self.source)
         out.certificate_limit = self.certificate_limit
         return out
@@ -1356,7 +1350,11 @@ class ReplayPack:
             if total <= 0:
                 raise ValueError("position_integrals: the requested compartment has no walkers")
             signal = (ew[:, None] * rows).sum(axis=0) / total
-            return planned(signal if complex_signal else np.abs(signal), {"position_source": _integrals.SOURCE})
+            plan = {"position_source": _integrals.SOURCE}
+            carried = _integrals.exterior_step_error(self, compartment)
+            if carried is not None:
+                plan["exterior_step_error"] = carried
+            return planned(signal if complex_signal else np.abs(signal), plan)
         if _integrals.only(self.meta):
             raise ValueError("position_integral_lobe_shape: allowed shape is square; this pack stores no sine bands")
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
@@ -2811,7 +2809,8 @@ class ReplayPack:
     def n_walkers(self):
         """The walkers the pack holds, from the stored shapes."""
         if _integrals.FEATURE in self.meta.get("requires", []):
-            return self.arrays[_integrals.SOURCE].shape[0]
+            record = self.meta["walk_params"][_integrals.SOURCE]
+            return self.arrays[record["pool_at_start"]].shape[0]
         from .compression import position_shape
         return position_shape(self.arrays)[0]
 
@@ -2824,6 +2823,8 @@ class ReplayPack:
         from .compression import position_shape, walker_rows
         from .weighted_field import CHANNEL, WeightedFieldRefused, descriptor, ordinary_tensors, select_rows
 
+        if _integrals.FEATURE in self.meta.get("requires", []):
+            return _integrals.walker_prefix(self, start, stop)
         ordinary = ordinary_tensors(self.arrays)
         n_w = self.n_walkers
         arrays = walker_rows(ordinary, start, stop, n_walkers=n_w)

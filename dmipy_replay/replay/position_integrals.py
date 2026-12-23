@@ -1,32 +1,37 @@
-"""Idealised pulses read from one stored column: instants and stretches, one reference.
+"""Idealised pulses read from a stored column of instants and stretches.
 
 An idealised pulse is stored as a few numbers per walker, never as a fine path. One column
-holds both kinds of entry, three numbers per entry and walker,
-substrate frame, unwrapped, and **both kinds have one reference: the walker's position at
-a named anchor time**. The anchor is an entry in the list — the zero row — and costs no
-bytes per walker; the start position is stored once, as today.
+holds both kinds of entry in the substrate frame, unwrapped, and **both kinds share one
+reference — the walker's position at a named anchor time**. The anchor is an instant entry
+in the list whose row is zero (``zero`` true, no stream) and costs no bytes per walker; the
+start position is stored once, as ``start_position`` names.
 
-- ``instant``: the displacement from the anchor. A pulse without width reads the instants
-  at its times; a sequence of pulses whose moments sum to zero has phase
-  ``sum_i q_i . (x(t_i) - x(anchor))``.
-- ``stretch``: the integral of the displacement from the same anchor over the time between
-  two edges, summed during the walk along the path as walked. A finite lobe reads the
-  stretches its interval covers.
+- an **instant** entry stores the displacement from the anchor at one time, in metres;
+- a **stretch** entry stores the integral of that displacement over the time between two
+  edges, in metre seconds, summed along the path as walked.
 
-Entries are whole numbers of a stated step at the depth they need; the descriptor records
-the step, the depth, the largest rounding (metres for instants, metre seconds for
-stretches), the walk's step, the water's label column, and the largest q and G it holds
-for. A channel whose stored values are not whole numbers of its stated step is refused by
-name. Times are exact (rational or decimal text) and compared exactly: an instant or edge
-that is not stored is refused, naming the nearest stored one — never interpolated, never
-read from bands.
+Each entry's numbers are whole numbers of its stated ``number_step`` at its ``bits`` depth,
+stochastically rounded in the walk and losslessly coded per entry (``stream`` and
+``chunks``, the lab's codec named by the record's ``codec``); the descriptor records the
+largest rounding and the phase error at the largest q or G, the walk's step, the water's
+label column, and the largest q and G it holds for. Times are exact (rational or decimal
+text) and compared exactly: an instant or edge that is not stored is refused, naming the
+nearest stored one — never interpolated, never read from bands.
 
-A column declared with edges (stretches only, anchor at the walker start, float32) reads
-as the anchor-at-start case of the same one meaning, bit for bit. The views carry the
-column: ``at_length_scale`` scales the displacements, ``at_diffusivity`` moves every edge
-and instant to ``t D / D'`` (the moved times are stated exactly, and a time outside the
-moved set is refused with the nearest moved one), ``prefix`` drops the entries past its
-end, and a walker prefix slices the column's rows.
+A sequence whose moments sum to zero reads the displacements directly. An unbalanced
+sequence also needs the absolute anchor position, so it requires the start instant (time
+zero) among the entries and the stored start position; without either it is refused by
+name. Surface relaxation and a magnetic field are refused by name; the record's
+``reserved`` list names the columns kept for them. Everything read this way carries the
+record's ``notice``: not playable on a scanner. A pack that declares water outside packed
+objects (``exterior_pools``) states the exterior's step error in its fidelity block, and
+every read containing that water carries the statement in its result.
+
+The views carry the column with the stored streams byte-identical: ``at_length_scale``
+scales each entry's ``number_step`` (and the q limit down), ``at_diffusivity`` moves every
+time to ``t D / D'`` stated exactly (a time outside the moved set is refused with the
+nearest moved one) and scales a stretch's ``number_step`` by the clock, ``prefix`` drops
+the entries past its end, and a walker prefix re-codes the sliced rows.
 """
 from fractions import Fraction
 from math import isclose
@@ -35,49 +40,37 @@ import numpy as np
 
 from dmipy_analytic.constants import GAMMA
 
+from . import codec as _codec
 
-FEATURE = "position_integrals/1"
+
+FEATURE = "position_integrals/2"
 SOURCE = "position_integrals"
-NOTICE = "square lobes, not playable on a scanner"
-IDEAL_NOTICE = "idealised pulses, not playable on a scanner"
-#: reserved column names for what this version refuses beside surface relaxation and field
-SURFACE_COLUMN = "local_time_instants"
-FIELD_COLUMN = "field_instants"
+NOTICE = "Idealised pulses, not playable on a scanner"
 
-_KINDS = ("anchor", "instant", "stretch")
+_KINDS = ("instant", "stretch")
+_RECORD_KEYS = ("anchor_s", "duration_s", "step_s", "codec", "chunk_walkers", "notice", "frame",
+                "unwrapped", "band_hz", "bands_per_window", "q_rad_per_m_max", "gradient_t_per_m_max",
+                "rounding_budget", "rounding_rule", "rounding_max_m", "rounding_max_m_s",
+                "rounding_signal_bound", "pool_at_start", "pool_at_instants", "reserved", "entries")
+_ENTRY_KEYS = ("kind", "units", "anchor_s", "rounding_max", "number_step", "rounding_phase_max",
+               "zero", "bits", "stream", "chunks")
 
 
-def _frac(value, what):
-    """``value`` as an exact :class:`Fraction` (a float is read through its decimal text)."""
+def _time(value, name):
+    """Parse decimal or rational seconds without a binary floating-point clock."""
     if isinstance(value, bool) or not isinstance(value, (int, float, str, Fraction)):
-        raise ValueError(f"position_integrals: {what} must be a number or exact text, got {value!r}")
+        raise ValueError(f"position_integrals.{name}: state finite decimal or rational seconds, got {value!r}")
     if isinstance(value, float) and not np.isfinite(value):
-        raise ValueError(f"position_integrals: {what} must be finite, got {value!r}")
+        raise ValueError(f"position_integrals.{name}: state finite seconds, got {value!r}")
     try:
         return value if isinstance(value, Fraction) else Fraction(str(value))
     except (ValueError, ZeroDivisionError) as exc:
-        raise ValueError(f"position_integrals: {what} is not exact text: {value!r}") from exc
+        raise ValueError(f"position_integrals.{name}: state finite decimal or rational seconds") from exc
 
 
 def _text(fr):
-    """The exact text of a time: decimal when it has one, rational otherwise."""
-    fr = Fraction(fr)
-    den = fr.denominator
-    twos = 0
-    while den % 2 == 0:
-        den //= 2
-        twos += 1
-    fives = 0
-    while den % 5 == 0:
-        den //= 5
-        fives += 1
-    if den == 1:
-        digits = max(twos, fives)
-        scaled = fr * 10 ** digits
-        sign = "-" if scaled < 0 else ""
-        body = str(abs(scaled.numerator)).rjust(digits + 1, "0")
-        return f"{sign}{body[:-digits]}.{body[-digits:]}" if digits else f"{sign}{body}"
-    return str(fr)
+    """The exact text of a time, as the writer states it."""
+    return str(Fraction(fr))
 
 
 def _nearest(times, t):
@@ -85,164 +78,147 @@ def _nearest(times, t):
     return min(times, key=lambda x: (abs(x - t), x))
 
 
-def _canonical(record):
-    """The record normalised: ``(entries, anchor, length_scale, clock_scale, spelling)``.
-
-    Each entry is ``{kind, t0, t1, row}`` with exact :class:`Fraction` times and ``row`` the
-    index into the stored array (``None`` for the anchor, the zero row). The edges spelling
-    (declared ``edges_s``, stretches only, anchor at the walker start) normalises to a
-    virtual anchor entry at time zero.
-    """
-    if "edges_s" in record:
-        edges = [_frac(e, "edges_s") for e in record["edges_s"]]
-        entries = [{"kind": "anchor", "t0": edges[0], "t1": edges[0], "row": None}]
-        entries += [{"kind": "stretch", "t0": a, "t1": b, "row": i}
-                    for i, (a, b) in enumerate(zip(edges, edges[1:]))]
-        scale = float(record["view_scale"]) if "view_scale" in record else 1.0
-        return entries, 0, scale, 1.0, "edges"
+def _entries(record):
+    """The record's entries with exact times: ``[{kind, left, right, index, ...raw}]``."""
     raw = record.get("entries")
     if not isinstance(raw, list) or not raw:
-        raise ValueError("position_integrals.entries: state the list of entries, one of them the anchor")
-    entries = []
+        raise ValueError("position_integrals.entries: state the list of entries, among them the anchor instant")
+    out = []
     for i, item in enumerate(raw):
         if not isinstance(item, dict) or item.get("kind") not in _KINDS:
             raise ValueError(f"position_integrals.entries[{i}]: kind must be one of {_KINDS}")
-        kind = item["kind"]
-        if kind == "stretch":
-            if item.get("units") != "m s":
-                raise ValueError(f"position_integrals.entries[{i}]: a stretch states units 'm s'")
-            t0 = _frac(item.get("from_s"), f"entries[{i}].from_s")
-            t1 = _frac(item.get("to_s"), f"entries[{i}].to_s")
+        for key in _ENTRY_KEYS:
+            if key not in item:
+                raise ValueError(f"position_integrals.entries[{i}]: the entry states no {key}")
+        if item["kind"] == "instant":
+            if item["units"] != "m":
+                raise ValueError(f"position_integrals.entries[{i}]: an instant states units 'm'")
+            left = right = _time(item.get("time_s"), f"entries[{i}].time_s")
         else:
-            t0 = t1 = _frac(item.get("time_s"), f"entries[{i}].time_s")
-        entries.append({"kind": kind, "t0": t0, "t1": t1, "row": None})
-    anchors = [i for i, e in enumerate(entries) if e["kind"] == "anchor"]
-    if len(anchors) != 1:
-        raise ValueError("position_integrals.entries: exactly one entry is the anchor (the zero row)")
-    anchor = anchors[0]
-    if _frac(record.get("anchor_s"), "anchor_s") != entries[anchor]["t0"]:
-        raise ValueError("position_integrals.anchor_s: must name the anchor entry's time exactly")
-    row = 0
-    for i, e in enumerate(entries):
-        if i != anchor:
-            e["row"] = row
-            row += 1
-    ordered = [e for i, e in enumerate(entries) if i != anchor]
-    for e in ordered:
-        if e["kind"] == "stretch" and e["t1"] <= e["t0"]:
-            raise ValueError("position_integrals.entries: a stretch needs a positive extent")
-    for prev, nxt in zip(ordered, ordered[1:]):
-        if prev["t1"] > nxt["t0"]:
-            raise ValueError("position_integrals.entries: entries must be ordered and non-overlapping")
-    if any(e["t0"] == entries[anchor]["t0"] for e in ordered):
-        raise ValueError("position_integrals.entries: no entry repeats the anchor's time (the anchor is the zero row)")
-    length_scale = float(record["view_length_scale"])
-    clock_scale = float(record["view_clock_scale"])
-    if not (np.isfinite(length_scale) and length_scale > 0 and np.isfinite(clock_scale) and clock_scale > 0):
-        raise ValueError("position_integrals: the view scales must be finite and positive")
-    return entries, anchor, length_scale, clock_scale, "entries"
+            if item["units"] != "m s":
+                raise ValueError(f"position_integrals.entries[{i}]: a stretch states units 'm s'")
+            left = _time(item.get("from_s"), f"entries[{i}].from_s")
+            right = _time(item.get("to_s"), f"entries[{i}].to_s")
+            if right <= left:
+                raise ValueError(f"position_integrals.entries[{i}]: stretch edges must increase")
+        out.append({"kind": item["kind"], "left": left, "right": right, "index": i, "raw": item})
+    seen = set()
+    for e in out:
+        key = (e["kind"], e["left"], e["right"])
+        if key in seen:
+            raise ValueError("position_integrals.entries: entries must be distinct")
+        seen.add(key)
+    return out
+
+
+def _anchor_index(record, entries):
+    anchor = _time(record.get("anchor_s"), "anchor_s")
+    hits = [e["index"] for e in entries if e["kind"] == "instant" and e["left"] == anchor]
+    if len(hits) != 1:
+        raise ValueError("position_integrals.anchor_s: exactly one instant entry is the anchor (the zero row)")
+    return hits[0], anchor
 
 
 def check(meta, arrays):
     """Check the payload against the walk clock and declared capabilities before replay."""
     declared = FEATURE in meta.get("requires", [])
     record = (meta.get("walk_params") or {}).get(SOURCE)
-    if not declared and record is None and SOURCE not in arrays:
+    streams = [k for k in arrays if k.split("/")[-1].startswith(SOURCE + "_")]
+    if not declared and record is None and not streams:
         return
-    if not declared or not isinstance(record, dict) or SOURCE not in arrays or "comp_static" not in arrays:
+    if not declared or not isinstance(record, dict):
         raise ValueError("position_integrals: feature, header and payload must agree")
-    values = arrays[SOURCE]
-    labels = arrays["comp_static"]
-    if "edges_s" in record:
-        _check_edges_spelling(meta, record, values, labels)
-    else:
-        _check_entries_spelling(meta, record, values, labels)
-
-
-def _check_edges_spelling(meta, record, values, labels):
-    """The edges spelling: declared edges, stretches only, anchor at the walker start."""
     wp = meta["walk_params"]
-    edges = np.asarray(record["edges_s"], dtype=np.float64)
-    step = float(record["step_s"])
-    if (edges.ndim != 1 or len(edges) < 2 or not np.isfinite(edges).all() or step <= 0
-            or edges[0] != 0 or np.any(np.diff(edges) <= 0) or edges[-1] > wp["T_max"]
-            or not np.allclose(edges / step, np.rint(edges / step), atol=1e-8, rtol=0)):
-        raise ValueError("position_integrals.edges_s: invalid edges for the stored walk clock")
-    if (values.dtype != np.float32 or values.shape != (wp["n_walkers"], len(edges) - 1, 3)
-            or not np.isfinite(values).all() or labels.shape != (wp["n_walkers"],)):
-        raise ValueError("position_integrals: inconsistent float32 vectors or compartment labels")
-    if (record["kind"] != "stretch" or record["units"] != "m s" or record["array"] != SOURCE
-            or record["frame"] != "substrate" or record["anchor"] != "walker start position"
-            or record["integral_storage"] != "stretches" or record["sequence_notice"] != NOTICE
-            or record["pulse_shapes"] != (["square"] if record["band_hz"] is None else ["square", "trapezoid"])
-            or record["field"] != "unavailable" or record["relaxation"] != "unavailable"):
-        raise ValueError("position_integrals: unsupported kind, units, frame, anchor or acquisition support")
-    band = record["band_hz"]
-    if band is not None and (not np.isfinite(band) or band <= 0 or meta["compression"].get("K") != record["bands_per_window"]):
-        raise ValueError("position_integrals.band_hz: the plan and the stored bands disagree")
-    expected = [dict(kind="stretch", from_s=a, to_s=b, units="m s")
-                for a, b in zip(record["edges_s"], record["edges_s"][1:])]
-    if record["entries"] != expected:
-        raise ValueError("position_integrals.entries: rows must match the declared stretches")
-    limit = record["gradient_t_per_m_max"]
-    if not np.isfinite(limit) or limit < 0:
-        raise ValueError("position_integrals.gradient_t_per_m_max: invalid limit")
-
-
-def _check_entries_spelling(meta, record, values, labels):
-    """The entries spelling: a list of entries, one anchor, whole numbers of a stated step."""
-    wp = meta["walk_params"]
-    for key in ("entries", "kinds", "array", "frame", "sequence_notice", "field", "relaxation", "band_hz", "anchor_s",
-                "walk_step_s", "q_max_rad_per_m", "gradient_t_per_m_max", "depth_bits",
-                "view_length_scale", "view_clock_scale", "labels"):
+    for key in _RECORD_KEYS:
         if key not in record:
             raise ValueError(f"position_integrals: the descriptor states no {key}")
-    entries, anchor, _, _, _ = _canonical(record)
-    if sorted(record["kinds"]) != sorted({e["kind"] for e in entries}):
-        raise ValueError("position_integrals.kinds: must list the entry kinds the list holds")
-    n_stored = len(entries) - 1
-    if (values.shape != (wp["n_walkers"], n_stored, 3) or not np.isfinite(values).all()
-            or labels.shape != (wp["n_walkers"],)):
-        raise ValueError("position_integrals: inconsistent vectors or compartment labels "
-                         f"(expected ({wp['n_walkers']}, {n_stored}, 3))")
-    if (record["array"] != SOURCE or record["frame"] != "substrate"
-            or record["field"] != "unavailable" or record["relaxation"] != "unavailable"):
-        raise ValueError("position_integrals: unsupported array, frame or acquisition support")
-    if not isinstance(record["sequence_notice"], str) or not record["sequence_notice"]:
-        raise ValueError("position_integrals.sequence_notice: state the notice every read carries")
-    band = record["band_hz"]
-    if band is not None and (not np.isfinite(band) or band <= 0):
-        raise ValueError("position_integrals.band_hz: invalid band")
-    for key in ("walk_step_s", "q_max_rad_per_m"):
-        if not np.isfinite(record[key]) or record[key] <= 0:
-            raise ValueError(f"position_integrals.{key}: must be finite and positive")
-    if not np.isfinite(record["gradient_t_per_m_max"]) or record["gradient_t_per_m_max"] < 0:
-        raise ValueError("position_integrals.gradient_t_per_m_max: invalid limit")
-    if not isinstance(record["depth_bits"], int) or record["depth_bits"] <= 0:
-        raise ValueError("position_integrals.depth_bits: a positive integer")
-    if not isinstance(record["labels"], dict) or record["labels"].get("column") != "comp_static":
-        raise ValueError("position_integrals.labels: name the water's label column (comp_static)")
-    kinds = {e["kind"] for e in entries}
-    for kind, step_key, round_key, unit in (("instant", "step_m", "rounding_max_m", "m"),
-                                            ("stretch", "step_m_s", "rounding_max_m_s", "m s")):
-        if kind not in kinds:
+    n_w = int(wp["n_walkers"])
+    for key in ("pool_at_start", "pool_at_instants"):
+        column = arrays.get(record[key])
+        if column is None or column.shape != (n_w,):
+            raise ValueError(f"position_integrals: the label column {record[key]!r} must hold {n_w} rows")
+    if record["frame"] != "substrate" or record["unwrapped"] is not True:
+        raise ValueError("position_integrals: the column is substrate-frame and unwrapped")
+    if record["band_hz"] is not None or record["bands_per_window"] not in (0, None):
+        raise ValueError("position_integrals: the column replaces the bands; a pack declares one or the "
+                         "other (bands_per_window 0, band_hz null)")
+    if not isinstance(record["notice"], str) or not record["notice"]:
+        raise ValueError("position_integrals.notice: state the notice every read carries")
+    if not isinstance(record["reserved"], list) or not all(isinstance(r, str) for r in record["reserved"]):
+        raise ValueError("position_integrals.reserved: a list of column names")
+    cw = record["chunk_walkers"]
+    if not isinstance(cw, int) or cw < 1 or cw & (cw - 1):
+        raise ValueError("position_integrals.chunk_walkers: a positive power of two")
+    if not isinstance(record["codec"], str) or not record["codec"]:
+        raise ValueError("position_integrals.codec: name the stream codec")
+    for key in ("rounding_budget", "rounding_max_m", "rounding_max_m_s", "rounding_signal_bound"):
+        if not np.isfinite(record[key]) or record[key] < 0 or (key == "rounding_budget" and record[key] <= 0):
+            raise ValueError(f"position_integrals.{key}: invalid rounding bound")
+    if not isinstance(record["rounding_rule"], str) or not record["rounding_rule"]:
+        raise ValueError("position_integrals.rounding_rule: state the rule")
+    for key in ("q_rad_per_m_max", "gradient_t_per_m_max"):
+        value = record[key]
+        if value is not None and (not np.isfinite(value) or value <= 0):
+            raise ValueError(f"position_integrals.{key}: a positive finite limit or null")
+    duration = _time(record["duration_s"], "duration_s")
+    entries = _entries(record)
+    anchor_index, anchor = _anchor_index(record, entries)
+    start_name = record.get("start_position")
+    if start_name is not None:
+        start = arrays.get(start_name)
+        if start is None or start.shape != (n_w, 3):
+            raise ValueError(f"position_integrals.start_position: the array {start_name!r} must hold ({n_w}, 3)")
+    pools = record.get("exterior_pools")
+    if pools is not None:
+        # water outside packed objects: declared pools, and the exterior's step error stated in
+        # fidelity (the example file's place for a step record), a number or "unmeasured"
+        if (not isinstance(pools, list) or not pools
+                or any(not isinstance(p, int) or isinstance(p, bool) for p in pools)):
+            raise ValueError("position_integrals.exterior_pools: a nonempty list of pool ids")
+        known = {p.get("id") for p in (meta.get("substrate") or {}).get("pools") or [] if isinstance(p, dict)}
+        if any(p not in known for p in pools):
+            raise ValueError("position_integrals.exterior_pools: every id names a substrate pool")
+        value = (meta.get("fidelity") or {}).get("exterior_step_error")
+        if value is None:
+            raise ValueError("position_integrals_exterior_step_error: a pack with water outside packed "
+                             "objects states the exterior's step error, a number or 'unmeasured'")
+        if not (value == "unmeasured"
+                or (isinstance(value, (int, float)) and not isinstance(value, bool)
+                    and np.isfinite(value) and value >= 0)):
+            raise ValueError("position_integrals_exterior_step_error: a nonnegative number or 'unmeasured'")
+    n_chunks = -(-n_w // cw)
+    for e in entries:
+        item = e["raw"]
+        if e["left"] < 0 or e["right"] > duration:
+            raise ValueError(f"position_integrals.entries[{e['index']}]: times must lie within 0 to {duration} s")
+        if _time(item["anchor_s"], "anchor_s") != anchor:
+            raise ValueError(f"position_integrals.entries[{e['index']}]: anchor_s must name the anchor time")
+        if not np.isfinite(item["rounding_max"]) or item["rounding_max"] < 0:
+            raise ValueError(f"position_integrals.entries[{e['index']}]: invalid rounding_max")
+        if not np.isfinite(item["rounding_phase_max"]) or item["rounding_phase_max"] < 0:
+            raise ValueError(f"position_integrals.entries[{e['index']}]: invalid rounding_phase_max")
+        if e["index"] == anchor_index:
+            if (item["zero"] is not True or item["stream"] is not None or item["chunks"] is not None
+                    or item["bits"] != 0 or item["number_step"] is not None):
+                raise ValueError("position_integrals.entries: the anchor instant is the zero row (no stream)")
             continue
-        for key in (step_key, round_key):
-            if key not in record:
-                raise ValueError(f"position_integrals: the descriptor states no {key} for its {kind} entries")
-        step = float(record[step_key])
-        rounding = float(record[round_key])
-        if not np.isfinite(step) or step <= 0:
-            raise ValueError(f"position_integrals.{step_key}: must be finite and positive")
-        if not np.isfinite(rounding) or rounding < 0 or rounding > step / 2 * (1 + 1e-9):
-            raise ValueError(f"position_integrals.{round_key}: the largest rounding exceeds half the step")
-        rows = [e["row"] for e in entries if e["kind"] == kind]
-        r = np.asarray(values[:, rows, :], np.float64) / step
-        if np.any(np.abs(r - np.rint(r)) > 1e-6 * np.maximum(1.0, np.abs(r))):
-            raise ValueError(f"position_integrals_whole_numbers: the stored {kind} values are not whole "
-                             f"numbers of the stated step ({step:g} {unit})")
-    if float(max(e["t1"] for e in entries)) > float(wp["T_max"]) * (1 + 1e-12):
-        raise ValueError("position_integrals.entries: an entry lies past the walk's T_max")
+        if item["zero"] is not False:
+            raise ValueError(f"position_integrals.entries[{e['index']}]: only the anchor row is zero")
+        bits = item["bits"]
+        if not isinstance(bits, int) or not 1 <= bits <= _codec.MAX_BITS:
+            raise ValueError(f"position_integrals.entries[{e['index']}]: bits must lie in 1..{_codec.MAX_BITS}")
+        step = item["number_step"]
+        if step is None or not np.isfinite(step) or step <= 0:
+            raise ValueError(f"position_integrals.entries[{e['index']}]: a positive number_step")
+        stream, chunks = arrays.get(item["stream"]), arrays.get(item["chunks"])
+        if stream is None or chunks is None:
+            raise ValueError(f"position_integrals.entries[{e['index']}]: the coded stream and chunks must be stored")
+        if stream.dtype != np.uint8 or stream.ndim != 1:
+            raise ValueError(f"position_integrals.entries[{e['index']}]: the stream is a uint8 vector")
+        if chunks.dtype != np.int64 or chunks.shape != (n_chunks + 1,) or chunks[0] != 0:
+            raise ValueError(f"position_integrals.entries[{e['index']}]: the chunk table must hold {n_chunks + 1} offsets")
+        if chunks[-1] > stream.shape[0]:
+            raise ValueError(f"position_integrals.entries[{e['index']}]: the chunks reach past the stream")
 
 
 def only(meta):
@@ -251,52 +227,83 @@ def only(meta):
     return record is not None and record["band_hz"] is None
 
 
-def _matches(stored, t, exact):
-    return stored == t if exact else isclose(float(stored), float(t), rel_tol=1e-12, abs_tol=1e-15)
+def _record_of(pack):
+    return pack.meta["walk_params"][SOURCE]
 
 
-def _instant_row(entries, anchor, t, *, exact):
-    """The stored row of the instant at ``t`` (``None`` for the anchor, the zero row)."""
-    for e in entries:
-        if e["kind"] == "instant" and _matches(e["t0"], t, exact):
-            return e["row"]
-    if _matches(entries[anchor]["t0"], t, exact):
+def _compartment_mask(pack, record, compartment):
+    """The walker mask of one water: a pool id against the label column, or a boolean mask."""
+    labels = np.asarray(pack.arrays[record["pool_at_start"]])
+    if isinstance(compartment, np.ndarray) and compartment.dtype == bool:
+        if compartment.shape != labels.shape:
+            raise ValueError("position_integrals: a compartment mask must hold one bool per walker")
+        return compartment
+    return labels == compartment
+
+
+def exterior_step_error(pack, compartment):
+    """The exterior's stated step error when this read contains water outside packed objects.
+
+    A pack declares such water in the record's ``exterior_pools`` and states the exterior's step
+    error in ``fidelity.exterior_step_error`` — a number or ``"unmeasured"``, in the fidelity
+    block where the example file states its step record; ``check`` refuses the pack without the
+    statement. Every read whose walkers include the declared water carries the value in its
+    result; a read of the inside alone carries nothing. A pack that declares no exterior water
+    (every pack written so far) carries nothing either.
+    """
+    record = _record_of(pack)
+    pools = record.get("exterior_pools")
+    if not pools:
         return None
-    times = [e["t0"] for e in entries if e["kind"] == "instant"] + [entries[anchor]["t0"]]
+    exterior = np.isin(np.asarray(pack.arrays[record["pool_at_start"]]), pools)
+    if compartment is None:
+        contained = bool(exterior.any())
+    else:
+        contained = bool((_compartment_mask(pack, record, compartment) & exterior).any())
+    if not contained:
+        return None
+    return pack.meta["fidelity"]["exterior_step_error"]
+
+
+def _decode(pack, record, entry, start=0, stop=None):
+    """One entry's displacements, ``(rows, 3)`` float64 in metres (metre seconds for a stretch)."""
+    n_w = int(pack.meta["walk_params"]["n_walkers"])
+    stop = n_w if stop is None else min(int(stop), n_w)
+    start = max(int(start), 0)
+    item = entry["raw"]
+    if item["zero"]:
+        return np.zeros((max(stop - start, 0), 3))
+    q = _codec.decode_chunks(pack.arrays[item["stream"]], pack.arrays[item["chunks"]], item["bits"],
+                             record["chunk_walkers"], n_w, (3,), start=start, stop=stop,
+                             codec=record["codec"])
+    return np.asarray(q, np.float64) * float(item["number_step"])
+
+
+def _instant_entry(entries, anchor_index, t):
+    """The instant entry at ``t`` (the anchor included), or a refusal naming the nearest."""
+    for e in entries:
+        if e["kind"] == "instant" and e["left"] == t:
+            return e
+    times = [e["left"] for e in entries if e["kind"] == "instant"]
     near = _nearest(times, t)
     raise ValueError(f"position_integrals_instant_missing: {_text(t)} s is not a stored instant; "
                      f"nearest stored instant {_text(near)} s")
 
 
-def _edge_index(edges, time):
-    """The edges spelling's edge lookup: exact up to float noise, else the nearest edges named."""
-    right = int(np.searchsorted(edges, time))
-    nearest = edges[max(0, right - 1): min(len(edges), right + 1)]
-    for edge in nearest:
-        if isclose(time, float(edge), rel_tol=1e-12, abs_tol=1e-15):
-            return int(np.searchsorted(edges, edge))
-    raise ValueError(f"position_integral_edge_missing: {time:g} s; nearest stored edges {nearest.tolist()} s")
-
-
-def _span_rows(entries, a, b):
-    """The entries spelling's lobe cover: the stored stretch rows from ``a`` to ``b`` exactly."""
-    rows = []
-    cur = a
-    for e in entries:
-        if e["kind"] == "stretch" and e["t0"] == cur:
-            rows.append(e["row"])
-            cur = e["t1"]
+def _span_entries(entries, a, b):
+    """The stretch entries covering ``[a, b]`` exactly, or a refusal naming the nearest edge."""
+    stretches = sorted((e for e in entries if e["kind"] == "stretch"), key=lambda e: e["left"])
+    rows, cur = [], a
+    for e in stretches:
+        if e["left"] == cur:
+            rows.append(e)
+            cur = e["right"]
             if cur == b:
                 return rows
-    edges = sorted({e["t0"] for e in entries if e["kind"] == "stretch"}
-                   | {e["t1"] for e in entries if e["kind"] == "stretch"})
-    near = _nearest(edges, cur)
+    edges = sorted({e["left"] for e in stretches} | {e["right"] for e in stretches})
+    near = _nearest(edges, b)
     raise ValueError(f"position_integrals_edge_missing: the interval {_text(a)}..{_text(b)} s is not covered by "
                      f"stored stretches; nearest stored edge {_text(near)} s")
-
-
-def _record_of(pack):
-    return pack.meta["walk_params"][SOURCE]
 
 
 def walker_signals(pack, waveform, *, orientation, compartment):
@@ -304,64 +311,58 @@ def walker_signals(pack, waveform, *, orientation, compartment):
 
     The dict states ``pulse_shape`` (``"ideal"`` with ``pulses``, ``"square"`` with
     ``intervals_s`` and ``gradients_t_per_m``; an ``"ideal"`` dict may carry lobes too), the
-    ``sequence_notice`` the pack declares, and ``echo_s``. A pulse is
-    ``{time_s, moment_rad_per_m}``; the moments must sum to zero. Everything else (scanner,
-    relaxation, field, bands) is refused by name.
+    record's ``notice``, and ``echo_s``. A pulse is ``{time_s, moment_rad_per_m}``. A sequence
+    whose moments sum to zero reads the displacements from the anchor; an unbalanced one
+    also needs the start instant (time zero) among the entries and the stored start
+    position, and is refused by name without them. Everything else (scanner, relaxation,
+    field, bands) is refused by name.
     """
     if FEATURE not in pack.meta.get("requires", []):
         raise ValueError("position_integrals_missing: an idealised sequence reads the stored instants and "
                          "stretches; this pack has only bands")
     record = _record_of(pack)
-    entries, anchor, length_scale, clock_scale, spelling = _canonical(record)
-    exact = spelling == "entries"
-    if waveform.get("sequence_notice") != record["sequence_notice"]:
+    entries = _entries(record)
+    anchor_index, anchor = _anchor_index(record, entries)
+    if waveform.get("notice") != record["notice"]:
         raise ValueError(f"position_integrals_notice: the waveform must carry the pack's notice "
-                         f"{record['sequence_notice']!r}")
+                         f"{record['notice']!r}")
     shape = waveform.get("pulse_shape")
     if shape not in ("ideal", "square"):
         raise ValueError("position_integral_lobe_shape: allowed shapes are 'ideal' (pulses without width) "
                          "and 'square' (finite lobes)")
-    if spelling == "edges" and (shape == "ideal" or "pulses" in waveform):
-        raise ValueError("position_integral_lobe_shape: this pack stores stretches only; allowed shape is square")
     echo = float(waveform["echo_s"])
     limit_t = float(pack.meta["walk_params"]["T_max"])
     if not np.isfinite(echo) or not 0 < echo <= limit_t:
         raise ValueError(f"position_integral_window: echo_s {echo:g} s exceeds the walk limit {limit_t:g} s")
-    rows = np.asarray(pack.arrays[SOURCE], np.float64)
-    n_w = rows.shape[0]
+    n_w = int(pack.meta["walk_params"]["n_walkers"])
     phase = np.zeros(n_w, dtype=np.float64)
+    moment = np.zeros(3)                       # the sequence's total moment, rad/m
+    scale = 0.0                                # the sum of the moments' magnitudes, rad/m
     if shape == "ideal" or "pulses" in waveform:
         pulses = waveform.get("pulses")
         if not isinstance(pulses, list) or not pulses:
             raise ValueError("position_integrals: an idealised sequence states its pulses")
-        moments = []
+        q_max = record["q_rad_per_m_max"]
+        if q_max is None:
+            raise ValueError("position_integrals_moment_limit: the pack certifies no largest q "
+                             "(q_rad_per_m_max is null)")
         for i, pulse in enumerate(pulses):
             if not isinstance(pulse, dict) or "time_s" not in pulse or "moment_rad_per_m" not in pulse:
                 raise ValueError(f"position_integrals: pulse {i} states time_s and moment_rad_per_m")
-            t = _frac(pulse["time_s"], f"pulses[{i}].time_s")
+            t = _time(pulse["time_s"], f"pulses[{i}].time_s")
             q = np.asarray(pulse["moment_rad_per_m"], dtype=np.float64)
             if q.shape != (3,) or not np.isfinite(q).all():
                 raise ValueError(f"position_integrals: pulse {i}'s moment must be a finite 3-vector")
             if float(t) > echo * (1 + 1e-12):
                 raise ValueError(f"position_integrals: pulse {i} at {_text(t)} s lies past the echo {echo:g} s")
-            q_max = float(record["q_max_rad_per_m"])
             norm = float(np.linalg.norm(q))
-            if norm > q_max and not isclose(norm, q_max, rel_tol=1e-12):
+            if norm > float(q_max) and not isclose(norm, float(q_max), rel_tol=1e-12):
                 raise ValueError(f"position_integrals_moment_limit: |q| = {norm:g} rad/m exceeds "
-                                 f"the certified {q_max:g} rad/m")
-            row = _instant_row(entries, anchor, t, exact=exact)
-            d = np.zeros((n_w, 3)) if row is None else rows[:, row, :]
-            moments.append((q, d))
-        net = np.sum([q for q, _ in moments], axis=0)
-        scale = float(np.sum([np.linalg.norm(q) for q, _ in moments]))
-        if np.linalg.norm(net) > 1e-12 * max(scale, 1e-300):
-            raise ValueError(f"position_integrals_balance: the pulse moments must sum to zero; their sum is "
-                             f"{net.tolist()} rad/m")
-        if orientation is not None:
-            rotation = pack.pose_rotation(orientation)
-            moments = [(q @ rotation, d) for q, d in moments]
-        for q, d in moments:
-            phase += length_scale * (d @ q)
+                                 f"the certified {float(q_max):g} rad/m")
+            entry = _instant_entry(entries, anchor_index, t)
+            phase += _decode(pack, record, entry) @ q
+            moment += q
+            scale += norm
     if shape == "square" or "intervals_s" in waveform:
         intervals = np.asarray(waveform["intervals_s"], dtype=np.float64)
         gradients = np.asarray(waveform["gradients_t_per_m"], dtype=np.float64)
@@ -370,32 +371,41 @@ def walker_signals(pack, waveform, *, orientation, compartment):
                 or not np.isfinite(intervals).all() or np.any(intervals[:, 1] <= intervals[:, 0])
                 or np.any(intervals[1:, 0] < intervals[:-1, 1]) or intervals[-1, 1] > echo):
             raise ValueError("position_integrals: state finite nonoverlapping intervals and one gradient vector for each")
+        g_max = record["gradient_t_per_m_max"]
+        if g_max is None:
+            raise ValueError("position_integral_gradient_limit: the pack certifies no largest gradient "
+                             "(gradient_t_per_m_max is null)")
         maximum = float(np.linalg.norm(gradients, axis=1).max())
-        certified = float(record["gradient_t_per_m_max"])
-        if maximum > certified and not isclose(maximum, certified, rel_tol=1e-12):
-            raise ValueError(f"position_integral_gradient_limit: {maximum:g} T/m exceeds the certified {certified:g} T/m")
+        if maximum > float(g_max) and not isclose(maximum, float(g_max), rel_tol=1e-12):
+            raise ValueError(f"position_integral_gradient_limit: {maximum:g} T/m exceeds the certified "
+                             f"{float(g_max):g} T/m")
         if orientation is not None:
             gradients = gradients @ pack.pose_rotation(orientation)
-        if spelling == "edges":
-            edges = np.asarray(record["edges_s"], dtype=np.float64)
-            spans = [(_edge_index(edges, start), _edge_index(edges, stop)) for start, stop in intervals]
-            widths = np.array([edges[stop] - edges[start] for start, stop in spans])
-            net = widths @ gradients
-            if np.linalg.norm(net) > 1e-12 * float(widths @ np.linalg.norm(gradients, axis=1)):
-                raise ValueError("position_integral_balance: the gradient time integral must be zero at the echo")
-            for (start, stop), gradient in zip(spans, gradients, strict=True):
-                phase += GAMMA * length_scale * clock_scale * (rows[:, start:stop, :].sum(axis=1) @ gradient)
-        else:
-            widths = intervals[:, 1] - intervals[:, 0]
-            net = widths @ gradients
-            if np.linalg.norm(net) > 1e-12 * float(widths @ np.linalg.norm(gradients, axis=1)):
-                raise ValueError("position_integral_balance: the gradient time integral must be zero at the echo")
-            for (start, stop), gradient in zip(intervals, gradients, strict=True):
-                span = _span_rows(entries, _frac(start, "interval start"), _frac(stop, "interval stop"))
-                phase += GAMMA * length_scale * clock_scale * (rows[:, span, :].sum(axis=1) @ gradient)
+        for (start, stop), gradient in zip(intervals, gradients, strict=True):
+            a, b = _time(start, "interval start"), _time(stop, "interval stop")
+            span = _span_entries(entries, a, b)
+            integral = sum((_decode(pack, record, e) for e in span), start=np.zeros((n_w, 3)))
+            phase += GAMMA * (integral @ gradient)
+            moment += GAMMA * gradient * float(b - a)
+            scale += GAMMA * float(np.linalg.norm(gradient)) * float(b - a)
+    if scale > 0 and float(np.linalg.norm(moment)) > 1e-12 * scale:
+        # an unbalanced sequence also reads the absolute anchor position
+        start_name = record.get("start_position")
+        zero_entry = next((e for e in entries if e["kind"] == "instant" and e["left"] == 0), None)
+        if zero_entry is None or start_name is None or start_name not in pack.arrays:
+            missing = []
+            if zero_entry is None:
+                missing.append("the start instant (time 0) among the entries")
+            if start_name is None or start_name not in pack.arrays:
+                missing.append("the stored start position")
+            raise ValueError("position_integrals_unbalanced: an unbalanced sequence needs "
+                             + " and ".join(missing) + " to recover the absolute anchor position")
+        x_anchor = (np.asarray(pack.arrays[start_name], np.float64)
+                    - _decode(pack, record, zero_entry))
+        phase += x_anchor @ moment
     w = np.ones(n_w, dtype=np.float64)
     if compartment is not None:
-        w *= pack.arrays["comp_static"] == compartment
+        w *= _compartment_mask(pack, record, compartment)
     return w, w, np.exp(1j * phase[:, None])
 
 
@@ -404,33 +414,34 @@ def displacement_moments(pack, t1, t2, *, direction=None, compartment=None):
 
     The difference is formed **per walker, before averaging**, so each standard error counts
     each walker once. ``direction`` projects the per-walker difference onto a unit vector;
-    with no direction the three stored axes are read as three directions and their moments
-    averaged. ``compartment`` restricts the read to one water (the stored label column).
+    with no direction the three axes are read as three directions and their moments
+    averaged. ``compartment`` restricts the read to one water (the record's label column).
 
     K is a ratio, ``<d^4> / <d^2>^2 - 3``; its standard error is formed by the delta method
     on the ratio of means, from each walker's influence value
     ``(d^4 - <d^4>)/<d^2>^2 - 2 <d^4> (d^2 - <d^2>)/<d^2>^3`` (averaged over the axes when
     no direction is given), so the walkers at the two times are never treated as
-    independent. The errors are undefined (NaN) for fewer than two walkers.
+    independent. The errors are undefined (NaN) for fewer than two walkers. When the read
+    contains water outside packed objects (the record's ``exterior_pools``), the result also
+    carries the pack's stated ``exterior_step_error``; a read of the inside alone does not.
     """
     if FEATURE not in pack.meta.get("requires", []):
         raise ValueError("position_integrals_missing: displacement moments read the stored instants; "
                          "this pack has no such column")
     record = _record_of(pack)
-    entries, anchor, length_scale, _, spelling = _canonical(record)
-    exact = spelling == "entries"
-    a = _frac(t1, "t1")
-    b = _frac(t2, "t2")
+    entries = _entries(record)
+    anchor_index, _ = _anchor_index(record, entries)
+    a = _time(t1, "t1")
+    b = _time(t2, "t2")
     if a == b:
         raise ValueError("position_integrals_moments: the two instants must differ")
-    row_a = _instant_row(entries, anchor, a, exact=exact)
-    row_b = _instant_row(entries, anchor, b, exact=exact)
-    rows = np.asarray(pack.arrays[SOURCE], np.float64)
-    d_a = np.zeros((rows.shape[0], 3)) if row_a is None else rows[:, row_a, :]
-    d_b = np.zeros((rows.shape[0], 3)) if row_b is None else rows[:, row_b, :]
-    delta = length_scale * (d_b - d_a)
+    ea = _instant_entry(entries, anchor_index, a)
+    eb = _instant_entry(entries, anchor_index, b)
+    d_a = _decode(pack, record, ea)
+    d_b = _decode(pack, record, eb)
+    delta = d_b - d_a
     if compartment is not None:
-        mask = np.asarray(pack.arrays["comp_static"]) == compartment
+        mask = _compartment_mask(pack, record, compartment)
         if not mask.any():
             raise ValueError("position_integrals: the requested compartment has no walkers")
         delta = delta[mask]
@@ -460,7 +471,7 @@ def displacement_moments(pack, t1, t2, *, direction=None, compartment=None):
         k_se = float(np.std(k_infl, ddof=1) / np.sqrt(n))
     else:
         msd_se = k_se = float("nan")
-    return {
+    result = {
         "msd": msd, "msd_se": msd_se,
         "D": msd / (2.0 * abs(dt)), "D_se": msd_se / (2.0 * abs(dt)),
         "K": kurt, "K_se": k_se,
@@ -468,57 +479,55 @@ def displacement_moments(pack, t1, t2, *, direction=None, compartment=None):
         "t1_s": _text(a), "t2_s": _text(b),
         "direction": None if u is None else [float(x) for x in u],
     }
+    carried = exterior_step_error(pack, compartment)
+    if carried is not None:
+        result["exterior_step_error"] = carried
+    return result
 
 
-def scale_record(meta, record, *, length, clock):
-    """Carry the column through a similarity view, keeping the stored rows byte-identical.
-
-    The similarity is applied in float64 when forming a phase or a moment: the displacements
-    scale by ``length``, a stretch's integral additionally by ``clock`` (the moved walk's
-    durations), and every edge and instant moves to ``t * clock``, stated exactly. The
-    gradient limit divides by ``length * clock`` and the largest q by ``length``.
-    """
-    if "edges_s" in record:
-        edges = [t * clock for t in record["edges_s"]]
-        result = {**record, "edges_s": edges,
-                  "entries": [dict(kind="stretch", from_s=a, to_s=b, units="m s") for a, b in zip(edges, edges[1:])],
-                  "step_s": record["step_s"] * clock, "block_s": record["block_s"] * clock,
-                  "gradient_t_per_m_max": record["gradient_t_per_m_max"] / (length * clock)}
-        if record["band_hz"] is not None:
-            result["band_hz"] = record["band_hz"] / clock
-        for key in ("ordered_edges_s", "extra_edges_s"):
-            if key in record:
-                result[key] = [t * clock for t in record[key]]
-        native_scale = record["view_scale"] if "view_scale" in record else 1.0
-        result["view_scale"] = native_scale * length * clock
-    else:
-        entries, anchor, _, _, _ = _canonical(record)
-        clock_exact = _frac(clock, "clock")
-        moved = []
-        for e in entries:
-            item = {"kind": e["kind"]}
-            if e["kind"] == "stretch":
-                item.update(from_s=_text(e["t0"] * clock_exact), to_s=_text(e["t1"] * clock_exact), units="m s")
-            else:
-                item["time_s"] = _text(e["t0"] * clock_exact)
-            moved.append(item)
-        result = {**record, "entries": moved, "anchor_s": _text(entries[anchor]["t0"] * clock_exact),
-                  "view_length_scale": float(record["view_length_scale"]) * length,
-                  "view_clock_scale": float(record["view_clock_scale"]) * clock,
-                  "gradient_t_per_m_max": record["gradient_t_per_m_max"] / (length * clock),
-                  "q_max_rad_per_m": record["q_max_rad_per_m"] / length,
-                  "walk_step_s": record["walk_step_s"] * clock}
-        if record["band_hz"] is not None:
-            result["band_hz"] = record["band_hz"] / clock
-    meta["walk_params"][SOURCE] = result
-    meta["compression"]["channels"][SOURCE] = result
+def scale_record(record, *, length, clock):
+    """The record of the same streams read at ``length`` times the size and ``clock`` times
+    the clock: times move to ``t * clock`` stated exactly, an instant's ``number_step``
+    scales by ``length`` and a stretch's by ``length * clock`` (the moved walk's durations),
+    the q limit divides by ``length`` and the gradient limit by ``length * clock``. Phase
+    errors, depths and streams are invariant."""
+    clock_exact = _time(clock, "clock")
+    result = dict(record)
+    entries = []
+    for item in record["entries"]:
+        moved = dict(item)
+        if item["kind"] == "instant":
+            moved["time_s"] = _text(_time(item["time_s"], "time_s") * clock_exact)
+            if not item["zero"]:
+                moved["number_step"] = float(item["number_step"]) * length
+                moved["rounding_max"] = float(item["rounding_max"]) * length
+        else:
+            moved["from_s"] = _text(_time(item["from_s"], "from_s") * clock_exact)
+            moved["to_s"] = _text(_time(item["to_s"], "to_s") * clock_exact)
+            moved["number_step"] = float(item["number_step"]) * length * clock
+            moved["rounding_max"] = float(item["rounding_max"]) * length * clock
+        moved["anchor_s"] = _text(_time(item["anchor_s"], "anchor_s") * clock_exact)
+        entries.append(moved)
+    result["entries"] = entries
+    result["anchor_s"] = _text(_time(record["anchor_s"], "anchor_s") * clock_exact)
+    for key in ("duration_s", "step_s", "shortest_interval_s"):
+        if key in record and record[key] is not None:
+            result[key] = _text(_time(record[key], key) * clock_exact)
+    if record["q_rad_per_m_max"] is not None:
+        result["q_rad_per_m_max"] = float(record["q_rad_per_m_max"]) / length
+    if record["gradient_t_per_m_max"] is not None:
+        result["gradient_t_per_m_max"] = float(record["gradient_t_per_m_max"]) / (length * clock)
+    result["rounding_max_m"] = float(record["rounding_max_m"]) * length
+    result["rounding_max_m_s"] = float(record["rounding_max_m_s"]) * length * clock
+    return result
 
 
 def scaled_view(pack, *, length, clock, diffusivity):
     """The pack read as the walk at ``length`` times the size and ``clock`` times the clock.
 
     Every pool's diffusivity scales by the same ratio (the similarity scales all of them
-    together); ``substrate.scaled`` has already applied the ``length`` squared factor.
+    together); ``substrate.scaled`` has already applied the ``length`` squared factor. The
+    stored streams stay byte-identical.
     """
     wp = pack.meta["walk_params"]
     block = {**wp["block"], "h": wp["block"]["h"] * clock}
@@ -529,14 +538,16 @@ def scaled_view(pack, *, length, clock, diffusivity):
     if ratio != 1.0:
         spec = spec.replace(D={pool.name: None if pool.D is None else float(pool.D) * ratio
                                for pool in spec.pools})
+    record = scale_record(wp[SOURCE], length=length, clock=clock)
+    new_wp = dict(new_wp, **{SOURCE: record})
     meta = {**pack.meta, "walk_params": new_wp, "substrate": spec.to_dict(),
-            "compression": {**pack.meta["compression"], "channels": dict(pack.meta["compression"]["channels"])}}
-    scale_record(meta, wp[SOURCE], length=length, clock=clock)
+            "compression": {**pack.meta["compression"],
+                            "channels": {**pack.meta["compression"]["channels"], SOURCE: record}}}
     return type(pack)(pack.arrays, meta, source=pack.source)
 
 
 def prefix_view(pack, t):
-    """The pack cut at time ``t``: the column's entries past ``t`` are dropped.
+    """The pack cut at time ``t``: the entries past ``t`` are dropped with their streams.
 
     The anchor (the zero row) is kept whatever its time; an entry that would cross ``t`` is
     dropped whole, never cut. A read at a dropped instant or edge is refused, naming the
@@ -545,33 +556,66 @@ def prefix_view(pack, t):
     if FEATURE not in pack.meta.get("requires", []):
         raise ValueError("position_integrals_missing: a prefix read cuts the stored instants and stretches; "
                          "this pack has no such column")
-    cut = _frac(t, "prefix time")
+    cut = _time(t, "prefix time")
     record = _record_of(pack)
-    entries, anchor, _, _, spelling = _canonical(record)
+    entries = _entries(record)
+    anchor_index, anchor = _anchor_index(record, entries)
+    if cut < anchor:
+        raise ValueError(f"position_integrals_prefix: the cut at {_text(cut)} s lies before the anchor "
+                         f"{_text(anchor)} s, the column's reference")
     walk_t = float(pack.meta["walk_params"]["T_max"])
     if float(cut) > walk_t * (1 + 1e-12):
         raise ValueError(f"position_integrals_prefix: {float(cut):g} s lies past the walk's {walk_t:g} s")
-    keep = [i for i, e in enumerate(entries) if i == anchor or e["t1"] <= cut]
+    keep = [e for e in entries if e["index"] == anchor_index or e["right"] <= cut]
     if len(keep) < 2:
         raise ValueError(f"position_integrals_prefix: the cut at {float(cut):g} s leaves no stored entry beside "
                          "the anchor")
-    rows = [e["row"] for i, e in enumerate(entries) if i in keep and e["row"] is not None]
-    arrays = dict(pack.arrays)
-    arrays[SOURCE] = np.asarray(pack.arrays[SOURCE])[:, rows, :]
+    drop = [e for e in entries if e not in keep]
+    arrays = {k: v for k, v in pack.arrays.items()
+              if k not in {e["raw"]["stream"] for e in drop} | {e["raw"]["chunks"] for e in drop}}
+    kept_raw = [dict(e["raw"]) for e in keep]
+    times = sorted({e["left"] for e in keep} | {e["right"] for e in keep})
+    gaps = [b - a for a, b in zip(times, times[1:]) if b > a]
+    record_new = dict(record, entries=kept_raw,
+                      duration_s=_text(min(_time(record["duration_s"], "duration_s"), cut)))
+    if gaps:
+        record_new["shortest_interval_s"] = _text(min(gaps))
     meta = dict(pack.meta)
     meta["walk_params"] = dict(pack.meta["walk_params"])
     meta["walk_params"]["T_max"] = min(walk_t, float(cut))
-    if spelling == "edges":
-        kept = [e for i, e in enumerate(entries) if i in keep and e["kind"] == "stretch"]
-        edges = [float(entries[anchor]["t0"])] + [float(e["t1"]) for e in kept]
-        new_record = dict(record, edges_s=edges,
-                          entries=[dict(kind="stretch", from_s=a, to_s=b, units="m s")
-                                   for a, b in zip(edges, edges[1:])])
-    else:
-        new_record = dict(record)
-        new_record["entries"] = [dict(record["entries"][i]) for i in keep]
-        new_record["prefix_s"] = _text(cut)
-    meta["walk_params"][SOURCE] = new_record
-    meta["compression"] = {**pack.meta["compression"], "channels": dict(pack.meta["compression"]["channels"])}
-    meta["compression"]["channels"][SOURCE] = new_record
+    meta["walk_params"][SOURCE] = record_new
+    meta["compression"] = {**pack.meta["compression"],
+                           "channels": {**pack.meta["compression"]["channels"], SOURCE: record_new}}
+    return type(pack)(arrays, meta, source=pack.source)
+
+
+def walker_prefix(pack, start, stop):
+    """Walkers ``start:stop`` as a pack of their own: each entry's rows decoded and re-coded
+    on the same lattice, the label and start columns sliced."""
+    record = _record_of(pack)
+    entries = _entries(record)
+    n_w = int(pack.meta["walk_params"]["n_walkers"])
+    start, stop = max(0, int(start)), min(n_w, int(stop))
+    arrays = {}
+    columns = {record["pool_at_start"], record["pool_at_instants"], record.get("start_position")}
+    for name, value in pack.arrays.items():
+        if name.split("/")[-1] in columns:
+            arrays[name] = np.asarray(value)[start:stop]
+    record_new = dict(record)
+    kept = []
+    for e in entries:
+        item = dict(e["raw"])
+        if not item["zero"]:
+            values = _decode(pack, record, e, start=start, stop=stop)
+            q = np.rint(values / float(item["number_step"])).astype(np.int64)
+            stream, chunks = _codec.encode_chunks(q, item["bits"], record["chunk_walkers"],
+                                                  codec=record["codec"])
+            arrays[item["stream"]], arrays[item["chunks"]] = stream, chunks
+        kept.append(item)
+    record_new["entries"] = kept
+    meta = dict(pack.meta)
+    meta["walk_params"] = dict(pack.meta["walk_params"], n_walkers=stop - start)
+    meta["walk_params"][SOURCE] = record_new
+    meta["compression"] = {**pack.meta["compression"],
+                           "channels": {**pack.meta["compression"]["channels"], SOURCE: record_new}}
     return type(pack)(arrays, meta, source=pack.source)
