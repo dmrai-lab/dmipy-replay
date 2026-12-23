@@ -147,25 +147,43 @@ def axial_diffusion(pack, waveform, *, alpha=None, **read):
     return walker_estimate(w, ew, factors, alpha=alpha)
 
 
-def _axial_step(meta):
+def _axial_step(meta, *, sealed=False):
     """Validate the geometry and the producer's axial increment declaration."""
-    spec = meta["substrate"]
-    walls = spec["walls"]
+    spec = meta.get("substrate") or {}
+    walls = spec.get("walls") or []
+    boundary = (spec.get("domain") or {}).get("boundary")
     if not walls or any(
-        s["kind"] != "cylinder" or s.get("length") is not None
+        s.get("kind") != "cylinder" or s.get("length") is not None
         or not np.array_equal(np.abs(np.asarray(s.get("axis"), float)), [0, 0, 1])
-        for s in (wall["surface"] for wall in walls)
-    ) or spec["domain"]["boundary"][2] != "open":
+        for s in (wall.get("surface") or {} for wall in walls)
+    ) or boundary is None or len(boundary) != 3 or boundary[2] != "open":
         raise ValueError("axial_diffusion: the pack must declare straight, infinite cylinders parallel to open z")
+    if sealed:
+        for wall in walls:
+            permeability = wall.get("permeability") or {}
+            table = wall.get("permeability_table")
+            for direction in ("in_to_out", "out_to_in"):
+                if permeability.get(direction) != 0 or (table is not None and np.any(np.asarray(table.get(direction)) != 0)):
+                    raise ValueError(f"axial_diffusion: wall {wall.get('name')!r} must declare zero permeability "
+                                     f"({direction})")
     provenance = meta.get("provenance") or {}
     record = provenance.get("axial_diffusion") or {}
-    if record.get("increment_law") != "independent_gaussian":
+    if not isinstance(record, dict) or record.get("increment_law") != "independent_gaussian":
         raise ValueError("axial_diffusion: provenance.axial_diffusion must declare independent Gaussian axial increments")
     step = record.get("step_s")
-    if step is None or not np.isfinite(step) or step <= 0:
+    if isinstance(step, bool) or not isinstance(step, (int, float)) or not np.isfinite(step) or step <= 0:
         raise ValueError("axial_diffusion: provenance.axial_diffusion.step_s must state the positive physics step")
-    if provenance.get("diffusivity_scaled") is not None:
-        raise ValueError("axial_diffusion: read the walk at its recorded diffusivities and physics step")
+    scaled = provenance.get("diffusivity_scaled")
+    if scaled is not None:
+        if not sealed:
+            raise ValueError("axial_diffusion: read the walk at its recorded diffusivities and physics step")
+        ratio = scaled.get("a") if isinstance(scaled, dict) else None
+        if isinstance(ratio, bool) or not isinstance(ratio, (int, float)) or not np.isfinite(ratio) or ratio <= 0:
+            raise ValueError("axial_diffusion: provenance.diffusivity_scaled.a must state the positive clock ratio")
+        # A time-scaled view records its own diffusivities and the ratio to the original clock.
+        step /= ratio
+        if not np.isfinite(step) or step <= 0:
+            raise ValueError("axial_diffusion: the declared clock ratio must give a positive finite physics step")
     return float(step)
 
 
@@ -212,6 +230,11 @@ def _axial_run_cost(arrays, column, D, cost, step, *, window_open_on_event_clock
 
 def _axial_factor(meta, P, waveform, *, field_active):
     step = _axial_step(meta)
+    return np.exp(-_axial_exponent(meta, P, waveform, P["G_eff_full"][..., 2:3], step=step, field_active=field_active))
+
+
+def _axial_exponent(meta, P, waveform, gradient, *, step, field_active=False):
+    """The discrete Gaussian exponent of a scalar gradient profile, per walker and row."""
     channels = P["ch"]
     grid = channels.get("susceptibility_grid") or {}
     source = grid.get("source") or {}
@@ -229,14 +252,14 @@ def _axial_factor(meta, P, waveform, *, field_active):
     _, last_start, last_duration = P["windows"][-1]
     duration = last_start + last_duration
     echo = waveform.echo_idx
-    gradient = P["G_eff_full"]
     if echo * dt > duration * (1 + 1e-12):
         raise ValueError("axial_diffusion: the retained walk must reach the readout")
-    if np.any(gradient[:, echo:]):
+    full_gradient = P["G_eff_wf"] if P["G_eff_full"] is None else P["G_eff_full"]
+    if np.any(full_gradient[:, echo:]):
         raise ValueError("axial_diffusion: the scalar read requires zero gradient at and after the readout")
-    G = gradient[:, :echo, 2:3]
+    G = gradient[:, :echo]
     if not np.any(G):
-        return np.ones((P["n_w"], gradient.shape[0]))
+        return np.zeros((P["n_w"], gradient.shape[0]))
     m = np.sum(G, axis=1)
     if np.any(np.abs(m) > 1e-12 * np.sum(np.abs(G), axis=1)):
         raise ValueError("axial_diffusion: the axial gradient must balance at the readout")
@@ -251,7 +274,7 @@ def _axial_factor(meta, P, waveform, *, field_active):
         # A standalone window resets the waveform clock and retains the parent C1 clock: one map for both readers.
         exponent += _axial_run_cost(seg.arrays, column, D, cost, step,
                                    window_open_on_event_clock=window_event_t0(seg.meta, t0, T))
-    return np.exp(-exponent)
+    return exponent
 
 
 def _axial_diffusivities(meta):

@@ -468,3 +468,192 @@ def test_watson_small_kappa_matches_dense_orientation_quadrature(cylinder):
     w, ew, M = orbit.phase_vectors(pack, _build, [3e9], K=pack.K)
     q = _watson_quadrature(M[:, 0, :], axis, dirs, MU, 0.01)
     assert np.max(np.abs(r.per_walker[:8, 0, :] - q)) < 1e-9
+
+
+# ---------------------------------------------------------------- the free-axial kernel inside the orientation average
+
+@pytest.fixture(scope="module")
+def free_axial_cylinder():
+    directory = DATA / "free_axial"
+    digest, filename = (directory / "SHA256SUMS").read_text().split()
+    path = directory / filename
+    assert sha256(path.read_bytes()).hexdigest() == digest
+    return dr.read_rpk(path, allow_uncertified=True)
+
+
+def _free_axial_sequence(tilt=0, lobes=5, amplitude=0.3):
+    from dmipy_replay.sequences.assemble import trapezoid_train
+
+    span = {1: 0.030, 5: 0.060}[lobes]
+    dt = 0.0005
+    train = trapezoid_train(lobes, span / lobes, 0.0015, dt)
+    profile = amplitude * np.r_[train, np.zeros(round(0.010 / dt)), -train, 0.0]
+    angle = np.deg2rad(tilt)
+    direction = np.array([np.cos(angle), 0.0, np.sin(angle)])
+    return dr.ScannerSequence(G=(profile[:, None] * direction)[None], dt=dt, family="gre")
+
+
+def _matrix_free_axial(pack, seq, t):
+    from dmipy_analytic.constants import GAMMA
+    from dmipy_analytic.restricted.matrix_method import matrix_restricted_batch
+
+    g = np.linalg.norm(seq.G_eff[0, :seq.echo_idx], axis=1).astype(float)
+    g = np.copysign(g, seq.G_eff[0, :seq.echo_idx, 0])
+    q = np.r_[0.0, np.cumsum(g) * (GAMMA * seq.dt)]
+    b = (seq.dt / 3) * np.sum(q[:-1] ** 2 + q[:-1] * q[1:] + q[1:] ** 2)
+    D = pack.diffusivity
+    diameter = 2 * pack.meta["substrate"]["walls"][0]["surface"]["radius"]
+    across = np.sqrt(1 - t**2)[:, None] * g
+    # Refine the propagation grid without changing the held gradient.
+    subdivisions = 8
+    restricted = matrix_restricted_batch("cylinder", np.repeat(across, subdivisions, axis=1),
+                                         seq.dt / subdivisions, D, diameter, n_modes=(6, 5))
+    return np.exp(-b * D * t**2) * restricted
+
+
+@pytest.mark.parametrize(("tilt", "lobes"), [(0, 1), (0, 5), (1, 5), (10, 5)])
+def test_free_axial_orbit_matches_matrix_method(free_axial_cylinder, tilt, lobes):
+    pytest.importorskip("scipy")
+    pack = free_axial_cylinder
+    seq = _free_axial_sequence(tilt, lobes)
+    got = pack.replay(seq, estimator="axial-orbit", axial_diffusion=True, tol=None)
+    exact, = _matrix_free_axial(pack, seq, np.array([np.sin(np.deg2rad(tilt))]))
+    print(f"tilt={tilt}, lobes={lobes}: matrix={exact:.6f}, read={got[0]:.6f}, SE={got.se[0]:.6f}")
+    assert got.estimator == "axial-orbit"
+    # Allow for four sampling errors and the finite physics step and temporal bands of the fixture.
+    assert abs(got[0] - exact) < 4 * got.se[0] + 0.002
+
+
+def test_free_axial_orbit_se_scales_with_the_free_factor(free_axial_cylinder):
+    pack = free_axial_cylinder
+    angle = np.deg2rad(10)
+    read = dict(estimator="axial-orbit", axial_diffusion=True, tol=None)
+    tilted = pack.replay(_free_axial_sequence(10), **read)
+    across = pack.replay(_free_axial_sequence(), **read)
+    transverse = pack.replay(_free_axial_sequence(amplitude=0.3 * np.cos(angle)), **read)
+    along = pack.replay(_free_axial_sequence(90, amplitude=0.3 * np.sin(angle)), **read)
+    np.testing.assert_allclose(tilted, transverse * along, rtol=2e-6)
+    np.testing.assert_allclose(tilted.se, transverse.se * along, rtol=2e-6)
+    assert tilted.se[0] <= (across.se * along)[0]
+
+
+@pytest.mark.parametrize("kappa", [8, 16])
+def test_free_axial_watson_matches_matrix_method(free_axial_cylinder, kappa):
+    pytest.importorskip("scipy")
+    pack = free_axial_cylinder
+    seq = _free_axial_sequence()
+    got = pack.replay(seq, orientation=FOD.watson(kappa, lmax=36), estimator="odf", axial_diffusion=True, tol=None)
+    # Integrate the matrix signal at each cosine to the gradient. The
+    # Watson pole lies perpendicular to the gradient.
+    t, w = np.polynomial.legendre.leggauss(64)
+    t, w = t[32:], w[32:]
+    phi = 2 * np.pi * np.arange(128) / 128
+    density = np.exp(kappa * ((1 - t[:, None] ** 2) * np.cos(phi) ** 2 - 1)).mean(axis=1)
+    w *= density
+    exact = w @ _matrix_free_axial(pack, seq, t) / w.sum()
+    print(f"Watson {kappa}: matrix={exact:.6f}, read={got[0]:.6f}, SE={got.se[0]:.6f}")
+    assert got.estimator == "odf"
+    assert abs(got[0] - exact) < 4 * got.se[0] + 0.002
+
+
+def test_free_axial_watson_limit_matches_one_pose(free_axial_cylinder):
+    pack = free_axial_cylinder
+    seq = _free_axial_sequence(10)
+    point = pack.replay(seq, estimator="axial-orbit", axial_diffusion=True, tol=None)
+    dispersed = pack.replay(seq, orientation=FOD.watson(1e12, lmax=80), estimator="odf",
+                           axial_diffusion=True, tol=None)
+    np.testing.assert_allclose(dispersed, point, atol=1e-8, rtol=0)
+
+
+@pytest.mark.parametrize("estimator", ["axial-orbit", "odf"])
+def test_free_axial_similarity_views_follow_the_changed_clock(free_axial_cylinder, estimator):
+    pack = free_axial_cylinder
+    ratio = 4.0 / 3.7
+    clock = 1 / ratio**2
+    view = pack.at_length_scale(ratio).at_diffusivity(pack.diffusivity)
+    seq = _free_axial_sequence(10)
+    mapped = dr.ScannerSequence(G=(ratio / clock) * seq.G, dt=clock * seq.dt, family="gre")
+    orientation = FOD.isotropic() if estimator == "odf" else None
+    read = dict(estimator=estimator, orientation=orientation, axial_diffusion=True, tol=None)
+    got = view.replay(seq, **read)
+    expected = pack.replay(mapped, **read)
+    np.testing.assert_allclose(got, expected, atol=2e-7, rtol=0)
+    np.testing.assert_allclose(got.se, expected.se, atol=2e-8, rtol=0)
+
+
+def test_free_axial_kernel_has_zero_odd_orders_and_preserves_the_tail_bound():
+    radius = np.array([[0.0], [4.1], [17.0]])
+    exponent = np.array([[3.7], [5.1], [0.2]])
+    lmax = 36
+    coeffs, errors = odfm._free_axial_coeffs(radius, exponent, lmax, 1e-14)
+    assert np.all(coeffs[1::2] == 0)
+    t, w = np.polynomial.legendre.leggauss(128)
+    phi = 2 * np.pi * np.arange(128) / 128
+    samples = np.cos(radius * np.sqrt(1 - t**2) * np.cos(phi[:, None, None])).mean(axis=0)
+    kernel = samples * np.exp(-exponent * t**2)
+    for l in range(0, lmax + 1, 2):
+        basis = np.polynomial.legendre.Legendre.basis(l)(t)
+        exact = (2 * l + 1) / 2 * (kernel @ (w * basis))
+        assert np.all(np.abs(exact - coeffs[l, :, 0]) <= errors[l, :, 0] + 3e-13)
+    # Compare in an oblique direction by integrating the finite-band density.
+    # The large-kappa constructor uses the analytic limit and needs no extras.
+    fod = FOD.watson(1e12, lmax=lmax)
+    M = np.stack((radius, np.zeros_like(radius), np.zeros_like(radius)), axis=-1)
+    directions = np.array([[0.6, 0.0, 0.8]])
+    factors, bound, walker_bound, order = odfm._odf_factors(
+        M, np.array([0, 0, 1]), directions, fod.coeffs, lmax, np.ones(3), np.ones(3),
+        1e-5, axial_exponent=exponent)
+    ref_nodes, ref_weights = _sphere_rule(64, 128)
+    density = fod.evaluate(ref_nodes)
+    t = directions[0] @ ref_nodes.T
+    transverse = radius * np.sqrt(1 - t**2)
+    # Integrate over azimuth separately to keep the reference independent of J0.
+    azimuth = sum(np.cos(a * transverse) for a in np.cos(phi)) / len(phi)
+    exact = (azimuth * np.exp(-exponent * t**2)) @ (density * ref_weights)
+    error = np.abs(factors[:, 0, 0] - exact)
+    assert order < lmax and bound[0] <= 1e-5
+    assert np.all(error <= walker_bound[:, 0] + 3e-13)
+    assert error.mean() <= bound[0] + 3e-13
+
+
+@pytest.mark.parametrize("estimator", ["axial-orbit", "odf"])
+@pytest.mark.parametrize("declaration", ["permeable", "unstated_wall", "pair_steps", "unstated_steps", "unstated_step_s"])
+def test_free_axial_refuses_undeclared_physics(free_axial_cylinder, estimator, declaration):
+    from copy import deepcopy
+
+    pack = free_axial_cylinder
+    meta = deepcopy(pack.meta)
+    if declaration == "permeable":
+        meta["substrate"]["walls"][0]["permeability"]["in_to_out"] = 1e-5
+    elif declaration == "unstated_wall":
+        del meta["substrate"]["walls"][0]["permeability"]["in_to_out"]
+    elif declaration == "pair_steps":
+        meta["provenance"]["axial_diffusion"]["increment_law"] = "two_lengths"
+    elif declaration == "unstated_step_s":
+        del meta["provenance"]["axial_diffusion"]["step_s"]
+    else:
+        del meta["provenance"]["axial_diffusion"]
+    pack = dr.ReplayPack(pack.arrays, meta)
+    name = "wall 'membrane'.*zero permeability" if declaration in ("permeable", "unstated_wall") else (
+        r"provenance\.axial_diffusion.*independent Gaussian")
+    if declaration == "unstated_step_s":
+        name = r"provenance\.axial_diffusion\.step_s"
+    orientation = FOD.isotropic() if estimator == "odf" else None
+    with pytest.raises(ValueError, match=name):
+        pack.replay(_free_axial_sequence(), estimator=estimator, orientation=orientation,
+                    axial_diffusion=True, tol=None)
+
+
+@pytest.mark.parametrize("estimator", ["axial-orbit", "odf"])
+def test_free_axial_refuses_an_active_field_by_name(estimator):
+    directory = DATA / "axial_diffusion"
+    digest, filename = (directory / "SHA256SUMS").read_text().split()
+    path = directory / filename
+    assert sha256(path.read_bytes()).hexdigest() == digest
+    pack = dr.read_rpk(path, allow_uncertified=True)
+    profile = np.array([0, 0.1, 0.1, -0.1, -0.1, 0, 0])
+    seq = dr.ScannerSequence(G=(profile[:, None] * np.array([1.0, 0.0, 0.0]))[None], dt=0.0005, family="gre")
+    orientation = FOD.isotropic() if estimator == "odf" else None
+    with pytest.raises(ValueError, match="susceptibility-field term"):
+        pack.replay(seq, estimator=estimator, orientation=orientation, axial_diffusion=True,
+                    tissue=dr.Tissue(chi_iso=-1e-7), scanner=7.0, tol=None)

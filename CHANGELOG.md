@@ -5,6 +5,8 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Orbit and orientation-distribution reads can integrate free Gaussian motion along sealed straight fibres inside the angle average.
+
 ### Upgrading from 0.3.5
 
 If you replay saved packs, check composite RF pulses, echo times and the estimator before comparing saved signals.

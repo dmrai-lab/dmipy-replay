@@ -6,6 +6,7 @@ import http.server
 import json
 import re
 import threading
+from hashlib import sha256
 from pathlib import Path
 
 import numpy as np
@@ -124,6 +125,24 @@ def test_a_remote_pack_with_field_modes_replays_as_the_whole_file():
         np.testing.assert_array_equal(np.asarray(remote.replay(seq, tissue=tissue, scanner=7.0)),
                                       np.asarray(whole.replay(seq, tissue=tissue, scanner=7.0)))
         np.testing.assert_array_equal(np.asarray(remote.replay(seq)), np.asarray(whole.replay(seq)))
+
+
+def test_remote_free_axial_odf_matches_the_downloaded_pack():
+    directory = DATA / "free_axial"
+    digest, filename = (directory / "SHA256SUMS").read_text().split()
+    path = directory / filename
+    data = path.read_bytes()
+    assert sha256(data).hexdigest() == digest
+    whole = dr.read_rpk(path, allow_uncertified=True)
+    seq = dr.pgse([[1, 0, 0], [1, 0, 1]], 0.006, 0.02, bvalues=[1e9, 3e9])
+    read = dict(estimator="odf", orientation=dr.FOD.isotropic(), axial_diffusion=True, tol=None)
+    with _serve(data) as (url, _):
+        remote = RemotePack("hf://owner/plan/cylinder.rpk", url=url, revision="rev0", allow_uncertified=True)
+        actual = remote.replay(seq, **read)
+        expected = whole.replay(seq, **read)
+    assert actual.estimator == "odf"
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(actual.se, expected.se)
 
 
 def test_a_hub_prefix_without_rpk_is_not_a_remote_pack():

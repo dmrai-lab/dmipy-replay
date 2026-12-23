@@ -374,7 +374,7 @@ class RemotePack:
         return names, K_read, M_read
 
     def replay(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None, complex_signal=False,
-               tol=PLAN_TOL, K=None, modes=None, estimator="auto"):
+               tol=PLAN_TOL, K=None, modes=None, estimator="auto", axial_diffusion=False):
         """:meth:`ReplayPack.replay` on the tensors the plan reads, fetched by byte range: the same signal, bit for bit, as the
         pack downloaded whole and read at the same ``K`` and ``modes``. The array returned carries the plan
         (``S.plan``), of the whole pack; :attr:`bytes_fetched` is what the file cost so far."""
@@ -387,7 +387,8 @@ class RemotePack:
         field = plan.modes_stored > 0 and self._field_active(tissue, scanner)
         view = self._replay_view(waveform, plan, contact=contact, field=field)
         S = view.replay(waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
-                        complex_signal=complex_signal, K=plan.K, modes=(plan.modes if field else None), estimator=estimator)
+                        complex_signal=complex_signal, K=plan.K, modes=(plan.modes if field else None),
+                        estimator=estimator, axial_diffusion=axial_diffusion)
         return planned(S, plan, estimator=S.estimator, se=S.se)
 
     # ---- the weight column

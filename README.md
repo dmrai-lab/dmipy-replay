@@ -203,8 +203,10 @@ For collinear encodings, pass `axial_diffusion=True` to `pack.replay` with
 The read averages the transverse phase over the azimuth and evaluates free axial diffusion at
 each angle in the average. The pack must declare straight, infinite cylinders parallel to the
 open stored z axis, zero wall permeability, and independent Gaussian axial increments with their
-physics step in `provenance.axial_diffusion`. The joint read requires the susceptibility field to
-be inactive. See the derivation and the angular tail bound in
+physics step in `provenance.axial_diffusion` (`increment_law="independent_gaussian"` and `step_s`).
+The writer can include that record when it generates a walk with those increments. The joint read
+requires the susceptibility field to be inactive. Length and diffusivity views carry the Gaussian
+law to the new size and clock. See the derivation and the angular tail bound in
 [`odf_read`](dmipy_replay/replay/odf_read.py).
 
 A **replay phantom** (`.rph`, RPH.md) is a voxel grid that cites packs: `dmipy_replay.phantom.Phantom.compose(grid,

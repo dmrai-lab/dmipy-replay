@@ -1234,13 +1234,17 @@ class ReplayPack:
         return [float(v) for v in _by_pool_id(spec, values, what)]
 
     def replay(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None, complex_signal=False,
-               tol=PLAN_TOL, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None, estimator="auto"):
+               tol=PLAN_TOL, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None, estimator="auto",
+               axial_diffusion=False):
         """The signal of ``waveform`` on this pack: the gradient always, and every other tier whose inputs are given
         and which the pack carries.
 
         **Estimator.** The default chooses a conditional axial or orientation average where the walk and field
         declarations allow it. Use estimator="naive" for the original read, or request "axial", "axial-orbit",
         "full-orbit" or "odf" explicitly to require that estimator (refused by name where the read does not allow it).
+        With "axial-orbit" or "odf", ``axial_diffusion=True`` averages over the orbit with the Gaussian axial
+        attenuation at each angle. This requires declared impermeable cylinders, independent Gaussian axial
+        increments and their physics step, and an inactive susceptibility field.
         The result names the estimator in ``.estimator``: one name; a tuple with one name per measurement where the rows
         of one sequence were read by different estimators (each row is judged alone: an encoding row that is not
         collinear at the waveform's float32 precision takes no average from, and gives none to, the others); and one
@@ -1312,11 +1316,13 @@ class ReplayPack:
         """
         if estimator not in ("auto", "naive", "axial", "axial-orbit", "full-orbit", "odf"):
             raise ValueError(f"unknown replay estimator {estimator!r}")
+        if axial_diffusion and estimator not in ("axial-orbit", "odf"):
+            raise ValueError("axial_diffusion: use estimator='axial-orbit' or estimator='odf' for the joint average")
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
         if isinstance(waveform, Protocol):                # a multi-TE scheme: each sequence replayed, placed at its rows
             kw = dict(tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
                       complex_signal=complex_signal, tol=tol, K=K, modes=modes, T2_b=T2_b, T1_b=T1_b,
-                      delta_omega_b=delta_omega_b, estimator=estimator)
+                      delta_omega_b=delta_omega_b, estimator=estimator, axial_diffusion=axial_diffusion)
             parts = [self.replay(seq, **kw) for seq in waveform]
             return planned(waveform.scatter(parts), tuple(p.plan for p in parts),
                            estimator=tuple(p.estimator for p in parts), se=waveform.scatter([p.se for p in parts]),
@@ -1325,7 +1331,8 @@ class ReplayPack:
         if view is not self:
             return view.replay(waveform, tissue=tissue, scanner=scanner, orientation=orientation,
                                compartment=compartment, complex_signal=complex_signal, tol=tol, K=K, modes=modes,
-                               T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b, estimator=estimator)
+                               T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b, estimator=estimator,
+                               axial_diffusion=axial_diffusion)
         self._assert_echo_within_walk(waveform)
         from .fod import FOD
 
@@ -1342,9 +1349,10 @@ class ReplayPack:
                        delta_omega_b=delta_omega_b)
         with _host_dither.serving("ReplayPack.replay"):
             if dist is None or (fod is not None and estimator in ("auto", "odf")):
-                P = self._prepare(waveform, read=plan_args, **scalar)
+                P = self._prepare(waveform, read=plan_args,
+                                  axial_diffusion=axial_diffusion and estimator == "axial-orbit", **scalar)
                 chosen = None if estimator == "naive" else self._symmetry_read(
-                    waveform, P, estimator, fod, scalar, plan_args)
+                    waveform, P, estimator, fod, scalar, plan_args, axial_diffusion=axial_diffusion)
                 if chosen is not None and chosen[0] == "rows":
                     return self._replay_by_rows(waveform, chosen[1], estimator, **kw_rows)
                 if chosen is not None:
@@ -1369,13 +1377,18 @@ class ReplayPack:
         return planned(S if complex_signal else np.abs(S), self._full_plan("the pose expansion reads every band and mode"),
                        estimator="pose", se=np.full(S.shape, np.nan))
 
-    def _symmetry_read(self, waveform, P, requested, fod, read, plan_args):
+    def _symmetry_read(self, waveform, P, requested, fod, read, plan_args, *, axial_diffusion):
         """Try the existing scope and symmetry contracts on the prepared scalar read."""
         from . import orbit
 
         automatic = requested == "auto"
         what = "automatic symmetry read" if automatic else requested
         compartment = read["compartment"]
+        step = None
+        if axial_diffusion:
+            if _field_term_active(P):
+                raise ValueError(f"{what}: axial_diffusion requires an inactive susceptibility-field term")
+            step = orbit._axial_step(self.meta, sealed=True)
         try:
             orbit._check_orbit_selection(compartment, read, what)
             sym = orbit.symmetry(self, compartment)
@@ -1393,6 +1406,8 @@ class ReplayPack:
 
         G = P["G_eff_wf"]
         axis = orbit.read_axis(self, sym[1]) if sym[0] == "axial" else None
+        if axial_diffusion and (axis is None or not np.allclose(np.abs(axis), [0, 0, 1], rtol=0, atol=1e-12)):
+            raise ValueError(f"{what}: axial_diffusion requires axial symmetry parallel to stored z")
         if fod is None and axis is not None and requested in ("auto", "axial"):
             provenance = self.meta.get("provenance") or {}
             try_axial = requested == "axial" or (provenance.get("axial_diffusion") is not None and np.any(G[..., 2]))
@@ -1427,21 +1442,31 @@ class ReplayPack:
                 if collinear.all():
                     from .odf_read import _odf_factors
 
-                    M = _directional_phases(P, profile)
+                    exponent = None
+                    phase_read = P
+                    if step is not None:
+                        exponent = orbit._axial_exponent(self.meta, P, waveform, profile[..., None], step=step)
+                        phase_read = dict(P, position_axes=(0, 1))
+                    M = _directional_phases(phase_read, profile)
                     w, _ = self._select(compartment, P["w"], P["norm"], P["w"], P["ch"], P["n_w"])
                     factors, _, _, _ = _odf_factors(M, axis, directions, fod.coeffs, fod.lmax, w, P["ew"],
-                                                     1e-9, pairwise=True)
+                                                     1e-9, pairwise=True, axial_exponent=exponent)
                     return "odf", P, factors * P["voxel"]
             if not automatic:
                 raise ValueError("odf: this read requires a collinear encoding, axial symmetry and no field term")
             return None
 
         if fod is None and axis is not None and requested in ("auto", "axial-orbit"):
+            exponent = None
+            if step is not None:
+                exponent = orbit._axial_exponent(self.meta, P, waveform, P["G_eff_full"][..., 2:3], step=step)
             parallel = (G @ axis)[..., None] * axis
             contrasts = np.concatenate((parallel, G - parallel, np.cross(axis, G)), axis=0)
             fixed, cosine, sine = np.split(_band_phase(dict(P, G_eff_wf=contrasts, projections={})), 3, axis=1)
             field = self._walker_field_phase(P, waveform)
             averaged = orbit._axial_average_blocked(fixed, cosine, sine, field)
+            if exponent is not None:
+                averaged *= np.exp(-exponent)
             averaged *= P["voxel"]
             return "axial-orbit", P, averaged
         if fod is None and sym[0] == "full" and requested in ("auto", "full-orbit"):
