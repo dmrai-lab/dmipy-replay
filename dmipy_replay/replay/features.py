@@ -16,7 +16,8 @@ Some features change WHAT an object's signal is, not only how a route reads it: 
 walkers were removed (``sealed_pore_reuse/1``) or whose sheaths hold reused water (``myelin_water_reuse/1``) gives a
 plausible but incomplete signal when its host walkers are read alone. Such a feature is implemented by ONE route
 (:data:`ROUTE_FEATURES`: the reuse read, :mod:`~dmipy_replay.replay.reuse`), which states it when it opens a header;
-every other route refuses it by name (``feature_not_supported``), naming the route that reads it.
+every other route refuses it by name (``tissue_water_missing``), with the omitted water's share when the header
+states the areas.
 
 A pack whose host positions or field are stored with subtractive dither (``host_dither/1``) or whose field declares
 linked channels (``linked_channels/1``) is read by the ``.rpk`` pack and columnar routes. The time-segment
@@ -25,6 +26,9 @@ layout, phantom and reference-open routes refuse these features by name.
 A pack storing exact weighted-field values in escape sidecars requires
 ``weighted_field_escapes/1``. The pack and columnar routes decode those sidecars. Other
 routes refuse the feature by name."""
+
+from collections import defaultdict
+from fractions import Fraction
 
 REUSE_ROUTE = "reuse"
 PACK_ROUTE = "pack"
@@ -35,6 +39,10 @@ COLUMNAR_REFERENCE_ROUTE = "columnar reference"
 WEIGHTED_FIELD_ESCAPES = "weighted_field_escapes/1"
 #: A positive escape payload was written under the feature declaration contract.
 WEIGHTED_FIELD_ESCAPE_CONTRACT = "weighted_field_escape_contract"
+
+#: The water omitted from the walk and the role of its area record in start_pools.pools.
+_REUSED_WATER = {"sealed_pore_reuse/1": ("sealed-lumen water", "sealed_pore_reused"),
+                 "myelin_water_reuse/1": ("myelin water", "sheath_water_reused")}
 
 #: the routes that implement each feature
 ROUTE_FEATURES = {"sealed_pore_reuse/1": (REUSE_ROUTE,), "myelin_water_reuse/1": (REUSE_ROUTE,),
@@ -53,6 +61,7 @@ REFUSALS = {
     "feature_not_supported": "the header requires a feature this reader does not implement: the object is not read "
                              "without it; read it with a reader that implements every feature it requires",
     "requires_invalid": "the header's requires is not a list of strings (the features a reader must implement)",
+    "tissue_water_missing": "read the object on the reuse route to include this water",
 }
 
 
@@ -70,11 +79,51 @@ class FeatureRefusal(ValueError):
         return type(self), (self.name, self.where, self.detail, self.features)
 
 
+def _water_areas(header):
+    """Return the stated pool water areas by role, or None if the header cannot establish their sum."""
+    starts = header.get("start_pools")
+    pools = starts.get("pools") if isinstance(starts, dict) else None
+    if not isinstance(pools, list) or not pools:
+        return None
+    areas: dict[str, Fraction] = defaultdict(Fraction)
+    try:
+        for pool in pools:
+            role, area = pool["role"], pool["area"]
+            if not isinstance(role, str) or isinstance(area, bool):
+                return None
+            value = Fraction(area)
+            if value < 0:
+                return None
+            areas[role] += value
+    except (KeyError, TypeError, ValueError, ZeroDivisionError, OverflowError):
+        return None
+    return areas
+
+
+def _missing_water_detail(header, missing):
+    areas = _water_areas(header)
+    reused = {role for _, role in _REUSED_WATER.values()}
+    if areas is not None and not any(value > 0 for role, value in areas.items() if role not in reused):
+        areas = None                    # only the missing waters are stated: their sum is not the tissue's water
+    detail = []
+    for feature in missing:
+        water, role = _REUSED_WATER[feature]
+        myelin = role == "sheath_water_reused"
+        total = sum(value for kind, value in (areas or {}).items() if myelin or kind != "sheath_water_reused")
+        if areas is None or role not in areas or not 0 < areas[role] <= total:
+            detail.append(f"{water} is missing, and its share is unavailable from the pool areas in the header")
+        else:
+            scope = "tissue water" if myelin else "tissue water excluding myelin water"
+            detail.append(f"{water} is missing ({float(areas[role] / total):.6%} of {scope})")
+    return ". ".join(detail)
+
+
 def refuse_unsupported_features(header, where, *, route=None):
     """Refuse, by name, the header ``header`` (a dict) of the object or phantom ``where`` if it requires a feature not in
     :data:`SUPPORTED_FEATURES` (``feature_not_supported``, naming every such feature in the order stated and this reader's
-    version), a feature :data:`ROUTE_FEATURES` reserves to a route other than ``route`` (``feature_not_supported`` too,
-    naming the route that reads it), or states a ``requires`` that is not a list of strings (``requires_invalid``).
+    version), a feature :data:`ROUTE_FEATURES` reserves to a route other than ``route`` (``tissue_water_missing`` for
+    reuse, otherwise ``feature_not_supported``, naming the route that reads it), or states a ``requires`` that is not
+    a list of strings (``requires_invalid``).
     ``requires`` absent or ``[]`` passes, and the header is not touched. ``route`` is the opening route's name (None: a
     route that implements no route feature)."""
     if not isinstance(header, dict) or REQUIRES not in header:
@@ -93,9 +142,13 @@ def refuse_unsupported_features(header, where, *, route=None):
     if elsewhere:
         from .. import __version__
         routes = ", ".join(f"{f} by the {' or '.join(ROUTE_FEATURES[f])} read" for f in elsewhere)
-        raise FeatureRefusal("feature_not_supported", where,
-                             f"the header requires {', '.join(elsewhere)}, which dmipy-replay {__version__} implements "
-                             f"on other routes ({routes}): read the object there", elsewhere)
+        detail = (f"the header requires {', '.join(elsewhere)}, which dmipy-replay {__version__} implements "
+                  f"on other routes ({routes}): read the object there")
+        water = [f for f in elsewhere if f in _REUSED_WATER]
+        if water:
+            raise FeatureRefusal("tissue_water_missing", where, f"{_missing_water_detail(header, water)}. {detail}",
+                                 elsewhere)
+        raise FeatureRefusal("feature_not_supported", where, detail, elsewhere)
 
 
 __all__ = ["WEIGHTED_FIELD_ESCAPES", "WEIGHTED_FIELD_ESCAPE_CONTRACT", "COLUMNAR_ROUTE", "PACK_ROUTE", "REFUSALS", "REQUIRES", "REUSE_ROUTE", "ROUTE_FEATURES", "SUPPORTED_FEATURES",
