@@ -666,14 +666,17 @@ def test_offset_train_through_pack_reads(route, count, frequency, duration, peri
                                atol=_splitting_tolerance(events, [field], T1, T2, dt=dt), rtol=0)
 
 
-def test_a_built_sequence_plays_with_half_the_excitation_as_preparation_and_is_refused_without_it(engine):
-    """``SequenceTiming`` centres the excitation on ``t_prep``: at the default 0 it can be built but not played, and the
-    message states the ``t_prep`` that lets it."""
-    from dmipy_replay.acquisition.timing import SequenceTiming
-
-    budget = dict(t_excite=100 * DT, t_refocus=0.0, t_readout_pre_echo=0.0)
-    steps = 400
-    excitation = SequenceTiming(**budget).rf_events(steps * DT)[0]
-    with pytest.raises(ValueError, match=f'state t_prep = {50 * DT:.6g} s or more'):
-        _replay(engine, [excitation], steps)
-    _replay(engine, [SequenceTiming(**budget, t_prep=50 * DT).rf_events(steps * DT)[0]], steps)
+def test_a_spin_echo_moved_as_the_message_says_refocuses_a_static_field(engine):
+    """The excitation at half its length, the 180 and the readout moved by the same time: a spread of static offsets is
+    back in phase at the readout, up to the dephasing inside the finite 90 itself (its effective centre lies 0.137 of
+    its length before the middle). Moving the excitation alone leaves the spread clearly out of phase."""
+    length, half_echo = 100, 300
+    late = length // 2
+    fields = np.linspace(-100.0, 100.0, 9)
+    def spread(refocus, steps):
+        state, _ = _replay(engine, [RFEvent(late * DT, 90.0, duration_s=length * DT), RFEvent(refocus * DT, 180.0)],
+                           steps, fields=fields)
+        m = np.asarray(state)[:, 0] + 1j * np.asarray(state)[:, 1]
+        return abs(m.mean()) / np.abs(m).mean()
+    moved, alone = spread(late + half_echo, late + 2 * half_echo), spread(half_echo, 2 * half_echo)
+    assert moved > 0.99 and alone < 0.95, (moved, alone)

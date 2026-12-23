@@ -77,8 +77,9 @@ the project follows [Semantic Versioning](https://semver.org/).
   and a pulse that begins exactly at 0 play as before, and the replay of a window (`t0` given) is unchanged. Move the
   pulse's centre to half its length to keep it; the values of the pulse it replaces differ, because the reader had
   cut its first half. A sequence built with `SequenceTiming(t_excite=...)` and the default `t_prep = 0` holds such
-  an excitation: it can still be built, drawn and measured, and to replay it state a `t_prep` of at least
-  `t_excite / 2`.
+  an excitation: it can still be built, drawn and measured, but not replayed. A `t_prep` does not help a spin echo
+  yet: the builder keeps the 180 at `TE / 2` and refuses the shifted echo. To replay one, state the schedule with the
+  excitation at `t_excite / 2` and the 180 and the readout moved by the same time.
 - `pack.study(study)` now uses the same estimator as `pack.replay` for each measurement. Values can change when a pack
   declares a symmetry that allows averaging. Pass `estimator="naive"` to request the direct walker mean. The study
   result's `.se` gives the standard error for each tissue, scanner and measurement.
