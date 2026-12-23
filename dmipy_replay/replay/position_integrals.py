@@ -40,7 +40,7 @@ import numpy as np
 
 from dmipy_analytic.constants import GAMMA
 
-from . import codec as _codec
+import dmipy_replay.replay.codec as _codec
 
 
 FEATURE = "position_integrals/2"
@@ -104,10 +104,10 @@ def _entries(record):
         out.append({"kind": item["kind"], "left": left, "right": right, "index": i, "raw": item})
     seen = set()
     for e in out:
-        key = (e["kind"], e["left"], e["right"])
-        if key in seen:
+        signature = (e["kind"], e["left"], e["right"])
+        if signature in seen:
             raise ValueError("position_integrals.entries: entries must be distinct")
-        seen.add(key)
+        seen.add(signature)
     return out
 
 

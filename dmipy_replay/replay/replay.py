@@ -1350,11 +1350,11 @@ class ReplayPack:
             if total <= 0:
                 raise ValueError("position_integrals: the requested compartment has no walkers")
             signal = (ew[:, None] * rows).sum(axis=0) / total
-            plan = {"position_source": _integrals.SOURCE}
+            source_plan = {"position_source": _integrals.SOURCE}
             carried = _integrals.exterior_step_error(self, compartment)
             if carried is not None:
-                plan["exterior_step_error"] = carried
-            return planned(signal if complex_signal else np.abs(signal), plan)
+                source_plan["exterior_step_error"] = carried
+            return planned(signal if complex_signal else np.abs(signal), source_plan)
         if _integrals.only(self.meta):
             raise ValueError("position_integral_lobe_shape: allowed shape is square; this pack stores no sine bands")
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
