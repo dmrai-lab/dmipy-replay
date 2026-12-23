@@ -13,6 +13,8 @@ walk and no GPU::
 Every acquisition is a :class:`ScannerSequence` (replay-pack-spec ACQUISITION.md): build one with the builders, or read
 a Pulseq ``.seq`` with :func:`from_pulseq`.
 """
+from importlib.metadata import PackageNotFoundError as _PackageNotFoundError, version as _version
+
 from .acquisition.scanner_sequence import ScannerSequence, Encoding, Protocol, Prescription
 from .acquisition.rf import B1Pulse, RFEvent, RFSchedule
 from .acquisition.timing import SequenceTiming
@@ -46,7 +48,10 @@ def __getattr__(name):
     from ._moved import refuse
     raise refuse(__name__, name)
 
-__version__ = "0.3.5"
+try:
+    __version__ = _version("dmipy-replay")
+except _PackageNotFoundError:
+    __version__ = "unknown"
 
 __all__ = ["ScannerSequence", "Encoding", "Protocol", "Prescription", "B1Pulse", "RFEvent", "RFSchedule",
            "SequenceTiming", "ScannerLimits", "set_b", "btensor_invariants", "rotate_waveform",

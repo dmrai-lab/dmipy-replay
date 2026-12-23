@@ -11,6 +11,7 @@ header (``check_header``); and a ``.rph`` phantom's header and an embedded pack'
 import json
 import os
 import shutil
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import numpy as np
@@ -36,6 +37,14 @@ MISSING_WATER = r"^tissue_water_missing: "
 INVALID = r"^requires_invalid: "
 ABSENT = object()
 MALFORMED = [FEATURE, [FEATURE, 1], None, {"sealed_pore_reuse": 1}, [[FEATURE]]]
+
+
+def test_runtime_version_matches_installed_distribution():
+    try:
+        expected = version("dmipy-replay")
+    except PackageNotFoundError:
+        expected = "unknown"
+    assert dr.__version__ == expected
 
 
 def _set_requires(value):
