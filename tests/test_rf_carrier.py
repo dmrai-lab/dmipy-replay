@@ -57,20 +57,22 @@ def _expm(A):
     return E
 
 
-def _water_oracle(events, steps, fields, T1=np.inf, T2=np.inf, M0=1.0):
+def _water_oracle(events, steps, fields, T1=np.inf, T2=np.inf, M0=1.0, *, slice_fields=None, dt=DT):
     """Integrate the affine Bloch equation dM/dt = omega(t) x M - diag(1/T2, 1/T2, 1/T1) M + (0, 0, M0/T1).
 
     At fixed field, each midpoint generator is exponentiated on a grid four times
     finer than replay's, as the augmented 4x4 system d[M;1]/dt = [[A, b], [0, 0]] [M;1] with b = (0, 0, M0/T1)
     -- the longitudinal recovery toward the equilibrium M0. The B1 vector turns directly in the water frame.
     """
-    h = DT / 4
+    h = dt / 4
     times = (np.arange(steps * 4) + 0.5) * h
     rf = np.zeros(times.size, dtype=complex)
+    in_pulse = np.zeros(times.size, dtype=bool)
     for event in events:
         start = event.t_s - event.duration_s / 2
         local = times - start
         active = (local >= 0.0) & (local < event.duration_s)
+        in_pulse |= active
         axis = np.deg2rad(event.axis_deg) + 2 * np.pi * event.offset_hz * local[active]
         rf[active] += np.deg2rad(event.flip_deg) / event.duration_s * np.exp(1j * axis)
     generator = np.zeros((times.size, 4, 4))
@@ -79,8 +81,9 @@ def _water_oracle(events, steps, fields, T1=np.inf, T2=np.inf, M0=1.0):
     generator[:, range(3), range(3)] = [-1 / T2, -1 / T2, -1 / T1]
     generator[:, 2, 3] = M0 / T1 if np.isfinite(T1) else 0.0
     out = []
-    for field in fields:
-        generator[:, 0, 1], generator[:, 1, 0] = -2 * np.pi * field, 2 * np.pi * field
+    for i, field in enumerate(fields):
+        hz = field if slice_fields is None else field + slice_fields[i] * in_pulse
+        generator[:, 0, 1], generator[:, 1, 0] = -2 * np.pi * hz, 2 * np.pi * hz
         state = np.array([0.0, 0.0, 1.0, 1.0])
         for evolution in _expm(h * generator):
             state = evolution @ state
@@ -88,14 +91,14 @@ def _water_oracle(events, steps, fields, T1=np.inf, T2=np.inf, M0=1.0):
     return np.array(out).T
 
 
-def _splitting_tolerance(events, fields, T1=np.inf, T2=np.inf):
+def _splitting_tolerance(events, fields, T1=np.inf, T2=np.inf, *, dt=DT):
     # The midpoint rotation splits precession and RF. Bound the double commutator
     # terms by the RF area times dt**2 * (rate**2 + 2*rate*nutation) / 12 per pulse.
     error = FLOAT32_ATOL
     for event in events:
         flip = abs(np.deg2rad(event.flip_deg))
         rate = 2 * np.pi * max(abs(f - event.offset_hz) for f in fields) + 1 / T1 + 1 / T2
-        error += flip * DT**2 * rate * (rate + 2 * flip / event.duration_s) / 12
+        error += flip * dt**2 * rate * (rate + 2 * flip / event.duration_s) / 12
     return error
 
 
@@ -103,6 +106,8 @@ def _splitting_tolerance(events, fields, T1=np.inf, T2=np.inf):
     (2, 500.0, 100, 200, False),   # whole cycles over the pulse and the period
     (2, 500.0, 75, 200, False),    # fractional pulse, whole period
     (3, 500.0, 100, 207, True),    # whole pulse, fractional period, ordinary pulse after offset
+    (4, 1000.0, 50, 100, False),  # whole cycles at 1000 Hz
+    (4, 1000.0, 37, 107, False),  # fractional pulse and period
     (4, 750.0, 75, 207, True),     # fractional pulse and period
 ])
 @pytest.mark.parametrize('flip', [30.0, 60.0, 105.0])
@@ -141,7 +146,7 @@ def test_returns_to_water_frame_at_pulse_end_across_windows(engine):
     events = [pulse, next_pulse]
     fields = [113.0, -113.0]
     state, _ = _replay(engine, events, 48, start=0, fields=fields)
-    # End the second window at the first pulse's end. It alone owns the return.
+    # End the second window at the first pulse's end and check the phase against the water frame.
     state, _ = _replay(engine, events, 37, start=48, fields=fields, M_init=state)
     expected = _water_oracle([pulse], 85, fields)
     np.testing.assert_allclose(state[0], expected, atol=_splitting_tolerance([pulse], fields), rtol=0)
@@ -360,3 +365,165 @@ num_samples 2
     if not slice_select:
         expected = _water_oracle([pulse], seq.n_t - 1, fields)
         np.testing.assert_allclose(state[0], expected, atol=_splitting_tolerance([pulse], fields), rtol=0)
+
+
+@pytest.mark.parametrize('count,offset,length,period', [(2, 500.0, 100, 200), (4, 1000.0, 38, 107)])
+@pytest.mark.parametrize('route', ['slice_offsets', 'waveform', 'binding'])
+def test_carrier_train_with_slice_selection_or_binding(engine, count, offset, length, period, route):
+    events = [_pulse(10 + i * period, length, 60.0, offset, 23 + 31 * i) for i in range(count)]
+    steps = 20 + (count - 1) * period + length
+    T1, T2 = 0.09, 0.025
+    grad = 0.01
+    positions = np.array([0.002, -0.003])
+    slice_fields = GAMMA * grad * positions / (2 * np.pi)
+    if route == 'binding':
+        fields = [113.0, 0.0]
+        edges, _, _ = _bloch_timeline(events, steps + 1, DT)
+        bound = np.broadcast_to([[1.0], [0.0]], (2, edges.size - 1))
+        opts = dict(T1=T1, T2=T2, bound_frac=bound, off_resonance_bound=113.0, T1_bound=T1, T2_bound=T2)
+        expected = _water_oracle(events, steps, fields, T1, T2)
+    else:
+        fields = [0.0, 0.0]
+        opts = dict(T1=T1, T2=T2)
+        if route == 'slice_offsets':
+            opts.update(slice_offsets=positions, slice_gradient=grad)
+        else:
+            G = np.zeros((1, steps + 1, 3))
+            for i in range(count):
+                start = 10 + i * period
+                G[0, start:start + length, 2] = grad
+            opts.update(G=G, z=positions)
+        expected = _water_oracle(events, steps, fields, T1, T2, slice_fields=slice_fields)
+        fields = slice_fields
+    actual, _ = _replay(engine, events, steps, fields=[0.0, 0.0], **opts)
+    np.testing.assert_allclose(actual[0], expected, atol=_splitting_tolerance(events, fields, T1, T2), rtol=0)
+
+
+def test_a_readout_inside_the_second_pulse_is_in_the_water_frame(engine):
+    events = [_pulse(10, 75, 60.0, 500.0), _pulse(130, 38, 60.0, 1000.0, 54.0)]
+    echo = 157
+    fields, T1, T2 = [113.0], 0.09, 0.025
+    reference = _water_oracle(events, echo, fields, T1, T2)[:, 0]
+    state, _ = _replay(engine, events, echo, fields=fields, T1=T1, T2=T2, start=0)
+    _, signals = _replay(engine, events, 190, fields=fields, T1=T1, T2=T2, echo_steps=[echo])
+    expected = reference[0] + 1j * reference[1]
+    tol = _splitting_tolerance(events, fields, T1, T2)
+    assert signals[0, 0] == pytest.approx(expected, abs=tol)
+    np.testing.assert_allclose(state[0, :, 0], reference, atol=tol, rtol=0)
+
+
+@pytest.mark.parametrize('count,frequency,length,period', [(2, 500.0, 100, 200), (4, 1000.0, 38, 107)])
+@pytest.mark.parametrize('relax', [False, True])
+def test_analytic_voxel_plays_the_field_during_the_offset_train(tmp_path, count, frequency, length, period, relax):
+    from dmipy_replay import Tissue
+    from dmipy_replay.phantom import FreeWater
+    from dmipy_replay.replay.phantom import read_rph, write_rph
+
+    path = tmp_path / 'water.rph'
+    T1, T2 = (0.09, 0.025) if relax else (np.inf, np.inf)
+    tissue = Tissue(D=3e-9, T1=T1, T2=T2) if relax else Tissue(D=3e-9)
+    form = FreeWater(m0=1.0, tissue=tissue)
+    write_rph(path, voxel_index=[[0, 0, 0]], substrate_id=[[0]], geometric_fraction=[[1.0]],
+              substrates=[form.to_meta()], grid=dict(shape=(1, 1, 1), voxel_size_m=(1e-3,) * 3),
+              pose_quat=np.array([[[1.0, 0.0, 0.0, 0.0]]]), id='water', license='CC0-1.0', citation='test')
+    phantom = read_rph(path)
+    events = [_pulse(10 + i * period, length, 60.0, frequency, 23 + 31 * i) for i in range(count)]
+    steps, field = 15 + (count - 1) * period + length, 275.0
+    seq = ScannerSequence(G=np.zeros((1, steps + 1, 3)), dt=DT, rf=events)
+    ref = _water_oracle(events, steps, [field], T1, T2)[:, 0]
+    _, signals = phantom.replay_bloch(seq, off_resonance=2 * np.pi * field / GAMMA,
+                                     off_resonance_tolerance=None, complex_signal=True)
+    assert signals[0, 0] == pytest.approx(ref[0] + 1j * ref[1], abs=_splitting_tolerance(events, [field], T1, T2))
+
+
+@pytest.mark.parametrize('count,frequency,length,period', [(2, 500.0, 100, 200), (4, 1000.0, 38, 107)])
+def test_pulseq_offset_train_plays_the_stated_start_phases(engine, count, frequency, length, period):
+    # A native Pulseq train uses the file's block clock and RF delay. Build
+    # the reference schedule directly from the prescribed phases and durations.
+    phase = [23.0 + 31.0 * i for i in range(count)]
+    blocks = "\n".join(f"{i} {period} {i} 0 0 0 0 0" for i in range(1, count + 1))
+    amp = 1 / (6 * length * DT)
+    pulses = "\n".join(
+        f"{i} {amp:.16g} 1 2 3 {length * DT * 5e5:.16g} 0 0 0 {frequency} {np.deg2rad(ax):.16g} s"
+        for i, ax in enumerate(phase, 1)
+    )
+    seq = from_pulseq(f"""[VERSION]
+major 1
+minor 5
+revision 0
+[DEFINITIONS]
+BlockDurationRaster {DT}
+GradientRasterTime {DT}
+RadiofrequencyRasterTime {DT}
+[BLOCKS]
+{blocks}
+[RF]
+{pulses}
+[SHAPES]
+shape_id 1
+num_samples 2
+1
+1
+shape_id 2
+num_samples 2
+0
+0
+shape_id 3
+num_samples 2
+0
+{length}
+""")
+    events = [_pulse(i * period, length, 60.0, frequency, ax) for i, ax in enumerate(phase)]
+    T1, T2, fields = 0.09, 0.025, [113.0]
+    steps = count * period
+    actual, _ = _replay(engine, seq.rf, steps, fields=fields, T1=T1, T2=T2)
+    expected = _water_oracle(events, steps, fields, T1, T2)
+    np.testing.assert_allclose(actual[0], expected, atol=_splitting_tolerance(events, fields, T1, T2), rtol=0)
+
+
+@pytest.mark.parametrize('count,frequency,duration,period', [(2, 500.0, 0.002, 0.004), (4, 1000.0, 0.00075, 0.002125)])
+@pytest.mark.parametrize('route', ['numpy', 'jax', 'walker', 'packed-voxel', 'binding-pack'])
+def test_offset_train_through_pack_reads(route, count, frequency, duration, period, tmp_path):
+    from dmipy_replay import Tissue
+    from dmipy_replay.replay.phantom import read_rph, write_rph
+
+    if route == 'jax':
+        pytest.importorskip('jax')
+    path = Path(__file__).parent / 'data' / 'slab_exchange.rpk'
+    assert sha256(path.read_bytes()).hexdigest() == 'ce8f3ff08d081eb09689bc494b912e02c3ce0f41306e45b8216668bf646f821f'
+    pack = read_rpk(path, allow_uncertified=True).walkers(0, 2)
+    dt = pack.dt
+    events = [RFEvent(4 * dt + i * period + duration / 2, 60.0, axis_deg=23 + 31 * i,
+                      duration_s=duration, offset_hz=frequency) for i in range(count)]
+    steps = int(round(events[-1].window[1] / dt)) + 15
+    seq = ScannerSequence(G=np.zeros((1, steps + 1, 3)), dt=dt, rf=events)
+    field, T1, T2 = 113.0, 0.09, 0.025
+    off = 2 * np.pi * field / GAMMA
+    names = ('extra', 'intra')
+    tissue = Tissue(T1=dict.fromkeys(names, T1), T2=dict.fromkeys(names, T2))
+    if route == 'walker':
+        _, _, got = pack.walker_signals(seq, off_resonance_T=off, tissue=tissue)
+    elif route == 'packed-voxel':
+        phantom_path = tmp_path / 'pack.rph'
+        write_rph(phantom_path, voxel_index=[[0, 0, 0]], substrate_id=[[0]], geometric_fraction=[[1.0]],
+                  substrates=[dict(id='pack', kind='pack', m0=1.0, tissue=dict(T1=[T1] * len(names), T2=[T2] * len(names)))],
+                  grid=dict(shape=(1, 1, 1), voxel_size_m=(1e-3,) * 3),
+                  pose_quat=np.array([[[1.0, 0.0, 0.0, 0.0]]]), id='pack', license='CC0-1.0', citation='test',
+                  embed_packs={0: pack})
+        _, got = read_rph(phantom_path, allow_uncertified=True).replay_bloch(
+            seq, off_resonance=off, off_resonance_tolerance=None, complex_signal=True)
+    elif route == 'binding-pack':
+        from copy import deepcopy
+        from dmipy_replay.replay.replay import ReplayPack
+
+        meta = deepcopy(pack.meta)
+        meta['compression']['channels']['compartment']['columns'].append(dict(name='bound', kind='static'))
+        bound_pack = ReplayPack(dict(pack.arrays, bound_static=np.ones(2, dtype=np.int8)), meta)
+        got = bound_pack.replay_bloch(seq, tissue=tissue, T1_b=T1, T2_b=T2,
+                                      delta_omega_b=2 * np.pi * field, complex_signal=True, per_walker=True)
+    else:
+        got = pack.replay_bloch(seq, backend=route, off_resonance_T=off, tissue=tissue,
+                                complex_signal=True, per_walker=True)
+    ref = _water_oracle(events, steps, [field], T1, T2, dt=dt)[:, 0]
+    np.testing.assert_allclose(got, ref[0] + 1j * ref[1],
+                               atol=_splitting_tolerance(events, [field], T1, T2, dt=dt), rtol=0)
