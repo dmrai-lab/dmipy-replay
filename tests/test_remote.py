@@ -135,7 +135,7 @@ def test_remote_free_axial_odf_matches_the_downloaded_pack():
     assert sha256(data).hexdigest() == digest
     whole = dr.read_rpk(path, allow_uncertified=True)
     seq = dr.pgse([[1, 0, 0], [1, 0, 1]], 0.006, 0.02, bvalues=[1e9, 3e9])
-    read = dict(estimator="odf", orientation=dr.FOD.isotropic(), axial_diffusion=True, tol=None)
+    read = dict(estimator="odf", orientation=dr.FOD.isotropic(), axial_diffusion="free", tol=None)
     with _serve(data) as (url, _):
         remote = RemotePack("hf://owner/plan/cylinder.rpk", url=url, revision="rev0", allow_uncertified=True)
         actual = remote.replay(seq, **read)

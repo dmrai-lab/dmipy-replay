@@ -289,6 +289,137 @@ def _axial_diffusivities(meta):
     return np.asarray(D, float)
 
 
+_FREE = "axial_diffusion='free'"
+
+
+def _free_axial_header(meta):
+    """The header statements that make the free-along-fibre split exact, each refused by name.
+
+    The split replaces the walk's own motion along the fibre by free diffusion in continuous time, which is
+    exact only where the motion along the fibre is unbounded and uninterrupted: straight cylinders without an
+    end, walls that are sealed (zero permeability declared, so a walker never changes pool) and bind no water
+    (``mt_reactivity`` zero declared on both sides -- bound water does not move along the fibre, and how long it
+    stays bound depends on the walk across it), a domain box open along the fibres, and the substrate frame's
+    axis stated as the stored z. A missing value is not a declaration and is refused like a wrong one."""
+    spec = meta.get("substrate") or {}
+    walls = spec.get("walls") or []
+    if not walls:
+        raise ValueError(f"{_FREE}: the pack must declare straight, infinite cylinders parallel to open z")
+    for wall in walls:
+        name = wall.get("name")
+        surface = wall.get("surface") or {}
+        kind = surface.get("kind")
+        if kind != "cylinder":
+            raise ValueError(f"{_FREE}: wall {name!r} is a {kind!r} surface; the split needs straight cylinders "
+                             "(a curved wall does not factor along the fibre)")
+        if surface.get("length") is not None:
+            raise ValueError(f"{_FREE}: wall {name!r} states a length; the split needs cylinders without an end")
+        axis = surface.get("axis")
+        a = np.asarray(axis, np.float64) if axis is not None else np.zeros(3)
+        n = float(np.linalg.norm(a)) if a.shape == (3,) and np.all(np.isfinite(a)) else 0.0
+        if n == 0.0 or abs(abs(a[2] / n) - 1.0) > 1e-9:
+            raise ValueError(f"{_FREE}: wall {name!r} must lie along the stored z axis (a wall across the fibre "
+                             "does not factor)")
+        perm = wall.get("permeability") or {}
+        table = wall.get("permeability_table")
+        for direction in ("in_to_out", "out_to_in"):
+            if perm.get(direction) != 0 or (table is not None
+                                            and np.any(np.asarray(table.get(direction), np.float64) != 0)):
+                raise ValueError(f"{_FREE}: wall {name!r} must declare zero permeability ({direction}); a permeable "
+                                 "wall lets water change pool, and its diffusivity with it")
+        mt = wall.get("mt_reactivity") or {}
+        if any(not isinstance(mt.get(s), (int, float)) or isinstance(mt.get(s), bool) or mt.get(s) != 0
+               for s in ("inside", "outside")):
+            raise ValueError(f"{_FREE}: wall {name!r} must declare mt_reactivity zero on both sides; a wall that "
+                             "binds water (above zero) or leaves it undeclared is refused: bound water does not "
+                             "move along the fibre, and how long it stays bound depends on the walk across it")
+    boundary = (spec.get("domain") or {}).get("boundary")
+    if not isinstance(boundary, list) or len(boundary) != 3 or boundary[2] != "open":
+        raise ValueError(f"{_FREE}: the domain box must be open along the fibres (boundary z 'open')")
+    frame = (spec.get("frame") or {}).get("axis")
+    if frame is None:
+        raise ValueError(f"{_FREE}: the header does not state the substrate frame's axis")
+    fa = np.asarray(frame, np.float64)
+    fn = float(np.linalg.norm(fa)) if fa.shape == (3,) and np.all(np.isfinite(fa)) else 0.0
+    if fn == 0.0 or abs(abs(fa[2] / fn) - 1.0) > 1e-9:
+        raise ValueError(f"{_FREE}: the stated frame axis is not the stored z")
+
+
+def _free_axial_walker_diffusivities(meta, P):
+    """Each walker's diffusivity for the free read: that of the pool it STARTS in, the walls being sealed so it
+    stays there. Per pool :func:`_axial_diffusivities` reads the declaration (a pool with ``D: null`` takes the
+    walk's, a view its changed one); the starting pool comes from the compartment column of the first window the
+    read reaches (a static column's label, an events column's first entry -- the label held from the window's
+    start). A pack with no compartment column is one pool; several pools without the column are refused by name,
+    since a walker's starting pool -- and its D -- would not be known."""
+    D = _axial_diffusivities(meta)
+    if D.size == 0:
+        raise ValueError(f"{_FREE}: the pack declares no pool diffusivity D")
+    columns = (P["ch"].get("compartment") or {}).get("columns") or []
+    column = next((c for c in columns if c["name"] == "comp"), None)
+    n_w = int(P["n_w"])
+    if column is None:
+        if D.size > 1:
+            raise ValueError(f"{_FREE}: the pack declares several pools but no compartment column, so a walker's "
+                             "starting pool -- and its D -- is not known")
+        return np.full(n_w, D[0])
+    from .compression import _occupancy_runs
+
+    seg = P["windows"][0][0]
+    runs = _occupancy_runs(seg.arrays, column)
+    if column["kind"] == "static":
+        labels = np.asarray(runs, np.int64)
+    else:
+        offsets, _t, labels_all, _w = runs
+        if offsets.shape[0] != n_w + 1 or np.any(np.diff(offsets) < 1):
+            raise ValueError(f"{_FREE}: a walker has no compartment event, so its starting pool is not known")
+        labels = np.asarray(labels_all, np.int64)[offsets[:-1]]
+    if labels.shape[0] != n_w or np.any((labels < 0) | (labels >= D.size)):
+        raise ValueError(f"{_FREE}: a compartment label has no declared diffusivity D")
+    return D[labels]
+
+
+def _free_axial_exponent(meta, P, waveform, gradient):
+    """The continuous-time free-diffusion exponent of a scalar gradient profile, per walker and row.
+
+    ``A_w = D_w gamma^2 int q(t)^2 dt`` over the held gradient up to the readout, ``q`` the running moment
+    (without gamma) and ``D_w`` the walker's starting-pool diffusivity (:func:`_free_axial_walker_diffusivities`).
+    The gradient is sample-and-hold, so ``q`` is linear across each sample and the integral over it is EXACT:
+    ``dt/3 (q0^2 + q0 q1 + q1^2)`` per sample. No physics step and no increment declaration is used anywhere:
+    nothing of the walk's own motion along the axis enters, which is what :func:`_free_axial_header` licenses.
+
+    ``gradient`` is ``(n_rows, n_t, 1)`` -- the z component of the effective gradient for the orbit read (its own
+    b already carries the squared axial cosine), the signed scalar profile for the orientation read (the kernel
+    applies the cosine itself). Refused by name: a gradient at or after the readout, and one that does not
+    balance at the readout -- at the precision of the waveform's own gradient type
+    (:func:`~dmipy_replay.acquisition.scanner_sequence.balance_rtol`), not a fixed limit a single-precision
+    waveform cannot meet. Returns ``(n_w, n_rows)``."""
+    from ..acquisition.scanner_sequence import balance_rtol
+
+    G = np.asarray(gradient, np.float64)
+    echo = int(waveform.echo_idx)
+    dt = float(P["dt_wf"])
+    full = P["G_eff_wf"] if P["G_eff_full"] is None else P["G_eff_full"]
+    if np.any(np.asarray(full)[:, echo:]):
+        raise ValueError(f"{_FREE}: the read requires zero gradient at and after the readout")
+    G = G[:, :echo]
+    if not np.any(G):
+        return np.zeros((int(P["n_w"]), G.shape[0]))
+    m = np.sum(G, axis=1)
+    scale = np.sum(np.abs(G), axis=1)
+    limit = balance_rtol(np.asarray(waveform.G).dtype, G.shape[1])
+    if np.any(np.abs(m) > limit * scale):
+        raise ValueError(f"{_FREE}: the axial gradient must balance at the readout (a net moment above "
+                         f"{limit:.2g} of the summed magnitude, the rounding a "
+                         f"{np.dtype(np.asarray(waveform.G).dtype).name} waveform keeps)")
+    q = np.concatenate([np.zeros_like(G[:, :1]), np.cumsum(G, axis=1) * dt], axis=1)
+    q0, q1 = q[:, :-1], q[:, 1:]
+    per_sample = q0 ** 2 + q0 * q1 + q1 ** 2
+    b = (dt / 3.0) * per_sample.sum(axis=tuple(range(1, per_sample.ndim)))
+    D_w = _free_axial_walker_diffusivities(meta, P)
+    return D_w[:, None] * (GAMMA ** 2 * np.asarray(b).reshape(G.shape[0]))[None, :]
+
+
 def _vectors(M, name):
     M = np.asarray(M)
     if not np.issubdtype(M.dtype, np.floating):

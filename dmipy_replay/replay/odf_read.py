@@ -43,17 +43,26 @@ The ensemble value ``sum_w ew_w f_w / sum_w w_w`` inherits
 returned as :attr:`ODFRead.bound`; :attr:`ODFRead.walker_bound` holds the per-walker ``B_w(L)``.
 
 **Free diffusion along the fibre.** For a balanced collinear encoding, let ``q(s)`` be the time integral
-of its signed scalar gradient, including the gyromagnetic ratio. On a physics step of width ``h``,
-the phase uses the step average ``q_bar`` against the linear path's displacement. At axial cosine
-``t`` the independent Gaussian displacement has phase variance ``2 D h (t q_bar)^2``. Multiplying
-the characteristic functions of the steps gives ``exp(-A_w t^2)``, with
-``A_w = sum_steps D h q_bar^2`` (the discrete walk's ``b D`` at unit axial cosine). Averaging the
+of its signed scalar gradient, including the gyromagnetic ratio. Read with ``axial_diffusion="free"``,
+the motion along the fibre is free diffusion in CONTINUOUS time at each walker's starting-pool
+diffusivity ``D_w``: the true part along the fibre replaces the walk's own, and nothing of the walk's
+axial motion or step law is used. The gradient is sample-and-hold, so ``q`` is linear across each
+sample and the exponent integrates EXACTLY over it, ``dt/3 (q0^2 + q0 q1 + q1^2)`` per sample:
+
+    A_w = D_w gamma^2 int q(t)^2 dt        (= b D_w at unit axial cosine)
+
+At axial cosine ``t`` the free displacement has phase variance ``2 A_w t^2``, and averaging the
 transverse phase over its azimuth gives
 
     K_w(t) = exp(-A_w t^2) J0(sqrt(1 - t^2) |M_perp,w|).
 
-A time-scaled view uses its own diffusivity and the original physics step divided by its declared
-clock ratio. A length scale changes the diffusivity of the view and leaves the step duration fixed.
+The split is exact only where the header states it: straight cylinders without an end along the
+stored z, walls sealed (zero permeability declared) and binding no water (``mt_reactivity`` zero
+declared), a domain box open along the fibres, the frame's axis stated as the stored z, and no
+susceptibility-field term in the read. A permeable, finite, curved or across-fibre wall, a binding
+or undeclared one, an unstated axis, a field term and the bound-pool arguments ``T2_b``/``T1_b``/
+``delta_omega_b`` are refused by name. A time-scaled view reads its own changed diffusivity; a
+length scale changes the diffusivity of the view.
 
 Both factors are even. The same Funk--Hecke sum and Cauchy--Schwarz tail bound apply with the
 Legendre coefficients of this kernel. The coefficient projection uses positive Gauss--Legendre

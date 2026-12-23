@@ -516,7 +516,7 @@ def test_free_axial_orbit_matches_matrix_method(free_axial_cylinder, tilt, lobes
     pytest.importorskip("scipy")
     pack = free_axial_cylinder
     seq = _free_axial_sequence(tilt, lobes)
-    got = pack.replay(seq, estimator="axial-orbit", axial_diffusion=True, tol=None)
+    got = pack.replay(seq, estimator="axial-orbit", axial_diffusion="free", tol=None)
     exact, = _matrix_free_axial(pack, seq, np.array([np.sin(np.deg2rad(tilt))]))
     print(f"tilt={tilt}, lobes={lobes}: matrix={exact:.6f}, read={got[0]:.6f}, SE={got.se[0]:.6f}")
     assert got.estimator == "axial-orbit"
@@ -527,7 +527,7 @@ def test_free_axial_orbit_matches_matrix_method(free_axial_cylinder, tilt, lobes
 def test_free_axial_orbit_se_scales_with_the_free_factor(free_axial_cylinder):
     pack = free_axial_cylinder
     angle = np.deg2rad(10)
-    read = dict(estimator="axial-orbit", axial_diffusion=True, tol=None)
+    read = dict(estimator="axial-orbit", axial_diffusion="free", tol=None)
     tilted = pack.replay(_free_axial_sequence(10), **read)
     across = pack.replay(_free_axial_sequence(), **read)
     transverse = pack.replay(_free_axial_sequence(amplitude=0.3 * np.cos(angle)), **read)
@@ -542,7 +542,7 @@ def test_free_axial_watson_matches_matrix_method(free_axial_cylinder, kappa):
     pytest.importorskip("scipy")
     pack = free_axial_cylinder
     seq = _free_axial_sequence()
-    got = pack.replay(seq, orientation=FOD.watson(kappa, lmax=36), estimator="odf", axial_diffusion=True, tol=None)
+    got = pack.replay(seq, orientation=FOD.watson(kappa, lmax=36), estimator="odf", axial_diffusion="free", tol=None)
     # Integrate the matrix signal at each cosine to the gradient. The
     # Watson pole lies perpendicular to the gradient.
     t, w = np.polynomial.legendre.leggauss(64)
@@ -559,9 +559,9 @@ def test_free_axial_watson_matches_matrix_method(free_axial_cylinder, kappa):
 def test_free_axial_watson_limit_matches_one_pose(free_axial_cylinder):
     pack = free_axial_cylinder
     seq = _free_axial_sequence(10)
-    point = pack.replay(seq, estimator="axial-orbit", axial_diffusion=True, tol=None)
+    point = pack.replay(seq, estimator="axial-orbit", axial_diffusion="free", tol=None)
     dispersed = pack.replay(seq, orientation=FOD.watson(1e12, lmax=80), estimator="odf",
-                           axial_diffusion=True, tol=None)
+                           axial_diffusion="free", tol=None)
     np.testing.assert_allclose(dispersed, point, atol=1e-8, rtol=0)
 
 
@@ -574,7 +574,7 @@ def test_free_axial_similarity_views_follow_the_changed_clock(free_axial_cylinde
     seq = _free_axial_sequence(10)
     mapped = dr.ScannerSequence(G=(ratio / clock) * seq.G, dt=clock * seq.dt, family="gre")
     orientation = FOD.isotropic() if estimator == "odf" else None
-    read = dict(estimator=estimator, orientation=orientation, axial_diffusion=True, tol=None)
+    read = dict(estimator=estimator, orientation=orientation, axial_diffusion="free", tol=None)
     got = view.replay(seq, **read)
     expected = pack.replay(mapped, **read)
     np.testing.assert_allclose(got, expected, atol=2e-7, rtol=0)
@@ -619,31 +619,97 @@ def test_free_axial_kernel_has_zero_odd_orders_and_preserves_the_tail_bound():
 
 
 @pytest.mark.parametrize("estimator", ["axial-orbit", "odf"])
-@pytest.mark.parametrize("declaration", ["permeable", "unstated_wall", "pair_steps", "unstated_steps", "unstated_step_s"])
-def test_free_axial_refuses_undeclared_physics(free_axial_cylinder, estimator, declaration):
+@pytest.mark.parametrize("declaration", ["permeable", "unstated_wall", "binding", "unstated_binding",
+                                          "finite", "curved", "across_fibre", "unstated_axis", "axis_not_z"])
+def test_free_axial_refuses_undeclared_geometry(free_axial_cylinder, estimator, declaration):
+    """The free read asks the header for what makes the split exact and refuses by name what breaks it: a
+    permeable wall or an undeclared permeability, a wall that binds water or leaves ``mt_reactivity``
+    undeclared, a finite or curved wall, a wall across the fibre, an unstated frame axis or one that is not
+    the stored z."""
     from copy import deepcopy
 
     pack = free_axial_cylinder
     meta = deepcopy(pack.meta)
+    wall = meta["substrate"]["walls"][0]
+    names = {
+        "permeable": r"wall 'membrane'.*zero permeability",
+        "unstated_wall": r"wall 'membrane'.*zero permeability",
+        "binding": r"wall 'membrane'.*mt_reactivity zero",
+        "unstated_binding": r"wall 'membrane'.*mt_reactivity zero",
+        "finite": r"wall 'membrane' states a length",
+        "curved": r"wall 'membrane' is a 'sphere' surface",
+        "across_fibre": r"wall 'membrane' must lie along the stored z axis",
+        "unstated_axis": r"does not state the substrate frame's axis",
+        "axis_not_z": r"stated frame axis is not the stored z",
+    }
     if declaration == "permeable":
-        meta["substrate"]["walls"][0]["permeability"]["in_to_out"] = 1e-5
+        wall["permeability"]["in_to_out"] = 1e-5
     elif declaration == "unstated_wall":
-        del meta["substrate"]["walls"][0]["permeability"]["in_to_out"]
-    elif declaration == "pair_steps":
+        del wall["permeability"]["in_to_out"]
+    elif declaration == "binding":
+        wall["mt_reactivity"]["inside"] = 0.5
+    elif declaration == "unstated_binding":
+        del wall["mt_reactivity"]
+    elif declaration == "finite":
+        wall["surface"]["length"] = 1e-4
+    elif declaration == "curved":
+        wall["surface"]["kind"] = "sphere"
+    elif declaration == "across_fibre":
+        wall["surface"]["axis"] = [1.0, 0.0, 0.0]
+    elif declaration == "unstated_axis":
+        del meta["substrate"]["frame"]["axis"]
+    else:
+        meta["substrate"]["frame"]["axis"] = [1.0, 0.0, 0.0]
+    pack = dr.ReplayPack(pack.arrays, meta)
+    orientation = FOD.isotropic() if estimator == "odf" else None
+    with pytest.raises(ValueError, match=names[declaration]):
+        pack.replay(_free_axial_sequence(), estimator=estimator, orientation=orientation,
+                    axial_diffusion="free", tol=None)
+
+
+@pytest.mark.parametrize("estimator", ["axial-orbit", "odf"])
+@pytest.mark.parametrize("declaration", ["pair_steps", "unstated_steps", "unstated_step_s"])
+def test_free_axial_asks_no_step_law(free_axial_cylinder, estimator, declaration):
+    """The free read uses nothing of the walk's own motion along the axis, so NO step law is asked of the
+    header: a two-lengths increment law, no law at all and no step are served, and the read is bit for bit
+    the one the declared header gives."""
+    from copy import deepcopy
+
+    pack = free_axial_cylinder
+    seq = _free_axial_sequence()
+    orientation = FOD.isotropic() if estimator == "odf" else None
+    read = dict(estimator=estimator, orientation=orientation, axial_diffusion="free", tol=None)
+    baseline = pack.replay(seq, **read)
+    meta = deepcopy(pack.meta)
+    if declaration == "pair_steps":
         meta["provenance"]["axial_diffusion"]["increment_law"] = "two_lengths"
     elif declaration == "unstated_step_s":
         del meta["provenance"]["axial_diffusion"]["step_s"]
     else:
         del meta["provenance"]["axial_diffusion"]
-    pack = dr.ReplayPack(pack.arrays, meta)
-    name = "wall 'membrane'.*zero permeability" if declaration in ("permeable", "unstated_wall") else (
-        r"provenance\.axial_diffusion.*independent Gaussian")
-    if declaration == "unstated_step_s":
-        name = r"provenance\.axial_diffusion\.step_s"
+    changed = dr.ReplayPack(pack.arrays, meta).replay(seq, **read)
+    np.testing.assert_array_equal(changed, baseline)
+    np.testing.assert_array_equal(changed.se, baseline.se)
+
+
+@pytest.mark.parametrize("estimator", ["axial-orbit", "odf"])
+def test_free_axial_replaces_the_true_knob_and_names_the_choice(free_axial_cylinder, estimator):
+    """``axial_diffusion=True`` is replaced by ``"free"`` in these two estimators and refused by name;
+    ``"free"`` asks for one of them; the bound-pool arguments are refused by name; and the result's plan
+    names the choice."""
+    pack = free_axial_cylinder
+    seq = _free_axial_sequence()
     orientation = FOD.isotropic() if estimator == "odf" else None
-    with pytest.raises(ValueError, match=name):
-        pack.replay(_free_axial_sequence(), estimator=estimator, orientation=orientation,
-                    axial_diffusion=True, tol=None)
+    with pytest.raises(ValueError, match="pass 'free'"):
+        pack.replay(seq, estimator=estimator, orientation=orientation, axial_diffusion=True, tol=None)
+    with pytest.raises(ValueError, match="bound-pool arguments"):
+        pack.replay(seq, estimator=estimator, orientation=orientation, axial_diffusion="free",
+                    T2_b=0.1, tol=None)
+    got = pack.replay(seq, estimator=estimator, orientation=orientation, axial_diffusion="free", tol=None)
+    assert got.estimator == estimator
+    assert "axial_diffusion='free'" in got.plan.estimator_note
+    with pytest.raises(ValueError, match="use estimator='axial-orbit' or estimator='odf'"):
+        pack.replay(seq, estimator="auto", axial_diffusion="free", tol=None)
 
 
 @pytest.mark.parametrize("estimator", ["axial-orbit", "odf"])
@@ -657,5 +723,5 @@ def test_free_axial_refuses_an_active_field_by_name(estimator):
     seq = dr.ScannerSequence(G=(profile[:, None] * np.array([1.0, 0.0, 0.0]))[None], dt=0.0005, family="gre")
     orientation = FOD.isotropic() if estimator == "odf" else None
     with pytest.raises(ValueError, match="susceptibility-field term"):
-        pack.replay(seq, estimator=estimator, orientation=orientation, axial_diffusion=True,
+        pack.replay(seq, estimator=estimator, orientation=orientation, axial_diffusion="free",
                     tissue=dr.Tissue(chi_iso=-1e-7), scanner=7.0, tol=None)
