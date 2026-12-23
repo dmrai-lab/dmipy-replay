@@ -24,7 +24,8 @@ the project follows [Semantic Versioning](https://semver.org/).
   Remove any manual increase to the constructor's requested flip and pass the desired rotation directly.
   The higher peak B1 needed to play that rotation can affect scanner limits. For existing sampled
   waveforms, keep the samples to retain the played pulse and update any declared flip to its signed area.
-  Phase-varying pulses require a declared design flip. `total_nutation_rad` and `total_nutation_deg`
+  Phase-varying pulses require a declared design flip, so `B1Pulse.composite([(90, 0), (180, 90), (90, 0)], ...)`
+  now needs `flip_deg=180`; in 0.3.x it was accepted without one. `total_nutation_rad` and `total_nutation_deg`
   report the integral of the nutation rate.
 
 ### Echo readouts
