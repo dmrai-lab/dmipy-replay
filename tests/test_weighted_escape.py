@@ -27,6 +27,8 @@ EXACT = [123456.789, -2.0 ** -40 / 3.0, 1e300]          # beyond any step's reac
 
 @pytest.fixture(scope="module")
 def pack():
+    ref = json.loads((DATA / "reference.json").read_text())
+    assert sha256((DATA / "g_read.rpk").read_bytes()).hexdigest() == ref["pack_sha256"]
     return read_rpk(DATA / "g_read.rpk")
 
 
@@ -251,14 +253,24 @@ def test_nonfinite_writer_escapes_are_refused_by_name(writer_escape_paths, value
         decode_group(arrays, pack.meta, 1)
 
 
-def test_columnar_route_refuses_the_exact_value_feature(tmp_path):
+def test_columnar_route_refuses_a_requirement_without_exact_values(tmp_path):
     from dmipy_replay.replay.columnar import open_columnar
-    from dmipy_replay.replay.features import FeatureRefusal
 
     (tmp_path / "manifest.json").write_text(json.dumps({"format": "shard_set/1",
                                                        "meta": {"requires": [WEIGHTED_FIELD_ESCAPES]}}))
-    with pytest.raises(FeatureRefusal, match=f"feature_not_supported: .*{WEIGHTED_FIELD_ESCAPES}"):
+    with pytest.raises(WeightedFieldRefused, match="^weighted_field_escape_tensors_missing: "):
         open_columnar(str(tmp_path), allow_uncertified=True)
+
+
+def test_columnar_route_refuses_the_exact_value_feature(writer_columns, monkeypatch):
+    """A reader that only implements the pack route refuses the column manifest."""
+    from dmipy_replay.replay.columnar import open_columnar
+    from dmipy_replay.replay.features import FeatureRefusal, PACK_ROUTE, ROUTE_FEATURES
+
+    _, path = writer_columns
+    monkeypatch.setitem(ROUTE_FEATURES, WEIGHTED_FIELD_ESCAPES, (PACK_ROUTE,))
+    with pytest.raises(FeatureRefusal, match=f"feature_not_supported: .*{WEIGHTED_FIELD_ESCAPES}"):
+        open_columnar(str(path.parent), allow_uncertified=True)
 
 
 
@@ -286,3 +298,248 @@ def test_reference_reader_refuses_legacy_escape_sidecars(writer_escape_paths, mo
     monkeypatch.setattr(RemotePack, "_range", header_range)
     with pytest.raises(FeatureRefusal, match=f"feature_not_supported: .*{WEIGHTED_FIELD_ESCAPES}"):
         RemotePack("hf://test/fixture/pack.rpk", url="https://invalid.example/pack.rpk")
+
+
+def _column_layout(root, pack):
+    """Expose the frozen pack's tensor bytes through the fixed-width column address table."""
+    from dmipy_replay.replay.compression import _per_walker
+
+    columns, sparse = {}, {}
+    root.mkdir()
+    n = pack.n_walkers
+    for name, array in pack.arrays.items():
+        weighted = weighted_field.is_weighted_tensor(name)
+        dense = name.rsplit("/", 1)[-1] == "weighted_field_g0_codes"
+        per_row = dense if weighted else _per_walker(name, pack.arrays)
+        dest = sparse if weighted and not dense else columns
+        payload = array.tobytes()
+        file = name.replace("/", "-") + ".bin"
+        (root / file).write_bytes(payload)
+        col = dict(shape=list(array.shape), dtype=array.dtype.str, per_row=per_row,
+                   file=file, data_offset=0, nbytes=len(payload))
+        if weighted and not name.endswith("_codes"):
+            col["sha256"] = sha256(payload).hexdigest()
+        if name.endswith("_codes"):
+            count = len(array)
+            mid = count // 2
+            stride = array.dtype.itemsize * array.shape[1]
+            col["parts"] = [dict(file=file, rows=[a, b], data_offset=a * stride, nbytes=(b - a) * stride)
+                            for a, b in ((0, mid), (mid, count))]
+        dest[name] = col
+    path = root / "manifest.json"
+    path.write_text(json.dumps(dict(meta=pack.meta, columns=columns, sparse_columns=sparse)))
+    modes = [entry["modes"][1] for entry in pack.meta["compression"]["channels"]["susc_field_basis"]["container"]]
+    grid = pack.meta["fidelity"]["per_voxel"]["grid"]["shape"]
+    spans = [(0, n // 2), (n // 2, n)] if grid[0] > 1 else [(0, n)]
+    rows = [dict(ijk=[i, 0, 0], start=a, end=b) for i, (a, b) in enumerate(spans)]
+    (root / "index.json").write_text(json.dumps(dict(n_rows=n, band_groups=[pack.K], path_groups=modes, rows=rows)))
+    return path
+
+
+def _check_field_rows(pack, view, selected):
+    for window in range(len(descriptor(pack.meta)["windows"])):
+        for group in range(len(descriptor(pack.meta)["groups"])):
+            rows, expected = decode_group(pack.arrays, pack.meta, group, window=window)
+            actual_rows, actual = decode_group(view.arrays, view.meta, group, window=window)
+            wanted = np.flatnonzero(np.isin(selected, rows))
+            np.testing.assert_array_equal(actual_rows, wanted)
+            assert actual.tobytes() == expected[np.searchsorted(rows, selected[wanted])].tobytes()
+
+
+@pytest.fixture
+def writer_columns(writer_escape_paths, tmp_path):
+    pack = read_rpk(writer_escape_paths / "writer-escape-fixture.rpk")
+    return pack, _column_layout(tmp_path / "layout", pack)
+
+
+def test_column_whole_field_matches_the_writer_bytes(writer_columns, writer_escape_paths):
+    from dmipy_replay import open_columnar
+
+    pack, path = writer_columns
+    layout = open_columnar(str(path.parent), allow_uncertified=True)
+    view = layout.view(modes=layout.path_groups[-1])
+    _check_field_rows(pack, view, np.arange(pack.n_walkers))
+    with np.load(writer_escape_paths / "writer-escape-decoded.npz", allow_pickle=False) as expected:
+        for window in range(2):
+            for group in range(2):
+                _, modes = decode_group(view.arrays, view.meta, group, window=window)
+                assert modes.tobytes() == expected[f"w{window}_g{group}"].tobytes()
+
+
+def test_column_selection_uses_the_right_walkers(writer_columns):
+    from dmipy_replay import open_columnar
+
+    pack, path = writer_columns
+    layout = open_columnar(str(path.parent), allow_uncertified=True)
+    ranges = np.array([(23, 35), (3, 5), (17, 18)])
+    selected = np.concatenate([np.arange(a, b) for a, b in ranges])
+    view = layout.view(modes=layout.path_groups[-1], ranges=ranges)
+    _check_field_rows(pack, view, selected)
+    _check_field_rows(pack, view.walkers(2, 8), selected[2:8])
+    outside_sparse = np.setdiff1d(np.arange(pack.n_walkers), pack.arrays["weighted_field_g1_rows"])[0]
+    view = layout.view(modes=layout.path_groups[-1], ranges=[(int(outside_sparse), int(outside_sparse + 1))])
+    _check_field_rows(pack, view, np.array([outside_sparse]))
+    assert WEIGHTED_FIELD_ESCAPES not in view.meta["requires"]
+
+
+def test_a_later_window_does_not_inherit_the_first_windows_exact_list(writer_columns, tmp_path):
+    from dmipy_replay import open_columnar
+
+    pack, _ = writer_columns
+    edited = _escaped(pack, 0, {(0, 0, 0, 0): 0.03})
+    for suffix in ("_escape_index", "_escape_value"):
+        del edited.arrays["s1/weighted_field_g0_codes" + suffix]
+    del descriptor(edited.meta)["windows"][1]["groups"][0]["escapes"]
+    path = _column_layout(tmp_path / "omitted", edited)
+    layout = open_columnar(str(path.parent), allow_uncertified=True)
+    view = layout.view(modes=layout.path_groups[-1])
+    _check_field_rows(edited, view, np.arange(edited.n_walkers))
+    rest = view.window(1).walkers(1, 4)
+    _, actual = decode_group(rest.arrays, rest.meta, 0, window=1)
+    _, expected = decode_group(pack.arrays, pack.meta, 0, window=1)
+    assert actual.tobytes() == expected[1:4].tobytes()
+
+
+def test_address_range_reads_the_selected_group_bytes(writer_columns, monkeypatch):
+    from io import BytesIO
+
+    from dmipy_replay.replay import hub
+
+    pack, path = writer_columns
+    requests = []
+
+    def fixture_file(url):
+        return path.parent / url.rsplit("/", 1)[1]
+
+    def ranged(url, *, headers, commit):
+        assert commit == "pinned"
+        start, stop = map(int, headers["Range"].removeprefix("bytes=").split("-"))
+        requests.append((fixture_file(url).name, start, stop + 1))
+        reply = BytesIO(fixture_file(url).read_bytes()[start:stop + 1])
+        reply.status = 206
+        reply.geturl = lambda: url
+        return reply
+
+    monkeypatch.setattr(hub, "revision_of", lambda repo, revision: "pinned")
+    monkeypatch.setattr(hub, "_get", lambda url, **kw: fixture_file(url).read_bytes())
+    monkeypatch.setattr(hub, "_open", ranged)
+    layout = ReplayPack.open("hf://test/fixture/layout", allow_uncertified=True, workers=1)
+    view = layout.view(modes=layout.path_groups[-1], ranges=[(19, 22)])
+    _check_field_rows(pack, view, np.arange(19, 22))
+    name = "weighted_field_g0_codes"
+    width = pack.arrays[name].shape[1]
+    assert [r for r in requests if r[0] == name + ".bin"] == [
+        (name + ".bin", 19 * width, 20 * width), (name + ".bin", 20 * width, 22 * width)]
+
+
+@pytest.mark.parametrize("fault, refusal", [
+    ("walker", "weighted_field_tensors"),
+    ("mode", "weighted_field_tensors"),
+    ("duplicate", "weighted_field_escape_order"),
+    ("count", "weighted_field_escape_count_mismatch"),
+    ("digest", "weighted_field_escape_digest_mismatch"),
+])
+def test_column_rejects_bad_exact_lists_even_outside_a_selection(writer_columns, fault, refusal):
+    from dmipy_replay import open_columnar
+
+    _, path = writer_columns
+    manifest = json.loads(path.read_text())
+    name = "weighted_field_g1_codes_escape_index"
+    col = manifest["sparse_columns"][name]
+    indices_path = path.parent / col["file"]
+    indices = np.frombuffer(indices_path.read_bytes(), np.int64).reshape(-1, 4).copy()
+    if fault == "walker":
+        indices[-1, 0] = 100
+    elif fault == "mode":
+        indices[-1, 3] = 100
+    elif fault == "duplicate":
+        indices[-1] = indices[-2]
+    elif fault == "count":
+        descriptor(manifest["meta"])["windows"][0]["groups"][1]["escapes"] += 1
+    else:
+        col["sha256"] = "0" * 64
+    if fault in {"walker", "mode", "duplicate"}:
+        data = indices.tobytes()
+        indices_path.write_bytes(data)
+        col["sha256"] = sha256(data).hexdigest()
+    path.write_text(json.dumps(manifest))
+    layout = open_columnar(str(path.parent), allow_uncertified=True)
+    with pytest.raises(WeightedFieldRefused, match=f"^{refusal}: "):
+        layout.view(modes=layout.path_groups[-1], ranges=[(0, 1)])
+
+
+@pytest.mark.parametrize("keep_marker", [True, False])
+def test_column_exact_values_require_the_header_feature(writer_columns, keep_marker):
+    from dmipy_replay import open_columnar
+
+    _, path = writer_columns
+    manifest = json.loads(path.read_text())
+    manifest["meta"]["requires"].remove(WEIGHTED_FIELD_ESCAPES)
+    if not keep_marker:
+        del manifest["meta"][WEIGHTED_FIELD_ESCAPE_CONTRACT]
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(WeightedFieldRefused, match=f"^weighted_field_escape_requirement_missing: .*{WEIGHTED_FIELD_ESCAPES}"):
+        open_columnar(str(path.parent), allow_uncertified=True)
+
+
+def test_column_applies_each_exact_value_once(writer_columns, monkeypatch):
+    from dmipy_replay import open_columnar
+
+    _, path = writer_columns
+    layout = open_columnar(str(path.parent), allow_uncertified=True)
+    view = layout.view(modes=layout.path_groups[-1])
+    applied = []
+    apply = weighted_field._apply_escapes
+
+    def record(values, sentinel, index, exact):
+        applied.extend(map(tuple, index.tolist()))
+        apply(values, sentinel, index, exact)
+
+    monkeypatch.setattr(weighted_field, "_apply_escapes", record)
+    decode_group(view.arrays, view.meta, 1)
+    assert applied == list(map(tuple, view.arrays["weighted_field_g1_codes_escape_index"].tolist()))
+
+
+def test_one_exact_value_changes_only_its_voxel_signal(pack, tmp_path):
+    from dmipy_replay import gre, open_columnar
+    from dmipy_replay.replay.g_read import _columns_phase
+
+    key = (12, 0, 0, 0)  # real component contributes to the xx field
+    escaped = _escaped(pack, 0, {key: 0.03})
+    escaped.meta.update(requires=[WEIGHTED_FIELD_ESCAPES], weighted_field_escape_contract=True)
+    base_path = _column_layout(tmp_path / "base", pack)
+    exact_path = _column_layout(tmp_path / "exact", escaped)
+    base, exact = (open_columnar(str(path.parent), allow_uncertified=True) for path in (base_path, exact_path))
+    modes = exact.path_groups[-1]
+    whole = exact.view(modes=modes)
+    assert decode_group(whole.arrays, whole.meta, 0)[1][key] == 0.03
+    _check_field_rows(pack, base.view(modes=modes), np.arange(pack.n_walkers))
+    _check_field_rows(escaped, whole, np.arange(pack.n_walkers))
+
+    waveform = gre(pack.T_window, n_t=101)
+    prepared = dict(read_gate=np.ones((1, 101)), windows=[(None, 0.0, pack.T_window)],
+                    chi_aniso=None, b0_dir=np.array([1., 0., 0.]), B0=7., chi_iso=1e-6)
+
+    def signal(view):
+        _, phase = _columns_phase(view, prepared, waveform, 0, 1.)
+        return np.mean(np.exp(1j * phase))
+
+    before, after, expected = [], [], []
+    for row in exact.index["rows"]:
+        a, b = row["start"], row["end"]
+        voxel = [row["ijk"]]
+        before.append(signal(base.view(modes=modes, voxels=voxel)))
+        selected = exact.view(modes=modes, voxels=voxel)
+        _check_field_rows(escaped, selected, np.arange(a, b))
+        after.append(signal(selected))
+        _, phase = _columns_phase(escaped, prepared, waveform, 0, 1.)
+        expected.append(np.mean(np.exp(1j * phase[a:b])))
+    assert np.asarray(after).tobytes() == np.asarray(expected).tobytes()
+    np.testing.assert_array_equal(np.asarray(before) != np.asarray(after), [True, False])
+
+    # The same two voxel blocks, read apart and merged into one view.
+    parts = list(exact.iter_views(chunk_rows=1, modes=modes))
+    merged = exact.view(modes=modes, ranges=[(r["start"], r["end"]) for r in exact.index["rows"]])
+    for group in (0, 1):
+        decoded = [decode_group(p.arrays, p.meta, group)[1] for p in parts]
+        assert np.concatenate(decoded).tobytes() == decode_group(merged.arrays, merged.meta, group)[1].tobytes()

@@ -475,8 +475,10 @@ class ColumnarPack:
         refuse_unsupported_format(m, uri)                       # before the meta, and outside allow_uncertified's try
         self.meta = m["meta"]
         refuse_unsupported_features(self.meta, uri, route=route)
-        from .weighted_field import check_escape_requirement
-        check_escape_requirement(self.meta, m.get("columns", {}) | m.get("sparse_columns", {}), unsupported_route=uri)
+        from .weighted_field import check_escape_requirement, is_weighted_tensor
+        columns = m.get("columns", {}) | m.get("sparse_columns", {})
+        check_escape_requirement(self.meta, columns, columnar=True)
+        self._weighted_columns = {name: col for name, col in columns.items() if is_weighted_tensor(name)}
         self._manifest_sha256 = hashlib.sha256(manifest.encode("utf-8")).hexdigest()
         try:                                                    # certified: the header passes the refusal itself
             _admit_object_fidelity(self.meta, uri, m.get("format"))
@@ -790,7 +792,7 @@ class ColumnarPack:
         n_b = len([g for g in self.band_groups if g <= K]); n_m = len([g for g in self.path_groups if g <= M]) if M else 0
         names = []
         for n, c in self.columns.items():
-            if not c["per_row"]:
+            if not c["per_row"] or n in self._weighted_columns:
                 continue
             _, _, base = n.rpartition("/")
             mb = re.fullmatch(r"pos_[xyz]_b(\d+)(?:u\d+)?", base)
@@ -863,6 +865,8 @@ class ColumnarPack:
         dt = np.dtype(c["dtype"]); shape = c["shape"]; parts = self._parts(c)
         if not c["per_row"]:
             p = parts[0]
+            if shape and shape[0] == 0:
+                return [], dt, shape, []
             return [(p["file"], p["data_offset"], p["nbytes"])], dt, shape, [None]
         rowbytes = int(np.prod(shape[1:], dtype=np.int64)) * dt.itemsize
         jobs, rs = [], []
@@ -1022,6 +1026,7 @@ class ColumnarPack:
             for name in recs:
                 col = self.columns[name]; dt = np.dtype(col["dtype"]); tail = tuple(col["shape"][1:])
                 records[name] = np.frombuffer(b"".join(got.get(name, [])), dt).reshape((-1,) + tail)
+        keep = None
         if keep_pools is not None:
             keep = np.isin(np.asarray(arrays[POOL_KEY]).astype(np.int64), keep_pools)
             for n in per_row:
@@ -1036,14 +1041,59 @@ class ColumnarPack:
             off_dt = np.dtype(self.columns[recs[0]].get("offsets_dtype", "int64"))
             arrays[c + "_events_offsets"] = np.r_[0, np.cumsum(counts[c])].astype(off_dt)
         arrays.update(records)
+        return keep
 
     # ---- views
-    def view(self, *, K=None, modes=0, voxels=None, pools=None, contact=False, relaxation=True, ranges=None):
+    def _attach_weighted_field(self, arrays, meta, ranges, keep):
+        from .weighted_field import WeightedFieldRefused, select_rows
+
+        columns = self._weighted_columns
+        plans = {}
+        for name, col in columns.items():
+            if name.endswith("_codes"):
+                continue
+            if "parts" in col and all(p["rows"] is not None for p in col["parts"]):
+                col = dict(col, per_row=True)
+            plans[name] = self._plain_jobs(col, [(0, col["shape"][0])] if col["shape"] else [])
+        raws = iter(self.src.read_many([job for plan in plans.values() for job in plan[0]]))
+        tables = {}
+        for name, (jobs, dtype, shape, spans) in plans.items():
+            payloads = [next(raws) for _ in jobs]
+            if "sha256" in columns[name]:
+                digest = hashlib.sha256()
+                for payload in payloads:
+                    digest.update(payload)
+                if digest.hexdigest() != columns[name]["sha256"]:
+                    raise WeightedFieldRefused("weighted_field_escape_digest_mismatch",
+                                               f"{self.uri}: {name} differs from its manifest sha256")
+            try:
+                tables[name] = self._decode_plain(jobs, dtype, shape, spans, iter(payloads))
+            except ValueError as error:
+                raise WeightedFieldRefused("weighted_field_tensors", f"{self.uri}: {name}: {error}") from error
+
+        def read_codes(name, count, rows):
+            col = columns.get(name)
+            if col is None or not col["shape"] or col["shape"][0] != count:
+                raise WeightedFieldRefused("weighted_field_tensors",
+                                           f"{self.uri}: {name} must hold {count} group rows")
+            parts = [dict(p, rows=[0, count]) if p["rows"] is None else p for p in self._parts(col)]
+            picks = np.split(rows, np.flatnonzero(np.diff(rows) != 1) + 1)
+            spans = [(int(p[0]), int(p[-1]) + 1) for p in picks if p.size]
+            jobs, dtype, shape, pieces = self._plain_jobs(dict(col, per_row=True, parts=parts), spans)
+            return self._decode_plain(jobs, dtype, shape, pieces, iter(self.src.read_many(jobs)))
+
+        row_ranges = [np.arange(start, stop) for start, stop in ranges]
+        selected = np.concatenate(row_ranges) if row_ranges else np.empty(0, np.intp)
+        arrays.update(select_rows(tables, meta, selected if keep is None else selected[keep], self.n_rows, read_codes))
+
+    def view(self, *, K=None, modes=0, voxels=None, pools=None, contact=False, relaxation=True, ranges=None,
+             _weighted_field=True):
         """A :class:`~dmipy_replay.replay.replay.ReplayPack` of the rows and bands asked for: ``K`` bands (rounded up to a stored group; the
         pack's K when None), ``modes`` field modes (0: the field tier left out), the contact tier with ``contact``.
         ``pools`` keeps those pools' rows: by the index where its rows state a pool, else by the per-row
         ``comp_static`` column over the voxels' rows (every row of the voxels is then read). Every events stream
-        (RPK.md 9.5.7) is the records of the rows read and their ``<c>_events_offsets`` from 0, as a pack holds them."""
+        (RPK.md 9.5.7) is the records of the rows read and their ``<c>_events_offsets`` from 0, as a pack holds them.
+        A field view also carries the selected rows of the weighted field, in its stored mode groups."""
         if pools is not None and ranges is not None:
             refuse_per_pool_read(self.meta)
         ranges_given = ranges
@@ -1052,6 +1102,7 @@ class ColumnarPack:
         K_read = next((g for g in self.band_groups if g >= K), self.band_groups[-1])
         M_read = 0 if not modes else next((g for g in self.path_groups if g >= modes), self.path_groups[-1])
         tables = [n for n, c in self.columns.items() if not c["per_row"] and "count" not in c
+                  and n not in self._weighted_columns
                   and (contact or not n.rsplit("/", 1)[-1].startswith("blt_"))
                   and (M_read or n.rsplit("/", 1)[-1] != "susc_path_scale")
                   and (self._origins is None or n != self._origins.name)]
@@ -1075,7 +1126,14 @@ class ColumnarPack:
                                   if re.fullmatch(r"s\d+/pos_x(?:_ends)?", name)})
         if self._origins is not None:
             per_row += self._origins.attach(self, arrays, comp, ranges, prefixes, M_read)
-        self._attach_events(arrays, ranges, keep_pools, per_row)
+        keep = self._attach_events(arrays, ranges, keep_pools, per_row)
+        if self._weighted_columns:
+            from .weighted_field import CHANNEL, clear_escape_requirement
+            if M_read and _weighted_field:
+                self._attach_weighted_field(arrays, meta, ranges, keep)
+            else:
+                comp["channels"].pop(CHANNEL, None)
+                clear_escape_requirement(meta)
         for prefix in prefixes:
             step = prefix + "pos_band_scale"
             if step in arrays:
@@ -1274,7 +1332,7 @@ class ColumnarPack:
         groups = self._image_groups(voxels, chunk_rows=chunk_rows, memory_budget_bytes=memory_budget_bytes,
                                     plan=plan, n_meas=n_meas, max_meas=max_meas, backend=backend)
         for pk, group in self._iter_indexed_views(groups, image_units=True, K=plan["K"], modes=plan["modes"],
-                                                  contact=plan["contact"]):
+                                                  contact=plan["contact"], _weighted_field=False):
             start = 0
             for unit in group:
                 end = start + sum(row["end"] - row["start"] for row in unit)

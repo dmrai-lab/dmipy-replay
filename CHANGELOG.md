@@ -5,6 +5,9 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Columnar field views now preserve declared exact weighted-field values across walker, voxel and byte-range
+  selections, using the same decoder as replay packs.
+
 ### RF flip calibration
 
 - `B1Pulse.windowed_sinc` now scales the signed area of the envelope. Negative side lobes undo part of

@@ -551,7 +551,9 @@ class ReplayPack:
             from .remote import RemotePack
             return RemotePack(uri, allow_uncertified=allow_uncertified, revision=revision)
         from .columnar import open_columnar
-        return open_columnar(uri, workers=workers, allow_uncertified=allow_uncertified, route=None, revision=revision)
+        from .features import COLUMNAR_REFERENCE_ROUTE
+        return open_columnar(uri, workers=workers, allow_uncertified=allow_uncertified,
+                             route=COLUMNAR_REFERENCE_ROUTE, revision=revision)
 
     #: the per-voxel limit the certificate PROMISES for this pack's weighted reads
     #: (:class:`~dmipy_replay.replay.weights.reader.CertificateLimit`): a view of a certified columnar object carries
@@ -744,6 +746,9 @@ class ReplayPack:
         if not own:
             raise IndexError(f"window {i}: the pack stores no tensors under {p!r}")
         per_window = {k[3:] for k in arrays if k.startswith("s1/")}
+        from .weighted_field import is_weighted_tensor
+        per_window.update(name + suffix for name in tuple(per_window) if is_weighted_tensor(name) and name.endswith("_codes")
+                          for suffix in ("_escape_index", "_escape_value"))
         shared = {k: v for k, v in arrays.items() if "/" not in k and k not in per_window}
         return dict(shared, **own)
 
@@ -2734,10 +2739,30 @@ class ReplayPack:
         """Walkers ``start:stop`` as a pack of their own (:func:`~dmipy_replay.replay.compression.walker_rows`): the same
         metadata, ``walk_params.n_walkers`` theirs, every walker-leading tensor a view of this pack's rows and the
         tables whole. A per-walker quantity read from it is that of the same walkers read from the whole pack."""
+        from copy import deepcopy
+
         from .compression import position_shape, walker_rows
-        arrays = walker_rows(self.arrays, start, stop)
+        from .weighted_field import CHANNEL, WeightedFieldRefused, descriptor, ordinary_tensors, select_rows
+
+        ordinary = ordinary_tensors(self.arrays)
+        arrays = walker_rows(ordinary, start, stop)
         wp = dict(self.meta.get("walk_params") or {}, n_walkers=position_shape(arrays)[0])
-        out = type(self)(arrays, dict(self.meta, walk_params=wp), source=self.source)
+        meta = dict(self.meta, walk_params=wp)
+        if ordinary is not self.arrays:
+            meta["compression"] = dict(meta["compression"], channels=dict(meta["compression"]["channels"]))
+            meta["compression"]["channels"][CHANNEL] = deepcopy(descriptor(meta))
+            if "requires" in meta:
+                meta["requires"] = list(meta["requires"])
+
+            def read_codes(name, count, rows):
+                payload = np.asarray(self.arrays.get(name))
+                if payload.ndim == 0 or payload.shape[0] != count:
+                    raise WeightedFieldRefused("weighted_field_tensors", f"{name} must hold {count} group rows")
+                return payload[rows]
+
+            selected = np.arange(max(0, int(start)), min(self.n_walkers, int(stop)))
+            arrays.update(select_rows(self.arrays, meta, selected, self.n_walkers, read_codes))
+        out = type(self)(arrays, meta, source=self.source)
         out.certificate_limit = self.certificate_limit
         if self._column_tensors:                                       # a walker prefix carries the column's prefix
             out._column_tensors = self._column_tensors

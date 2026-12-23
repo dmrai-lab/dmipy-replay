@@ -364,17 +364,22 @@ def group_columns(meta):
 
 # ---- the decode -------------------------------------------------------------------------------------------------
 
-def counter_rows(channel):
-    """``(walker indices, seeds)`` uint64 of the dense rows in stored order, from ``ordinary_counter_runs`` (``[seed,
-    first walker, count]`` runs)."""
+def _counter_runs(channel):
     runs = channel.get("ordinary_counter_runs")
     if not isinstance(runs, list):
         raise WeightedFieldRefused("weighted_field_tensors", "a dense group needs ordinary_counter_runs")
-    if not runs:
-        return np.empty(0, np.uint64), np.empty(0, np.uint64)
     if any(len(r) != 3 or not all(type(v) is int for v in r) or not 0 <= r[0] <= int(_M64) or r[1] < 0 or r[2] <= 0
            or r[1] + r[2] > 2 ** 64 for r in runs):
         raise WeightedFieldRefused("weighted_field_tensors", "ordinary_counter_runs are not [seed, first, count] runs")
+    return runs
+
+
+def counter_rows(channel):
+    """``(walker indices, seeds)`` uint64 of the dense rows in stored order, from ``ordinary_counter_runs`` (``[seed,
+    first walker, count]`` runs)."""
+    runs = _counter_runs(channel)
+    if not runs:
+        return np.empty(0, np.uint64), np.empty(0, np.uint64)
     seeds, first, counts = np.asarray(runs, np.uint64).T
     counts = counts.astype(np.intp)
     starts = np.cumsum(counts, dtype=np.uint64) - counts.astype(np.uint64)
@@ -410,15 +415,6 @@ def _name(group, field):
     return f"{CHANNEL}_g{int(group)}_{field}"
 
 
-def _window_tensor(arrays, window, name):
-    """Window ``window``'s tensor ``name``: under ``s{window}/`` for a later window of a whole pack, else unprefixed
-    (window 0, or the arrays of one window's view)."""
-    prefixed = f"s{int(window)}/{name}"
-    if int(window) > 0 and prefixed in arrays:
-        return arrays[prefixed]
-    return arrays[name]
-
-
 def group_rows(arrays, channel, group):
     """``(rows, walker indices, seeds, keys)`` of group ``group``: the ordinary row of each stored code row, the walker
     index and seed its dither counts from, and (a sparse group) its two-word uint32 keys, ``None`` for a dense group.
@@ -441,17 +437,18 @@ def group_rows(arrays, channel, group):
     return rows.astype(np.int64), indices.astype(np.uint64), seeds.astype(np.uint64), keys
 
 
-def check_escape_requirement(meta, tensors, *, unsupported_route=None, window_view=False):
+def check_escape_requirement(meta, tensors, *, unsupported_route=None, window_view=False, columnar=False):
     """Check that the header and tensor directory agree about escape storage.
 
     Legacy packs have no contract marker. Their exact values are checked by the
     decoder. A route without sidecar support refuses their nonempty tensors.
+    A column layout with nonempty sidecars always requires the feature.
     A one-window view of an admitted pack can omit escapes in other windows.
     """
     required = WEIGHTED_FIELD_ESCAPES in (meta.get(REQUIRES) or ())
     if WEIGHTED_FIELD_ESCAPE_CONTRACT in meta and not required:
         raise WeightedFieldRefused("weighted_field_escape_requirement_missing", f"requires must name {WEIGHTED_FIELD_ESCAPES}")
-    if not required and unsupported_route is None:
+    if not required and unsupported_route is None and not columnar:
         return
 
     def names(suffix):
@@ -469,6 +466,8 @@ def check_escape_requirement(meta, tensors, *, unsupported_route=None, window_vi
         return bool(len(shape) and shape[0])
 
     positive = any(nonempty(name) for name in (*indices.values(), *values.values()))
+    if columnar and positive and not required:
+        raise WeightedFieldRefused("weighted_field_escape_requirement_missing", f"requires must name {WEIGHTED_FIELD_ESCAPES}")
     if required:
         channel = descriptor(meta)
         windows = channel["windows"] if channel is not None else []
@@ -486,6 +485,82 @@ def check_escape_requirement(meta, tensors, *, unsupported_route=None, window_vi
     if unsupported_route is not None and positive:
         raise FeatureRefusal("feature_not_supported", unsupported_route,
                              f"the route cannot read {WEIGHTED_FIELD_ESCAPES}", (WEIGHTED_FIELD_ESCAPES,))
+
+
+def clear_escape_requirement(meta):
+    """Drop the stored-object requirement from an in-memory view with no exact values."""
+    meta.pop(WEIGHTED_FIELD_ESCAPE_CONTRACT, None)
+    if WEIGHTED_FIELD_ESCAPES in (meta.get(REQUIRES) or ()):
+        meta[REQUIRES].remove(WEIGHTED_FIELD_ESCAPES)
+
+
+def select_rows(arrays, meta, selected, n_walkers, read_codes):
+    """Attach the weighted tensors of selected ordinary rows, rebased to the view's row order.
+
+    Validate each original exact-value list before projecting it, including entries outside the selection.
+    ``read_codes(name, count, rows)`` gathers only the requested group rows, in view order.
+    """
+    channel = descriptor(meta)
+    out = {}
+    counter_runs: list[list[int]] = []
+    has_escapes = False
+    windows = list(enumerate(channel["windows"][:meta.get("windows_present")]))
+    cut = ((meta.get("provenance") or {}).get("window") or {})
+    if "index" in cut:
+        windows = [(0, channel["windows"][cut["index"]])]
+    for group, layout in enumerate(_groups(channel)):
+        if layout["dense"]:
+            runs = _counter_runs(channel)
+            edges = np.cumsum([0, *(count for _, _, count in runs)], dtype=np.int64)
+            count = int(edges[-1])
+            if count != n_walkers:
+                raise WeightedFieldRefused("weighted_field_tensors",
+                                           f"group {group}: {count} dense group rows for {n_walkers} walkers")
+            pick = selected
+            owners = np.searchsorted(edges[1:], pick, side="right")
+            breaks = np.flatnonzero((np.diff(pick) != 1) | (np.diff(owners) != 0)) + 1
+            counter_runs = []
+            for part in np.split(np.arange(len(pick)), breaks):
+                if part.size:
+                    i = owners[part[0]]
+                    seed, first, _ = runs[i]
+                    counter_runs.append([seed, first + int(pick[part[0]] - edges[i]), len(part)])
+        else:
+            rows, indices, seeds, keys = group_rows(arrays, channel, group)
+            count = len(rows)
+            if count and rows[-1] >= n_walkers:
+                raise WeightedFieldRefused("weighted_field_tensors",
+                                           f"group {group}: a group row lies outside the {n_walkers} walkers")
+            found = np.searchsorted(rows, selected)
+            take = np.flatnonzero(found < count)
+            take = take[rows[found[take]] == selected[take]]
+            pick = found[take]
+            for name, values in zip(("rows", "indices", "seeds", "keys"), (take, indices[pick], seeds[pick], keys[pick])):
+                out[_name(group, name)] = values
+        for window, win in windows:
+            record = win["groups"][group]
+            name = _name(group, "codes")
+            name = f"s{window}/{name}" if window else name
+            shape = (count, len(layout["columns"]), 2, win["K"])
+            escape_index, escape_value = _escape_list(arrays, record, name, shape)
+            out[name] = read_codes(name, count, pick)
+            start = np.searchsorted(escape_index[:, 0], pick)
+            stop = np.searchsorted(escape_index[:, 0], pick, side="right")
+            matched = np.repeat(np.arange(len(pick)), stop - start)
+            if matched.size or "escapes" in record:
+                spans = [np.arange(a, b) for a, b in zip(start[stop > start], stop[stop > start])]
+                exact = np.concatenate(spans) if spans else np.empty(0, dtype=np.intp)
+                index = escape_index[exact]
+                index[:, 0] = matched
+                out[name + "_escape_index"] = index
+                out[name + "_escape_value"] = escape_value[exact]
+                has_escapes |= bool(matched.size)
+            if "escapes" in record:
+                record["escapes"] = len(matched)
+    channel["ordinary_counter_runs"] = counter_runs
+    if not has_escapes:
+        clear_escape_requirement(meta)
+    return out
 
 
 def decode_group(arrays, meta, group, *, window=0):
@@ -516,8 +591,12 @@ def decode_group(arrays, meta, group, *, window=0):
     Cg = len(columns)
     if int(record["C"]) != Cg or int(record["K"]) != K:
         raise WeightedFieldRefused("weighted_field_tensors", f"group {group}: the code record is not ({Cg}, {K})")
+    name = _name(group, "codes")
+    prefixed = f"s{int(window)}/{name}"
+    if window and prefixed in arrays:
+        name = prefixed
     try:
-        payload = np.asarray(_window_tensor(arrays, window, _name(group, "codes")))
+        payload = np.asarray(arrays[name])
     except KeyError:
         raise WeightedFieldRefused("weighted_field_tensors",
                                    f"window {window} stores no codes of group {group}") from None
@@ -526,7 +605,7 @@ def decode_group(arrays, meta, group, *, window=0):
         raise WeightedFieldRefused("weighted_field_tensors",
                                    f"group {group}: codes {payload.shape} {payload.dtype} are not "
                                    f"({len(rows)}, {_code_bytes(bits, Cg)}) uint8")
-    escape_index, escape_value = _escape_list(arrays, record, window, group, (len(rows), Cg, 2, K))
+    escape_index, escape_value = _escape_list(arrays, record, name, (len(rows), Cg, 2, K))
     out = np.empty((len(rows), Cg, 2, K), np.float64)
     sentinel = np.zeros((len(rows), Cg, 2, K), bool)
     for modes, depth, offset in _code_ranges(bits, Cg):
@@ -543,35 +622,34 @@ def decode_group(arrays, meta, group, *, window=0):
     return rows, decoded
 
 
-def _escape_list(arrays, record, window, group, shape):
-    """``(index, value)`` of the escape list stored beside group ``group``'s code tensor in window ``window``, checked
+def _escape_list(arrays, record, name, shape):
+    """``(index, value)`` of the escape list stored beside code tensor ``name``, checked
     against the record's ``escapes`` count and for ascending, duplicate-free keys inside ``shape`` (the code tensor's
     ``(n, C_g, 2, K)``). A record without ``escapes`` (an older shard) states 0 and stores no escape tensors."""
     stated = record["escapes"] if "escapes" in record else 0   # lab: fallback-ok an older shard has no escape list
     if not _integer(stated) or stated < 0:
-        raise WeightedFieldRefused("weighted_field_tensors", f"group {group}: escapes {stated!r} is not a count")
-    base = _name(group, "codes")
-    tensors = []
-    for suffix in ("_escape_index", "_escape_value"):
-        try:
-            tensors.append(np.asarray(_window_tensor(arrays, window, base + suffix)))
-        except KeyError:
-            tensors.append(None)                                # absent: an empty list, as an older shard's
-    index, value = tensors
+        raise WeightedFieldRefused("weighted_field_tensors", f"{name}: escapes {stated!r} is not a count")
+    index = arrays.get(name + "_escape_index")
+    value = arrays.get(name + "_escape_value")
     if (index is None) != (value is None):
         raise WeightedFieldRefused("weighted_field_tensors",
-                                   f"window {window} group {group} stores one of the two escape tensors only")
+                                   f"{name} stores one of the two escape tensors only")
     if index is None:
         index, value = np.empty((0, 4), np.int64), np.empty(0, np.float64)
+    else:
+        index, value = np.asarray(index), np.asarray(value)
     if index.ndim != 2 or index.shape[1:] != (4,) or index.dtype != np.int64 or value.shape != index.shape[:1] \
             or value.dtype != np.float64:
         raise WeightedFieldRefused("weighted_field_tensors",
-                                   f"group {group}: the escape tensors {index.shape} {index.dtype}, {value.shape} "
+                                   f"{name}: the escape tensors {index.shape} {index.dtype}, {value.shape} "
                                    f"{value.dtype} are not (E, 4) int64 and (E,) float64")
     if len(index) != stated:
         raise WeightedFieldRefused("weighted_field_escape_count_mismatch",
-                                   f"group {group}: the descriptor states {stated} escapes, the tensors hold "
+                                   f"{name}: the descriptor states {stated} escapes, the tensors hold "
                                    f"{len(index)}")
+    if len(index) and (np.any(index < 0) or np.any(index >= np.asarray(shape))):
+        raise WeightedFieldRefused("weighted_field_tensors",
+                                   f"{name}: an escape key lies outside the code tensor {tuple(shape)}")
     if len(index) > 1:
         # lexicographic order of the keys == C order of the code tensor; a repeat is no increase
         step = np.diff(index, axis=0)
@@ -579,12 +657,9 @@ def _escape_list(arrays, record, window, group, shape):
         lead = step[np.arange(len(step)), first]
         if np.any(np.all(step == 0, axis=1) | (lead < 0)):
             raise WeightedFieldRefused("weighted_field_escape_order",
-                                       f"group {group}: the escape keys are not strictly ascending")
-    if len(index) and (np.any(index < 0) or np.any(index >= np.asarray(shape))):
-        raise WeightedFieldRefused("weighted_field_tensors",
-                                   f"group {group}: an escape key lies outside the code tensor {tuple(shape)}")
+                                       f"{name}: the escape keys are not strictly ascending")
     if not np.isfinite(value).all():
-        raise WeightedFieldRefused("weighted_field_escape_nonfinite", f"group {group}: escape values must be finite")
+        raise WeightedFieldRefused("weighted_field_escape_nonfinite", f"{name}: escape values must be finite")
     return index, value
 
 
