@@ -90,9 +90,9 @@ def _read_rpk(path, source, *, allow_uncertified, manifest=None):
         from .weighted_field import check_escape_requirement
         check_escape_requirement(meta, descriptors)
         _host_dither.refuse_absent_field_requirement(meta, source)
+        _refuse_predating(meta, source, tensors=descriptors)    # before the accuracy: no option opens such a pack
         meta = _admit_fidelity(meta, source, allow_uncertified=allow_uncertified)
         check_column_declaration(meta, descriptors)
-        _refuse_predating(meta, source, tensors=descriptors)
         return meta
 
     arrays, meta = read_pack_container(path, admit=admit)

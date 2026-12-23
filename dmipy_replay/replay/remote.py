@@ -108,12 +108,12 @@ class RemotePack:
         refuse_unsupported_features(self.meta, uri)
         from .weighted_field import check_escape_requirement
         check_escape_requirement(self.meta, header, unsupported_route=uri)
+        _refuse_predating(self.meta, uri, tensors=list(header))
         self.meta = _admit_fidelity(self.meta, uri, allow_uncertified=allow_uncertified)
         refuse_class_route(self.meta, "remote")
         check_column_declaration(self.meta, header)
         self._views = {}
         self._variance = {}
-        _refuse_predating(self.meta, uri, tensors=list(header))
         _codec.refuse_unknown(self.meta)
         self._coded = self._coded_ranges(header)
         stubs = {k: _Stub(header[k]["shape"], _NP[header[k]["dtype"]]) for k in self._names() if k not in self._coded}
