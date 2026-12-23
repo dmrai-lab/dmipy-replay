@@ -77,6 +77,7 @@ import numpy as np
 
 from dmipy_analytic.constants import GAMMA
 
+from ..acquisition.scanner_sequence import balance_rtol
 from .dither import _sinc
 from .field import CHANNEL_NAMES
 
@@ -261,8 +262,11 @@ def _axial_exponent(meta, P, waveform, gradient, *, step, field_active=False):
     if not np.any(G):
         return np.zeros((P["n_w"], gradient.shape[0]))
     m = np.sum(G, axis=1)
-    if np.any(np.abs(m) > 1e-12 * np.sum(np.abs(G), axis=1)):
-        raise ValueError("axial_diffusion: the axial gradient must balance at the readout")
+    limit = balance_rtol(np.asarray(waveform.G).dtype, G.shape[1])
+    if np.any(np.abs(m) > limit * np.sum(np.abs(G), axis=1)):
+        raise ValueError(f"axial_diffusion: the axial gradient must balance at the readout (a net moment above "
+                         f"{limit:.2g} of the summed magnitude, the rounding a "
+                         f"{np.dtype(np.asarray(waveform.G).dtype).name} waveform keeps)")
     exponent = np.zeros((P["n_w"], G.shape[0]))
     from .compression import window_event_t0
     for seg, t0, T in P["windows"]:
@@ -394,8 +398,6 @@ def _free_axial_exponent(meta, P, waveform, gradient):
     balance at the readout -- at the precision of the waveform's own gradient type
     (:func:`~dmipy_replay.acquisition.scanner_sequence.balance_rtol`), not a fixed limit a single-precision
     waveform cannot meet. Returns ``(n_w, n_rows)``."""
-    from ..acquisition.scanner_sequence import balance_rtol
-
     G = np.asarray(gradient, np.float64)
     echo = int(waveform.echo_idx)
     dt = float(P["dt_wf"])

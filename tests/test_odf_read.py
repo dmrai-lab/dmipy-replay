@@ -511,6 +511,57 @@ def _matrix_free_axial(pack, seq, t):
     return np.exp(-b * D * t**2) * restricted
 
 
+def _uneven_oblique():
+    """A balanced waveform whose lobes are NOT mirror images -- 0.3 T/m held for 10 samples against
+    -0.2 T/m held for 15, which balances in exact arithmetic -- in an oblique direction. The stored
+    samples round, so the net moment at the readout is the waveform's own rounding, not zero."""
+    direction = np.array([0.3, -0.5, 0.8])
+    direction = direction / np.linalg.norm(direction)
+    profile = np.concatenate([np.full(10, 0.3), np.zeros(5), np.full(15, -0.2), np.zeros(1)])
+    G = (profile[:, None] * direction[None, :]).astype(np.float32)
+    return dr.ScannerSequence(G=G[None], dt=0.0005, family="gre")
+
+
+@pytest.mark.parametrize("estimator", ["axial-orbit", "odf"])
+def test_free_axial_balance_limit_follows_the_gradient_type(free_axial_cylinder, estimator, monkeypatch):
+    """Uneven lobes in an oblique direction -- 0.3 T/m held for 10 samples against -0.2 T/m held for 15,
+    which balances in exact arithmetic -- read at one pose and over a distribution. A ScannerSequence
+    stores its gradient as float32 (scanner_sequence.py), so the waveform's own type is single precision:
+    its stored samples round and the net moment is that rounding -- above the old fixed 1e-12 of the
+    summed magnitude, which refuses this sound waveform (shown here by pinning the limit back to 1e-12),
+    and below the limit that follows the gradient's type, which serves it."""
+    from dmipy_replay.acquisition.scanner_sequence import balance_rtol
+
+    pack = free_axial_cylinder
+    seq = _uneven_oblique()
+    assert seq.G.dtype == np.float32
+    z = np.asarray(seq.G, np.float64)[0, :seq.echo_idx, 2]
+    rel = abs(z.sum()) / np.abs(z).sum()
+    assert 1e-12 < rel < balance_rtol(seq.G.dtype, seq.G.shape[1])
+    orientation = FOD.isotropic() if estimator == "odf" else None
+    read = dict(estimator=estimator, orientation=orientation, axial_diffusion="free", tol=None)
+    monkeypatch.setattr(orbit, "balance_rtol", lambda dt, n: 1e-12)
+    with pytest.raises(ValueError, match="must balance at the readout"):
+        pack.replay(seq, **read)          # the old fixed limit refuses this sound waveform
+    monkeypatch.undo()
+    got = pack.replay(seq, **read)
+    assert got.estimator == estimator
+    assert np.all(np.isfinite(np.asarray(got)))
+
+
+def test_the_balance_limit_follows_the_precision_and_the_length():
+    """The one place the limit is stated (:func:`balance_rtol`): it follows the gradient's dtype -- single
+    precision looser, double tighter by six orders, a non-floating dtype judged at double -- and the row's
+    length, the rounding adding up as its square root."""
+    from dmipy_replay.acquisition.scanner_sequence import balance_rtol
+
+    f32, f64 = np.float32, np.float64
+    assert balance_rtol(f32, 400) == pytest.approx(2 * balance_rtol(f32, 100), rel=1e-12)
+    assert balance_rtol(f64, 200) < 1e-13 < balance_rtol(f32, 200) / 1e6
+    assert balance_rtol(np.int32, 200) == balance_rtol(f64, 200)
+    assert balance_rtol(f32, 200) == pytest.approx(4 * np.finfo(f32).eps * np.sqrt(200), rel=1e-12)
+
+
 @pytest.mark.parametrize(("tilt", "lobes"), [(0, 1), (0, 5), (1, 5), (10, 5)])
 def test_free_axial_orbit_matches_matrix_method(free_axial_cylinder, tilt, lobes):
     pytest.importorskip("scipy")
