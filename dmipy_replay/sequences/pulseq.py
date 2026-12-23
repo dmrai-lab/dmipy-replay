@@ -10,8 +10,9 @@ frequency and phase offset and (format 1.5) its use. Formats 1.4 and 1.5 are rea
 :func:`from_pulseq` turns a file into a :class:`~dmipy_replay.acquisition.scanner_sequence.ScannerSequence` (one
 measurement, ``G`` of shape ``(1, n_t, 3)`` in T/m): the gradient rasterised exactly onto a uniform grid anchored at
 the first pulse (piecewise-linear between the file's own points, zero outside its events), every RF pulse an
-:class:`~dmipy_replay.acquisition.rf.RFEvent` carrying the PLAYED B1(t) as its envelope -- so its flip is
-``gamma int |B1| dt`` of the file, its phase the file's, and a transmit scale (``replay_bloch(b1_scale=)``) acts on
+:class:`~dmipy_replay.acquisition.rf.RFEvent` carrying the PLAYED B1(t) as its envelope. The signed area gives
+the flip for a constant-phase axis.
+The phase comes from the file, and a transmit scale (``replay_bloch(b1_scale=)``) acts on
 the real pulse -- and the readout at the ADC's centre. A file dmipy wrote (``dmipy_*`` definitions) carries its
 exact schedule, grid and budget, which are preferred to what the blocks raster. Units: Pulseq's Hz/m and Hz with
 ``gamma / 2 pi`` (:data:`~dmipy_replay.constants.GAMMA_BAR`) at the boundary.
@@ -27,7 +28,7 @@ import os
 import numpy as np
 
 from dmipy_analytic.constants import GAMMA_BAR
-from ..acquisition.rf import B1Pulse, RFEvent, RFSchedule
+from ..acquisition.rf import B1Pulse, RFEvent, RFSchedule, bloch_simulate
 from ..acquisition.timing import SequenceTiming
 from ..acquisition.scanner_sequence import ScannerSequence
 
@@ -276,6 +277,26 @@ def _rf_center(t, sig):
     return 0.5 * (t[top[0]] + t[top[-1]])
 
 
+def _pulse_envelope(f, r, t, sig):
+    if r["time"] != 0:                   # a pulse on its own time shape (a block pulse's two corners): on the raster
+        n = int(np.ceil(t[-1] / f.rf_raster - 1e-9))
+        tc = (np.arange(n) + 0.5) * f.rf_raster
+        sig = np.interp(tc, t, sig.real) + 1j * np.interp(tc, t, sig.imag)
+    env = B1Pulse(sig / GAMMA_BAR, f.rf_raster)
+    if env._linear_envelope() is None:
+        # Pulseq's samples are in the pulse's carrier frame, where its resonant spin has zero detuning.
+        _, mz = bloch_simulate(env, df_hz=0.0)
+        env.flip_deg = float(np.degrees(np.arccos(np.clip(mz[0], -1.0, 1.0))))
+    return env
+
+
+def _rf_use(r, flip):
+    if r["use"] is not None:
+        return r["use"]
+    # Format 1.4 states no use: the reference reader's rule.
+    return "excitation" if abs(flip) < 90.01 else "refocusing"
+
+
 def _pulse_events(f, t_ref):
     """Every RF pulse of ``f`` as ``(RFEvent, use)`` on the clock anchored at ``t_ref``: the played B1(t) as the
     envelope (``signal / GAMMA_BAR`` tesla on the RF raster), its phase offset as the starting B1 axis, and its
@@ -289,18 +310,11 @@ def _pulse_events(f, t_ref):
             continue
         r = f.rf[rid]
         t, sig = f.rf_signal(rid)
-        if r["time"] != 0:                   # a pulse on its own time shape (a block pulse's two corners): on the raster
-            n = int(np.ceil(t[-1] / f.rf_raster - 1e-9))
-            tc = (np.arange(n) + 0.5) * f.rf_raster
-            sig = np.interp(tc, t, sig.real) + 1j * np.interp(tc, t, sig.imag)
-        dur = sig.size * f.rf_raster
-        env = B1Pulse(sig / GAMMA_BAR, f.rf_raster)
+        env = _pulse_envelope(f, r, t, sig)
         flip = float(env.nominal_flip_deg)
-        use = r["use"]
-        if use is None:                      # format 1.4 states no use: the reference reader's rule
-            use = "excitation" if flip < 90.01 else "refocusing"
+        use = _rf_use(r, flip)
         t0 = starts[bid] + r["delay"] - t_ref
-        ev = RFEvent(t0 + 0.5 * dur, flip_deg=flip, label=use, axis_deg=float(np.degrees(r["phase_offset"])),
+        ev = RFEvent(t0 + 0.5 * env.duration, flip_deg=flip, label=use, axis_deg=float(np.degrees(r["phase_offset"])),
                      offset_hz=float(r["freq"]), envelope=env)
         out.append((ev, use))
     return out
@@ -324,16 +338,19 @@ def _labelled(events):
     return RFSchedule(out) or None
 
 
-def _excitation_times(f, starts):
+def _excitation_times(f, starts, meta_events):
     """The first excitation's start and centre on the Pulseq file's clock."""
-    for bid, (_dur, rid, *_rest) in f.blocks.items():
-        if not rid:
-            continue
+    rf_blocks = [(bid, row[1]) for bid, row in f.blocks.items() if row[1]]
+    for i, (bid, rid) in enumerate(rf_blocks):
         r = f.rf[rid]
         t, sig = f.rf_signal(rid)
-        use = r["use"]
-        if use is None:
-            use = "excitation" if abs(np.sum(sig) * f.rf_raster) * 360.0 < 90.01 else "refocusing"
+        flip = None
+        if r["use"] is None:
+            if meta_events and len(meta_events) == len(rf_blocks):
+                flip = meta_events[i].flip_deg
+            else:
+                flip = _pulse_envelope(f, r, t, sig).nominal_flip_deg
+        use = _rf_use(r, flip)
         if use in ("excitation", "undefined"):            # the reference reader's rule: an undefined pulse excites
             centre = r["center"] if r["center"] is not None else _rf_center(t, sig)
             start = starts[bid] + r["delay"]
@@ -360,6 +377,8 @@ def from_pulseq(src, *, dt=None, readout_s=None):
     preparation's, whatever its frequency offset. Without an excitation it starts at the file's ``t = 0``. The gradient on it is the file's own
     piecewise-linear function, zero between events. Every RF pulse is an event carrying the B1(t) it plays; a file
     dmipy wrote carries its exact schedule in ``dmipy_rf_events``, which is preferred (the blocks are its raster).
+    For a varying-phase pulse without a stated flip, ``flip_deg`` is the Bloch rotation from equilibrium at the pulse's
+    own carrier, so a multiband pulse can have a near-zero centre flip while exciting its bands.
     The readout is the ADC's centre (``dmipy_echo_idx`` when stated). ``readout_s`` declares the span ``(t0, t1)``,
     from the excitation's centre, over which the gradient is the readout's rather than an encoding's, so a timing budget
     does not refuse it."""
@@ -367,10 +386,10 @@ def from_pulseq(src, *, dt=None, readout_s=None):
     defs = f.definitions
     dt = float(dt if dt is not None else defs.get("dmipy_dt", f.grad_raster))
     starts = f.block_starts()
-    excitation = _excitation_times(f, starts)
+    meta_events = _decode_rf_events(defs.get("dmipy_rf_events"))
+    excitation = _excitation_times(f, starts, meta_events)
     t_exc = excitation[1] if excitation is not None else 0.0  # lab: fallback-ok file clock with no excitation
     t0 = t_exc
-    meta_events = _decode_rf_events(defs.get("dmipy_rf_events"))
     if not meta_events and "dmipy_n_t" not in defs:
         if excitation is not None:
             t0 = excitation[0]
@@ -400,12 +419,12 @@ def from_pulseq(src, *, dt=None, readout_s=None):
             G[:, j] = np.where(live, np.interp(tq, tt, vv, left=0.0, right=0.0), 0.0)
     G = (G / GAMMA_BAR).astype(np.float32)
 
-    blk = _pulse_events(f, t0)
-    blk_events = _labelled(blk) if blk else None
-    native = bool(blk_events) and not (meta_events and len(meta_events) > len(blk_events))
-    rf_events = blk_events if native else (meta_events or blk_events)
-    if native and meta_events and len(meta_events) == len(blk_events):
+    n_native_rf = sum(bool(row[1]) for row in f.blocks.values())
+    native = n_native_rf > 0 and (not meta_events or len(meta_events) <= n_native_rf)
+    if meta_events and len(meta_events) >= n_native_rf:
         rf_events = meta_events
+    else:
+        rf_events = _labelled(_pulse_events(f, t0))
     if not native and defs.get("dmipy_gradient") != "physical" and rf_events:
         G = G * RFSchedule(rf_events).sign(np.arange(n_t) * dt)[:, None]
 

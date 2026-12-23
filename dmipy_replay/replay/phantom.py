@@ -545,7 +545,7 @@ class ReplayPhantom:
         (:meth:`~dmipy_replay.acquisition.rf.RFSchedule.gate_integral`): what a uniform off-resonance dephases through.
         Zero for a 180 at TE/2 (the layer refocuses) and for a stimulated echo with equal transverse periods (its
         mixing time stored, accruing nothing), TE for a gradient echo."""
-        return waveform.rf.gate_integral(waveform.T)
+        return waveform.rf.gate_integral(waveform.echo_idx * waveform.dt)
 
     def slot_coefficients(self, lmax, nmax, *, packs_only=False):
         """Every slot's orientation distribution as SO(3) coefficients: ``(n_live, n_features)``, with the

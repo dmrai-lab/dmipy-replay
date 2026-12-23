@@ -50,6 +50,7 @@ from .planning import CONTINUOUS_BAND_CAP, PLAN_TOL, ReadPlan, planned, waveform
 
 from dmipy_analytic.constants import GAMMA
 
+from ..acquisition.rf import RFSchedule
 from ..acquisition.scanner_sequence import Protocol, ScannerSequence, _gradient_profiles, collinearity_rtol
 
 __all__ = ["ReplayPack", "read_rpk", "compile_scheme", "replay_signal", "replay_coefficients", "surface_logweight"]
@@ -66,10 +67,17 @@ def _admit_fidelity(meta, where, *, allow_uncertified):
         return dict(meta, uncertified=_UNCERTIFIED)
     return meta
 
-def read_rpk(path, *, allow_uncertified=False):
-    """Read a local replay pack. A header missing its per-voxel floor or grid is refused by name
+def read_rpk(path, *, allow_uncertified=False, revision=None):
+    """Read a replay pack: a local path, or ``hf://owner/name[@revision]/path.rpk`` on the Hub (``ReplayPack.load``;
+    ``revision=`` beside an address that states another one is refused, and a local path has no revision to give).
+    A header missing its per-voxel floor or grid is refused by name
     (``columnar_fidelity_absent``) unless ``allow_uncertified=True`` admits it with the advisory ``"uncertified pack"``.
     The pack's substrate spec and its declared and stored channels must still agree."""
+    from .hub import is_hub_uri
+    if is_hub_uri(path):
+        return ReplayPack.load(path, allow_uncertified=allow_uncertified, revision=revision)
+    if revision is not None:
+        raise ValueError(f"{path}: revision={revision!r} names a revision of a dataset on the Hub; a local file has none")
     return _read_rpk(path, path, allow_uncertified=allow_uncertified)
 
 def _read_rpk(path, source, *, allow_uncertified, manifest=None):
@@ -385,8 +393,8 @@ def check_acquisition_envelope(meta, waveform, *, field_active=False):
       within :data:`GRADIENT_RTOL`.
     * ``max_refocusing_pulses``: where the pack stores a field channel and the request has a field term
       (``field_active``), the schedule's refocusing pulses within any one storage window
-      (:attr:`RFSchedule.refocusing_times`, binned by ``walk_params.windows.T``; the whole schedule on a one-window
-      pack) at most the depth the field channel of a window is certified at.
+      before or at the last readout (binned by ``walk_params.windows.T``) must fit the certified depth
+      of each storage window.
 
     The waveform's band is held to ``band_hz`` where the band is measured, against the pack's bands
     (:meth:`ReplayPack._check_band`, :meth:`~dmipy_replay.replay.columnar.ColumnarPack.bands_for`). The field strength and
@@ -406,7 +414,7 @@ def check_acquisition_envelope(meta, waveform, *, field_active=False):
         raise ValueError(f"the waveform plays {g:.4g} T/m on one axis, beyond the G_max = {env.G_max:.4g} T/m per axis of "
                          f"the envelope {env.name!r} this pack is certified for{via}")
     if field_active and env.max_refocusing_pulses is not None:
-        t = waveform.rf.refocusing_times
+        t = _refocusing_to_readout(waveform)
         win = (meta.get("walk_params") or {}).get("windows") or {}
         per_window = win.get("n") is not None and int(win["n"]) > 1      # a header with no windows is one window
         n = int(np.bincount(np.floor(t / float(win["T"]) * (1.0 + 1e-12)).astype(np.int64)).max(initial=0)) if per_window and t.size \
@@ -423,8 +431,8 @@ def check_acquisition_envelope(meta, waveform, *, field_active=False):
 def check_class(meta, waveform=None, *, rotation=None, every_pose=False):
     """THE one hold of a read of a class pack (header ``meta``) to its class
     (:class:`~dmipy_replay.replay.envelope.AcquisitionClass`): the read's diffusivity (G4) always, and with a
-    ``waveform`` the amplitude (G1) and slew (G2) of its played gradient as built and the refocusing pulses of its whole
-    RF schedule (G3), each at the limits of the view the header is.
+    ``waveform`` the amplitude (G1) and slew (G2) of its played gradient as built and the refocusing pulses through its last
+    readout (G3), each at the limits of the view the header is.
 
     The class's per-axis limits are held in the SPECIMEN frame -- the waveform as it acts on the stored coordinates --
     because the class's rows bound the error of coefficients stored per specimen axis: ``rotation`` (a pose, as
@@ -461,7 +469,7 @@ def check_class(meta, waveform=None, *, rotation=None, every_pose=False):
         klass.check_gradient(played, waveform.dt, meta, via=f" ({'; '.join(views)})" if views else "",
                              every_pose=every_pose, dtype=dtype, scale=scale, turned=turned, arrays=arrays)
         rf = getattr(waveform, "rf", None)
-        klass.check_refocusing(0 if rf is None else int(np.asarray(rf.refocusing_times).size))
+        klass.check_refocusing(0 if rf is None else int(_refocusing_to_readout(waveform).size))
     klass.check_diffusivity((meta.get("walk_params") or {}).get("diffusivity"))
     return True
 
@@ -526,11 +534,13 @@ class ReplayPack:
     _column_prefix: int | tuple[str, int]
 
     @staticmethod
-    def open(uri, workers=8, *, allow_uncertified=False):
-        """A pack open by reference. ``hf://owner/name/path.rpk`` is a single pack on the Hub, a
+    def open(uri, workers=8, *, allow_uncertified=False, revision=None):
+        """A pack open by reference. ``hf://owner/name[@revision]/path.rpk`` (the revision a commit sha, a tag or a branch,
+        percent-encoded where it has a slash; ``revision=`` may give it instead, and two that differ are refused; main
+        without either) is a single pack on the Hub, a
         :class:`~dmipy_replay.replay.remote.RemotePack`: it plans an acquisition from the file's header and fetches by HTTP
         range only the tensors the plan names (``load()`` downloads the whole file). Any other ``uri`` is the columnar layout
-        (a directory, or ``hf://owner/name/prefix`` on the Hub), open by reference:
+        (a directory, or ``hf://owner/name[@revision]/prefix`` on the Hub), open by reference:
         a :class:`~dmipy_replay.replay.columnar.ColumnarPack`, whose ``view`` gives a :class:`ReplayPack` of the rows
         and bands an acquisition needs and whose ``image`` replays a whole grid in one pass over the rows. A pack whose
         header states no certified per-voxel floor is refused by name (``columnar_fidelity_absent``) unless
@@ -539,9 +549,9 @@ class ReplayPack:
         from .hub import is_hub_uri
         if is_hub_uri(uri) and uri.endswith(".rpk"):
             from .remote import RemotePack
-            return RemotePack(uri, allow_uncertified=allow_uncertified)
+            return RemotePack(uri, allow_uncertified=allow_uncertified, revision=revision)
         from .columnar import open_columnar
-        return open_columnar(uri, workers=workers, allow_uncertified=allow_uncertified, route=None)
+        return open_columnar(uri, workers=workers, allow_uncertified=allow_uncertified, route=None, revision=revision)
 
     #: the per-voxel limit the certificate PROMISES for this pack's weighted reads
     #: (:class:`~dmipy_replay.replay.weights.reader.CertificateLimit`): a view of a certified columnar object carries
@@ -550,6 +560,10 @@ class ReplayPack:
     #: states no per-voxel limit (:func:`~dmipy_replay.replay.weights.reader.certified_floor_max`). A pack derived from
     #: this one (its walkers, a window, a scaled view) keeps it: a derived read is never held to a looser limit
     certificate_limit = None
+
+    #: what a pack read from the Hub was read at (:class:`~dmipy_replay.replay.hub.Pinned`: repository, path and the FULL
+    #: commit sha; ``pinned.uri`` is the address that reopens exactly it); None for a local file
+    pinned = None
 
     #: the vector-Bloch propagators by name: a factory returning the function (``bloch.replay_bloch``'s arguments)
     BLOCH_BACKENDS = {"numpy": lambda: _numpy_bloch(), "jax": lambda: _jax_bloch()}
@@ -634,17 +648,20 @@ class ReplayPack:
         self.arrays.decoded.clear()
 
     @classmethod
-    def load(cls, path, *, windows=None, allow_uncertified=False, **kw):
-        """Read a ``.rpk`` file: a local path, or ``hf://owner/name/path/to/file.rpk`` fetched from the hub into the
-        local cache and checked against the dataset's ``manifest.json`` (:func:`~dmipy_replay.replay.hub.fetch`).
+    def load(cls, path, *, windows=None, allow_uncertified=False, revision=None, **kw):
+        """Read a ``.rpk`` file: a local path, or ``hf://owner/name[@revision]/path/to/file.rpk`` fetched from the hub into
+        the local cache (keyed by the commit) and checked against the dataset's ``manifest.json`` at that commit
+        (:func:`~dmipy_replay.replay.hub.fetch`). The revision is a commit sha, a tag or a branch, in the address or as
+        ``revision=`` (two that differ are refused; main without either); the pack's :attr:`pinned` states the full
+        commit it was read at, also for a branch or main.
 
         ``windows`` reads only the pack's leading windows (RPK.md 4.3: a prefix ``range(k)`` of window indices)
         from the hub, by HTTP byte range, through :func:`~dmipy_replay.replay.hub.fetch_windows` -- only ``hf://``
         URIs take it, since a local file is already whole and cheap to read entire. The pack this returns carries
         :attr:`windows_present`; :meth:`_windows` serves only what it holds, and a replay that reaches further is
-        refused by name. Extra keywords (``url=``, ``revision=``) are :func:`~dmipy_replay.replay.hub.fetch_windows`'s.
+        refused by name. ``url=`` (the windowed read's test seam) is :func:`~dmipy_replay.replay.hub.fetch_windows`'s.
         ``allow_uncertified`` has the same meaning as in :func:`read_rpk`."""
-        from .hub import fetch, fetch_windows, is_hub_uri
+        from .hub import fetch_pinned, fetch_windows, fetch_windows_pinned, is_hub_uri, parse_address, pin, window_prefix
         if windows is not None:
             if not is_hub_uri(path):
                 raise ValueError(f"windows= reads a pack's leading windows from the hub by byte range; "
@@ -659,17 +676,32 @@ class ReplayPack:
                 refuse_unknown(meta)
                 _admit_fidelity(meta, path, allow_uncertified=allow_uncertified)
 
-            local = fetch_windows(path, windows, _check_header=check_header, **kw)
-            return _read_rpk(local, path, allow_uncertified=allow_uncertified)
+            if "url" in kw:                       # a plain HTTP server instead of the Hub: nothing is pinned
+                local = fetch_windows(path, windows, _check_header=check_header, revision=revision, **kw)
+                return _read_rpk(local, path, allow_uncertified=allow_uncertified)
+            if kw:
+                raise TypeError(f"load() takes {sorted(kw)} only together with windows= and as fetch_windows reads them")
+            if not parse_address(path)[2].endswith(".rpk"):
+                raise ValueError(f"{path}: a pack is a .rpk file; the manifest and the card are not packs")
+            pinned = pin(path, revision)
+            local = fetch_windows_pinned(pinned, window_prefix(windows), _check_header=check_header)
+            pack = _read_rpk(local, path, allow_uncertified=allow_uncertified)
+            pack.pinned = pinned
+            return pack
         if kw:
             raise TypeError(f"load() takes {sorted(kw)} only together with windows=")
         if is_hub_uri(path):
-            from .hub import manifest, parse_uri, revision_of
+            from .hub import manifest
             from .weights.seeded import manifest_row
-            repo, member = parse_uri(path)
-            revision = revision_of(repo, "main")
-            return _read_rpk(fetch(path, revision=revision), path, allow_uncertified=allow_uncertified,
-                             manifest=lambda: manifest_row(manifest(repo, revision=revision), member))
+            if not parse_address(path)[2].endswith(".rpk"):
+                raise ValueError(f"{path}: a pack is a .rpk file; the manifest and the card are not packs")
+            pinned = pin(path, revision)
+            pack = _read_rpk(fetch_pinned(pinned), path, allow_uncertified=allow_uncertified,
+                             manifest=lambda: manifest_row(manifest(pinned.repo, revision=pinned.sha), pinned.path))
+            pack.pinned = pinned
+            return pack
+        if revision is not None:
+            raise ValueError(f"{path}: revision={revision!r} names a revision of a dataset on the Hub; a local file has none")
         return read_rpk(path, allow_uncertified=allow_uncertified)
 
     @property
@@ -1552,6 +1584,7 @@ class ReplayPack:
         For a compartment selection the returned weights outside the selection are zero.
         """
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
+        _assert_single_readout(waveform)
         view = self._at_tissue(tissue)
         if view is not self:
             return view.walker_signals(waveform, tissue=tissue, scanner=scanner, orientation=orientation,
@@ -1765,19 +1798,21 @@ class ReplayPack:
         from ._replay_kernel import gate_weights
         P = self._prepare(waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
                           relaxation=False, surface=False, pathway=False, echoes="each")
-        rf = waveform.rf
-        if not rf:
+        if not waveform.rf:
             raise ValueError("the Bloch route replays an RF schedule and this sequence carries none. Without a "
                              "pulse there is nothing this route adds over replay().")
+        end = _duration(waveform)
+        tol = min(1e-12, 1e-6 * float(waveform.dt))
+        rf = RFSchedule(e for e in waveform.rf if e.window[0] <= end + tol)
         ch, dt = P["ch"], P["dt"]
         n_t = int(self.n_t)
-        _bloch_timeline(rf, n_t, dt)                                    # the whole schedule against the whole walk, once
+        # A finite pulse can start before readout with its centre outside the propagated interval.
+        # The window timelines include the part played before the echo.
+        _bloch_timeline([e for e in rf if e.t_s <= end + tol], n_t, dt)
         # the readouts on the pack grid: the sequence's echoes, else its last sample -- the acquisition's own end,
         # never the walk's, so a shorter acquisition on a longer pack is read at its readout
         echoes = _echo_blocks(waveform, dt)
-        single = echoes is None
-        if single:
-            echoes = [int(round((int(waveform.n_t) - 1) * float(waveform.dt) / dt))]
+        single = len(echoes) == 1
         if per_walker and not single:
             raise ValueError("per_walker reads each walker at the readout of a single-echo sequence")
         T2v, T1v = P["T2"], P["T1"]
@@ -2058,11 +2093,8 @@ class ReplayPack:
                             f"got {type(waveform).__name__}")
         if _echo_guard:
             self._assert_echo_within_walk(waveform)
-        readout = tuple(int(i) for i in waveform.readout)
-        if len(readout) > 1 and echoes != "each":
-            raise ValueError(f"multi_echo_read: this route reads one value per measurement, and the acquisition states "
-                             f"{len(readout)} readouts at samples {list(readout)}; read it echo by echo (replay_bloch "
-                             f"reads each at its own time) or as one sequence per echo")
+        if echoes != "each":
+            _assert_single_readout(waveform)
         echo = int(waveform.echo_idx)
         R = self.pose_rotation(orientation) if orientation is not None else None
         if bound_route == "pose_series":
@@ -2256,17 +2288,14 @@ class ReplayPack:
         A replay called with the same arguments reads exactly this plan."""
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
         self._assert_echo_within_walk(waveform)
-        if isinstance(waveform, ScannerSequence):
-            readout = tuple(int(i) for i in waveform.readout)
-            if len(readout) > 1:
-                raise ValueError(f"multi_echo_read: this route reads one value per measurement, and the acquisition "
-                                 f"states {len(readout)} readouts at samples {list(readout)}; read it echo by echo "
-                                 f"(replay_bloch reads each at its own time) or as one sequence per echo")
+        _assert_single_readout(waveform)
         view = self._at_tissue(tissue)
         if view is not self:
             return view.plan(waveform, tissue=tissue, scanner=scanner, orientation=orientation, tol=tol, K=K, modes=modes)
+        field = field_term(self.susceptibility_field, tissue, scanner, self.field_envelope)
         if self._as_distribution(orientation) is not None:
-            check_class(self.meta, waveform, every_pose=True)
+            if not check_class(self.meta, waveform, every_pose=True):
+                self._check_envelope(waveform, field)
             return self._full_plan("a pose distribution is the pose expansion's, which reads every band and mode")
         G_eff = np.asarray(waveform.G_eff, np.float64)
         R = self.pose_rotation(orientation) if orientation is not None else None
@@ -2279,7 +2308,6 @@ class ReplayPack:
         T_acq = _duration(waveform)
         self._assert_windows_reach(T_acq)
         windows = self._windows()[:self._span(T_acq)[1]]
-        field = field_term(self.susceptibility_field, tissue, scanner, self.field_envelope)
         if not check_class(self.meta, waveform, rotation=R):
             self._check_envelope(waveform, field)
         gate = np.asarray(waveform.effective_gate if waveform.gate is None else waveform.gate, np.float64).reshape(-1)
@@ -2791,13 +2819,24 @@ def _duration(waveform):
 
 
 def _echo_blocks(waveform, dt_pack):
-    """The block-end indices of a multi-echo readout on the walk's clock, or ``None`` when the sequence is read at its last
-    sample (the Bloch replay then returns the final magnetisation)."""
-    readout = tuple(int(i) for i in waveform.readout)
-    if readout == (waveform.n_t - 1,):
-        return None
-    return [int(round(i * float(waveform.dt) / float(dt_pack))) for i in readout]
+    """The stated readouts as block-end indices on the walk's clock."""
+    return [int(round(i * float(waveform.dt) / float(dt_pack))) for i in waveform.readout]
 
+
+def _refocusing_to_readout(waveform):
+    """Refocusing instants whose phase can contribute at or before the last readout."""
+    t = waveform.rf.refocusing_times
+    end = _duration(waveform)
+    tol = min(1e-12, 1e-6 * float(waveform.dt))
+    return t[t <= end + tol]
+
+
+def _assert_single_readout(waveform):
+    readout = getattr(waveform, "readout", ())
+    if len(readout) > 1:
+        raise ValueError(f"multi_echo_read: this route reads one value per measurement, and the acquisition states "
+                         f"{len(readout)} readouts at samples {list(readout)}; read one sequence per echo "
+                         "or use replay_bloch to read all stated echoes.")
 
 
 def compile_scheme(G, dt, K, gyromagnetic_ratio=GAMMA, *, T=None, method=None):

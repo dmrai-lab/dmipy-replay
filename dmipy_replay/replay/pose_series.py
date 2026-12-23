@@ -341,7 +341,7 @@ def _timing_key(wf):
     """What every class of a series shares: the waveform grid, the effective gate, the coherence gate, the pathway."""
     from dmipy_replay.acquisition.epg import pathway_weight
     chi = wf.chi_perp
-    return (float(wf.dt), int(np.asarray(wf.G).shape[1]), np.asarray(wf.effective_gate, np.float64).tobytes(),
+    return (float(wf.dt), wf.n_t, wf.echo_idx, np.asarray(wf.effective_gate, np.float64).tobytes(),
             None if chi is None else np.asarray(chi, np.float64).tobytes(), float(pathway_weight(wf)))
 
 
@@ -350,14 +350,18 @@ def _project(ctx, wf):
     gradient taken out (``g0`` ``(n_meas, 3)``), the ``b = 0`` rows marked and the voxel factor; refused when it is
     not of the series' timing class."""
     from .pose import _background_of
-    from .replay import ScannerSequence
+    from .replay import ScannerSequence, _assert_single_readout
     wf = wf.waveform if hasattr(wf, "waveform") else wf
     if not isinstance(wf, ScannerSequence):
         raise TypeError(f"a pose series reads ScannerSequences; got {type(wf).__name__}")
+    _assert_single_readout(wf)
     if _timing_key(wf) != ctx["key"]:
         raise ValueError("this acquisition is not of the series' timing class (its waveform grid, effective gate, "
                          "coherence gate or pulse pathway differ): a series is one per timing class, tissue and field")
     G = np.asarray(wf.G_eff, np.float64)
+    if wf.echo_idx < wf.n_t - 1:
+        G = G.copy()
+        G[:, wf.echo_idx:, :] = 0.0
     n_meas = G.shape[0]
     bg = _background_of(wf)
     g0 = np.zeros((n_meas, 3))
@@ -574,8 +578,7 @@ def pose_series(pack, waveforms, *, tissue=None, scanner=None, pose=None, compar
         # ---- the walker pass: shape vectors, background vector, departure courses
         _ph("moments", n_w=int(n_w), n_shapes=int(n_h))
         t0 = time.perf_counter()
-        gate = np.asarray(first.effective_gate, np.float64)
-        w_gate = M @ gate                                                     # (n_c,): the background's course
+        w_gate = M @ P0["read_gate"]                                                     # (n_c,): the background's course
         F = pack.substrate_frame
         mu = np.zeros((n_w, max(n_h, 1), 3)); n_bg = np.zeros((n_w, 3)); A = np.zeros(n_c)
         row0 = 0

@@ -41,3 +41,12 @@ def test_the_exact_integral_is_the_sampled_gates_where_the_pulses_lie_on_samples
     sampled = float(dt * (sched.sign(np.arange(n_t) * dt) * sched.transverse_gate(n_t, dt))[:-1].sum())
     assert sched.gate_integral(T) == pytest.approx(0.010 - 0.015, abs=1e-15)
     assert sampled == pytest.approx(sched.gate_integral(T), abs=1e-9)          # the sampled sign is float32
+
+
+def test_uniform_field_integrates_to_the_only_stated_echo():
+    from dataclasses import replace
+
+    train = sequences.cpmg(4, 0.004)
+    first = replace(train, readout=train.readout[:1])
+    assert first.T > first.echo_idx * first.dt
+    assert ReplayPhantom.gate_integral(first) == pytest.approx(0.0, abs=1e-15)

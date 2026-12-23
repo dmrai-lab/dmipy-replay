@@ -139,12 +139,40 @@ whole = pack.load()              # the whole file, checked against the dataset's
 
 ## The Hub
 
-Every Hub read pins the dataset's revision once (a branch or tag is resolved to its commit sha when the pack or
-layout is opened), so the manifest, the pack and every byte range come from one commit. A whole pack is downloaded
-once into the cache (`$DMIPY_REPLAY_CACHE`, else `~/.cache/dmipy-replay`, keyed by that commit) and its sha256 is
-checked against the manifest's row at the same commit; a mismatch is refused. `ReplayPack.load(uri, windows=range(k))`
-reads only a pack's leading storage windows. A token is read from `HF_TOKEN` or the Hub client's token file when
-present; public datasets need none.
+### An address names its commit
+
+```
+hf://owner/name/path/to/pack.rpk                    the dataset's main
+hf://owner/name@REVISION/path/to/pack.rpk           a commit sha, a tag or a branch
+hf://owner/name@feature%2Fx/path/to/pack.rpk        a branch with a slash is percent-encoded, as the Hub client writes it
+```
+
+One parser reads the address on every route that takes one: `ReplayPack.open`, `ReplayPack.load` (also with `windows=`),
+`read_rpk`, and the Hub client's `fetch`, `fetch_windows`, `fetch_tree`, `manifest` and `packs` (these take
+`owner/name[@REVISION]` where they take a dataset and no path); the single-pack, the columnar and the time-segment layouts
+alike. `revision=` gives the revision beside an address that states none; beside an address that states another one it is
+refused by name (the same one twice is fine), and `revision=` with a local path is refused too, as a local file has none.
+
+The revision is resolved to its full commit sha once, when the pack or layout is opened, and every file of that open is
+asked for by the sha, so a branch that moves between two requests cannot mix two commits. The opened pack states what it
+was read at, also when a branch or nothing was given:
+
+```python
+pack = dr.ReplayPack.open("hf://owner/name@dev/path.rpk")
+pack.pinned            # Pinned(repo='owner/name', sha='3f9c...', path='path.rpk')
+pack.pinned.uri        # 'hf://owner/name@3f9c...(40 hex digits)/path.rpk': reopens exactly this pack, whenever it is read
+```
+
+`pinned` is the same on every route (`None` for a local file). A whole pack is downloaded once into the cache
+(`$DMIPY_REPLAY_CACHE`, else `~/.cache/dmipy-replay`) **keyed by the commit sha**, and its sha256 is checked against the
+manifest's row at the same commit; a mismatch is refused. A full sha that is cached needs no network. A pack read by byte
+range or by `windows=range(k)` (a pack's leading storage windows) is not downloaded whole.
+
+Three refusals, each naming the address: an unknown revision (`UnknownRevision`), a file the revision does not have
+(`NoSuchFile`), and a dataset that is private or does not exist (`PrivateOrMissing`: the Hub answers both the same way,
+and the message says so). The last also says where a token is read from (`HF_TOKEN`, then the Hub client's token file)
+and whether one was found; it never shows the token. A token is sent only to the Hub's own host, also across a redirect:
+a redirect to another host (the Hub's CDN) is followed without it. Public datasets need none.
 
 ## Orientation distributions and phantoms
 
@@ -191,6 +219,8 @@ pack.replay_bloch(seq, b1_scale=0.92)           # the real pulses at 92 % transm
 The reader is the file's own text and numpy (formats 1.4 and 1.5). Each RF pulse carries its played B1(t) as its
 envelope, including shape, phase and carrier offset, so the vector-Bloch route plays the actual pulse. A B1+ *map*
 is not part of a Pulseq file; it is the `b1_scale` knob (per pack, or per walker).
+For a varying-phase pulse without a stated flip, `flip_deg` is the Bloch rotation from equilibrium at its carrier,
+so a multiband pulse can have a near-zero centre flip while exciting its bands.
 
 A b-value table (s/mm², one direction per volume) is `from_btable(bvals, bvecs, delta=, Delta=, TE=)`. A table
 carries no timing, so `delta` and `Delta` are required; nothing fills them in from a default.
