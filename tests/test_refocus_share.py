@@ -275,6 +275,41 @@ def test_train_pathways_without_storage_have_no_tm_on_supported_grids(build, gri
             assert w.chi_perp is None, n
 
 
+_ON_SAMPLES = (40, 80, 120, 160)            # n_t_per_echo at which every pulse of the trains below lies on a sample
+
+
+@pytest.mark.parametrize("build", [
+    pytest.param(lambda n: B.splice([X], 0.004, 0.010, 4, 0.008, TE_prep=0.028, beta_deg=150.0, n_t_per_echo=n,
+                                    gradient_strengths=[0.05]), id="splice-28-8"),
+    pytest.param(lambda n: _splice(n, gradient_strengths=[0.05]), id="splice-50-10"),
+    pytest.param(lambda n: B.cpmg(4, 0.02, gradient_directions=[X], gradient_strengths=[0.02], beta_deg=150.0,
+                                  n_t_per_echo=n), id="cpmg"),
+    pytest.param(lambda n: B.cpmg(4, 0.02, gradient_directions=[X], gradient_strengths=[0.02], beta_deg=150.0,
+                                  polarity="alternate", n_t_per_echo=n), id="cpmg-alternate"),
+    pytest.param(lambda n: B.constant_gradient(0.01, 0.06, n_echoes=3, gradient_directions=[X], n_t_per_echo=n),
+                 id="constant-gradient"),
+])
+def test_a_pathway_counts_each_interval_whole_where_a_pulse_lies_on_a_sample(build):
+    """A pulse on a sample ends one interval and starts the next with that sample: no step keeps the sign, or the
+    storage, of the interval before. A field then refocuses to zero and the stored time is the sum of the Z intervals.
+    The sample's time ``i dt`` may lie a rounding below the pulse's own time, which used to leave it on the old side."""
+    for n in (*_ON_SAMPLES, *range(4, 64, 4)):
+        seq = build(n)
+        gated, edges, _, _, tau, durations = pathways._gates(seq, 1.0, None)
+        at = np.asarray(edges) / seq.dt
+        if np.abs(at - np.rint(at)).max() > 1e-6:
+            assert n not in _ON_SAMPLES, f"the grid of {n} was meant to hold every pulse"
+            continue
+        first = np.rint(at).astype(int)
+        for gate, w in gated.items():
+            for i, j in zip(first, first[1:]):
+                assert np.unique(w.gate[i:j]).size == np.unique(w.transverse_gate[i:j]).size == 1, (n, gate, i, j)
+            prepared = slice(0, first[len(gate)])
+            np.testing.assert_allclose(w.gate[prepared].sum(dtype=float) * seq.dt, tau[gate], rtol=0, atol=1e-12, err_msg=f"{n} {gate}")
+            stored = sum(d for state, d in zip(gate, durations) if state == "Z")
+            np.testing.assert_allclose((w.transverse_gate[prepared] == 0).sum() * seq.dt, stored, rtol=0, atol=1e-12, err_msg=f"{n} {gate}")
+
+
 def test_train_accepts_a_refocusing_pulse_at_three_tenths_of_a_step():
     seq = _splice(39, gradient_strengths=[0.05])
     events = list(seq.rf)

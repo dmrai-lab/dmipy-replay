@@ -66,7 +66,7 @@ def _pathway_gates(gate, edges, n_t, dt, train):
     for k, kind in enumerate(gate):
         if k + 1 >= len(edges):
             break
-        sign[(t >= edges[k]) & (t <= edges[k + 1] + 1e-12)] = _SIGN[kind]
+        sign[(t >= edges[k] - 1e-12) & (t <= edges[k + 1] + 1e-12)] = _SIGN[kind]
         held[k] = _SIGN[kind]
         if _SIGN[kind] != 0.0:
             last = _SIGN[kind]
@@ -77,7 +77,7 @@ def _pathway_gates(gate, edges, n_t, dt, train):
         elif ev[0] == "interval":
             k = ev[2]
             if k + 1 < len(edges):
-                sign[(t >= edges[k]) & (t <= edges[k + 1] + 1e-12)] = cur
+                sign[(t >= edges[k] - 1e-12) & (t <= edges[k + 1] + 1e-12)] = cur
                 held[k] = cur
     transverse = np.abs(sign)
     # a refocusing pulse between two samples: the step that holds it counts its time on each side, as the
