@@ -11,6 +11,7 @@ packages' disk caches in an empty directory, so that a value cannot come from an
 import hashlib
 import importlib.metadata
 import json
+import math
 import os
 import platform
 import subprocess
@@ -195,7 +196,8 @@ def record(out_dir, spelling, groups=None):
 #: An entry pins EITHER its exact new value (``entry``: dtype, shape and sha256; quantized and integer values, plans,
 #: headers), passing only at exactly that value, OR, for a FLOAT array whose last bits depend on the machine, a relative
 #: or absolute tolerance (``rtol`` or ``atol``) against the BASE RECORDED ON THE SAME MACHINE: the head's array
-#: keeps the base's dtype and shape and meets the stated tolerance elementwise. Exact float bits are compared only
+#: keeps the base's dtype and shape and meets the stated tolerance elementwise. A single FLOAT states its new value with
+#: ``value_rtol``, the relative room for the machine's last bits. Exact float bits are compared only
 #: on the same machine. Every entry without a declared change must still be identical.
 CHANGES = json.loads((HERE / "changes.json").read_text())["changes"] if (HERE / "changes.json").exists() else []
 def _load(d, group):
@@ -239,6 +241,9 @@ def compare(ref_dir, new_dir, group):
                 else:
                     diffs.append(f"{k}: {json.dumps(ea[k])[:300]} != {json.dumps(eb[k])[:300]}"
                                  f" (an intended change allows a float array within {kind} {c[kind]:g} only)")
+            elif (c is not None and "value_rtol" in c and ea[k]["kind"] == eb[k]["kind"] == "float"
+                  and math.isclose(float(eb[k]["value"]), float(c["entry"]["value"]), rel_tol=c["value_rtol"])):
+                intended.append(f"{k}: changed to {c['entry']['value']} within {c['value_rtol']:g} (intended, {c['version']}: {c['reason']})")
             elif c is not None and {**eb[k], "npz": None} == {**c["entry"], "npz": None}:
                 intended.append(f"{k}: changed (intended, {c['version']}: {c['reason']})")
             else:
