@@ -120,6 +120,10 @@ An estimator turns simulated spin trajectories (walkers) into a signal estimate.
 - Read a lumen (the inside of a hollow fibre) with `reuse.read_lumens` when the error bound for the unwalked tail fits the selected trajectory set's limit. The `ObjectRead.dropped` bound includes omitted gradient and field phase and wall-contact uncertainty. The read completes bulk and surface relaxation over the full interval. Pool and voxel composition carry the bound forward.
 - Call `orbit.axial_orbit` with NumPy alone. Its J₀ evaluation agrees to 10⁻¹⁴ through argument 10,000. In a 100,000-trajectory, 64-direction comparison the axial read took about 1.5 times the direct mean. A study with 24 tissues, 50,000 trajectories and 64 directions took about three times the old study time.
 - Rebuild a `dde` or `tde` sequence with `instantaneous()` while retaining the requested slew rate, timing budget and TE.
+- `from_btensor_waveform` still refuses a waveform whose played gradient is not refocused at the echo, but when its
+  default 180 falls between two samples (TE/2 not a whole number of steps) the refusal now says where the default pulse
+  fell, in steps, and names the `echo_idx` that plays it on a sample. A stated `echo_idx`, a default pulse that falls on
+  a sample, and every other builder's refusal keep the shared message.
 
 ### Internal
 

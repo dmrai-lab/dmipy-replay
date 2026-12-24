@@ -1461,7 +1461,20 @@ def from_btensor_waveform(G, dt, *, echo_idx=None, TE=None, timing=None):
         encoding=Encoding(bvalues=bvalues_num, gradient_directions=gradient_directions, TE=TE_, minimum_te=T_total,
                           te_auto=te_auto),
         build_spec=('from_btensor_waveform', dict(G=G, dt=dt, echo_idx=echo_asked, TE=TE, timing=timing)))
-    return (seq if timing is None else timing.place(seq)).validate()
+    seq = seq if timing is None else timing.place(seq)
+    try:
+        return seq.validate()
+    except ValueError as e:
+        # the shared refusal stays the shared refusal; only the default pulse's own placement is explained here
+        half_steps = float(TE_[0]) / 2.0 / dt
+        if (echo_asked is None and abs(half_steps - round(half_steps)) > 1e-6
+                and "the played gradient is not refocused at the echo" in str(e)):
+            lo = int(half_steps)
+            raise ValueError(
+                f"from_btensor_waveform: {e}. The default refocusing pulse fell at TE/2 = {half_steps:g} steps, "
+                f"between samples {lo} and {lo + 1}, not on a sample; pass echo_idx={te2} to play it on a sample."
+            ) from None
+        raise
 
 
 def from_pgste_waveform(G, dt, *, store_idx, recall_idx, gradient_directions=None, ste_flip_angles=(90., 90., 90.),
