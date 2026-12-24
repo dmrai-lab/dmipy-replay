@@ -107,6 +107,11 @@ nothing. A pack that declares no exterior water carries nothing either.
 phase is formed. A phantom that places the pack passes its pose the same way, and bins the walkers by the stored
 start positions; a pack that stores none is refused by name (`position_integrals_start_missing`).
 `displacement_moments` takes its `direction` in the pack's own frame.
+A distribution of orientations is refused by name (`position_integral_orientation`): read it pose by pose.
+
+Every signal states `plan["rounding_phase_max"]`, the largest phase error in radians the stored rounding can give one walker
+in that read: the entries used, each with its own rounding times `|q|` or `gamma |G|`. The header's `rounding_signal_bound`
+holds while each stored time is used once.
 
 ## The views carry the column
 

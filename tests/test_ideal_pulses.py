@@ -463,6 +463,40 @@ def test_a_partition_phantoms_pose_reaches_the_idealised_read():
     assert abs(flat).max() < 0.3 < abs(pack.replay(_fibre_wave("pulses", [1, 0, 0]))[0])
 
 
+@pytest.mark.parametrize("kind", ["pulses", "lobes", "both"])
+def test_a_distribution_of_orientations_is_refused_by_name(kind):
+    from dmipy_replay import FOD
+
+    fod = FOD.watson(4.0, [0, 0, 1])
+    with pytest.raises(ValueError, match="position_integral_orientation"):
+        opened("cylinder").replay(_fibre_wave(kind, [1, 0, 0]), orientation=fod)
+
+
+def test_a_read_states_the_rounding_of_the_entries_it_used():
+    """Each use of a stored time counts: two pulses at one time carry that entry's rounding twice, which the header's bound
+    for one use of every entry does not cover."""
+    pack = opened("cylinder")
+    entries = {e.get("time_s", e.get("from_s")) + e["kind"]: e["rounding_max"]
+               for e in pack.meta["walk_params"]["position_integrals"]["entries"]}
+
+    def stated(pulses):
+        return pack.replay({"pulse_shape": "ideal", "notice": NOTICE, "echo_s": 0.05, "pulses": [
+            {"time_s": t, "moment_rad_per_m": [0.6 * q, 0.8 * q, 0.0]} for t, q in pulses]}).plan["rounding_phase_max"]
+
+    early, late = entries["3/200instant"], entries["9/200instant"]
+    assert stated([("3/200", 2e6), ("9/200", -2e6)]) == pytest.approx(2e6 * (early + late), rel=1e-12)
+    three = stated([("3/200", 1e6), ("3/200", 1e6), ("9/200", -2e6)])
+    assert three == pytest.approx(2e6 * (early + late), rel=1e-12)
+    many = stated([("3/200", 2e6), ("3/200", 2e6), ("9/200", -2e6), ("9/200", -2e6), ("3/200", 2e6), ("9/200", -2e6)])
+    assert many > pack.meta["walk_params"]["position_integrals"]["rounding_signal_bound"]
+    lone = stated([("3/200", 1e6)])                      # unbalanced: the start entry carries the whole moment
+    assert lone == pytest.approx(1e6 * (early + entries["0instant"]), rel=1e-12)
+    lobes_read = pack.replay(_fibre_wave("lobes", [0.6, 0.0, 0.8])).plan["rounding_phase_max"]
+    assert lobes_read == pytest.approx(GAMMA * 0.02 * (entries["1/200stretch"] + entries["7/200stretch"]), rel=1e-12)
+    both = pack.replay(_fibre_wave("both", [0.6, 0.0, 0.8])).plan["rounding_phase_max"]
+    assert both == pytest.approx(lobes_read + 5e5 * early, rel=1e-12)
+
+
 def test_a_pack_without_starts_is_not_placed_in_voxels():
     pack = opened("cylinder")
     record = pack.meta["walk_params"]["position_integrals"]

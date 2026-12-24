@@ -1394,7 +1394,8 @@ class ReplayPack:
             if total <= 0:
                 raise ValueError("position_integrals: the requested compartment has no walkers")
             signal = (ew[:, None] * rows).sum(axis=0) / total
-            source_plan = {"position_source": _integrals.SOURCE}
+            source_plan = {"position_source": _integrals.SOURCE,
+                           "rounding_phase_max": _integrals.phase_rounding(self, waveform)}
             carried = _integrals.exterior_step_error(self, compartment)
             if carried is not None:
                 source_plan["exterior_step_error"] = carried

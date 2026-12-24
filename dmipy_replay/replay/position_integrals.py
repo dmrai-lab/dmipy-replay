@@ -391,6 +391,9 @@ def walker_signals(pack, waveform, *, orientation, compartment):
         raise ValueError(f"position_integral_window: echo_s {echo:g} s exceeds the walk limit {limit_t:g} s")
     n_w = int(pack.meta["walk_params"]["n_walkers"])
     phase = np.zeros(n_w, dtype=np.float64)
+    if orientation is not None and pack._as_distribution(orientation) is not None:
+        raise ValueError("position_integral_orientation: an idealised sequence is read at one pose; read a distribution of "
+                         "orientations pose by pose and average the signals")
     turn = np.eye(3) if orientation is None else np.asarray(pack.pose_rotation(orientation), dtype=np.float64)
     moment = np.zeros(3)                       # the sequence's total moment in the substrate frame, rad/m
     scale = 0.0                                # the sum of the moments' magnitudes, rad/m
@@ -462,6 +465,34 @@ def walker_signals(pack, waveform, *, orientation, compartment):
     if compartment is not None:
         w *= _compartment_mask(pack, record, compartment)
     return w, w, np.exp(1j * phase[:, None])
+
+
+def phase_rounding(pack, waveform):
+    """The largest phase error, in radians, that the stored rounding can give one walker in this read: the sum over the
+    entries the sequence uses of the entry's own rounding times ``|q|``, or times ``gamma |G|`` for a lobe. It belongs to
+    the read, not to the header: two pulses at one time use one entry twice."""
+    record = _record_of(pack)
+    entries = _entries(record)
+    anchor_index, _ = _anchor_index(record, entries)
+    total, moment = 0.0, np.zeros(3)
+
+    def add(entry, strength, vector):
+        nonlocal total, moment
+        total += float(entry["raw"]["rounding_max"]) * float(np.linalg.norm(strength))
+        moment = moment + vector
+
+    for pulse in waveform.get("pulses", ()):
+        q = np.asarray(pulse["moment_rad_per_m"], dtype=np.float64)
+        add(_instant_entry(entries, anchor_index, _time(pulse["time_s"], "time_s")), q, q)
+    for edges, gradient in zip(waveform.get("intervals_s", ()), waveform.get("gradients_t_per_m", ()), strict=True):
+        a, b = (_time(t, "interval edge") for t in edges)
+        strength = GAMMA * np.asarray(gradient, dtype=np.float64)
+        for entry in _span_entries(entries, a, b):
+            add(entry, strength, strength * float(entry["right"] - entry["left"]))
+    zero = next((e for e in entries if e["kind"] == "instant" and e["left"] == 0), None)
+    if zero is not None and np.linalg.norm(moment) > 0:
+        total += float(zero["raw"]["rounding_max"]) * float(np.linalg.norm(moment))
+    return total
 
 
 def stored_times(pack):
