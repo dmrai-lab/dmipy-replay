@@ -2418,7 +2418,8 @@ class ReplayPack:
         return ReadPlan(K=int(K), K_stored=int(self.K), band_error=float(eK), band_variance=src_K, bands_chosen=how_K,
                         modes=int(M), modes_stored=int(M_st), mode_error=float(eM), mode_variance=src_M, modes_chosen=how_M,
                         tol=float(tol), floor=float(floor), bytes_read=int(read), bytes_stored=int(stored),
-                        floor_source=floor_source, uncertified=self.meta.get("uncertified"), cutoff_error=cutoff_error)
+                        floor_source=floor_source, uncertified=self.meta.get("uncertified"), cutoff_error=cutoff_error,
+                        position_source=("bands" if _integrals.FEATURE in (self.meta.get("requires") or []) else None))
 
     def _read_plan(self, G_eff, dt_wf, gate, windows, field, *, tol, K, modes, any_field=False, position_axes=None,
                    select_G=None):

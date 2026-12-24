@@ -27,6 +27,17 @@ record's ``notice``: not playable on a scanner. A pack that declares water outsi
 objects (``exterior_pools``) states the exterior's step error in its fidelity block, and
 every read containing that water carries the statement in its result.
 
+A pack may store the ordinary position bands **beside** the column — the record's ``band_hz``
+and ``bands_per_window`` name them, and the pack carries its ordinary window table and band
+tensors. The column is the default; the bands are stored when asked for. An idealised
+sequence is still read from the column, never from the bands; a finite gradient — a
+scanner's sequence — is read from the bands exactly as in the same pack without the column,
+with the ordinary route's own limits, and the result's plan names the source that answered
+(``position_source``: ``"position_integrals"`` for the column, ``"bands"`` for the stored
+bands). The start position is the array ``start_position`` names; when that name stores no
+array and the pack carries bands, it is the first band window's start — the position
+coefficients' first exact endpoint, read with no band decoded.
+
 The views carry the column with the stored streams byte-identical: ``at_length_scale``
 scales each entry's ``number_step`` (and the q limit down), ``at_diffusivity`` moves every
 time to ``t D / D'`` stated exactly (a time outside the moved set is refused with the
@@ -41,6 +52,7 @@ import numpy as np
 from dmipy_analytic.constants import GAMMA
 
 import dmipy_replay.replay.codec as _codec
+import dmipy_replay.replay.compression as _compression
 
 
 FEATURE = "position_integrals/2"
@@ -139,9 +151,24 @@ def check(meta, arrays):
             raise ValueError(f"position_integrals: the label column {record[key]!r} must hold {n_w} rows")
     if record["frame"] != "substrate" or record["unwrapped"] is not True:
         raise ValueError("position_integrals: the column is substrate-frame and unwrapped")
-    if record["band_hz"] is not None or record["bands_per_window"] not in (0, None):
-        raise ValueError("position_integrals: the column replaces the bands; a pack declares one or the "
-                         "other (bands_per_window 0, band_hz null)")
+    band_hz, per_window = record["band_hz"], record["bands_per_window"]
+    if (band_hz is None) != (per_window in (0, None)):
+        raise ValueError("position_integrals: band_hz and bands_per_window must agree: the record declares the bands "
+                         "stored beside the column only when both name them (band_hz a positive frequency, "
+                         "bands_per_window a positive count), and neither for the column alone (band_hz null, "
+                         "bands_per_window 0)")
+    if band_hz is not None:
+        if (isinstance(band_hz, bool) or not isinstance(band_hz, (int, float))
+                or not np.isfinite(band_hz) or band_hz <= 0):
+            raise ValueError("position_integrals.band_hz: a positive finite frequency or null")
+        if isinstance(per_window, bool) or not isinstance(per_window, int) or per_window < 1:
+            raise ValueError("position_integrals.bands_per_window: a positive count beside a named band_hz")
+        if not isinstance(wp.get("windows"), dict):
+            raise ValueError("position_integrals: the record declares bands beside the column, but the pack states "
+                             "no walk_params.windows table for them")
+        if _compression.position_container(arrays) is None:
+            raise ValueError("position_integrals: the record declares bands beside the column, but the pack stores "
+                             "no position bands (no pos_x ... tensor)")
     if not isinstance(record["notice"], str) or not record["notice"]:
         raise ValueError("position_integrals.notice: state the notice every read carries")
     if not isinstance(record["reserved"], list) or not all(isinstance(r, str) for r in record["reserved"]):
@@ -166,8 +193,11 @@ def check(meta, arrays):
     start_name = record.get("start_position")
     if start_name is not None:
         start = arrays.get(start_name)
-        if start is None or start.shape != (n_w, 3):
+        if start is not None and start.shape != (n_w, 3):
             raise ValueError(f"position_integrals.start_position: the array {start_name!r} must hold ({n_w}, 3)")
+        if start is None and _compression.position_container(arrays) is None:
+            raise ValueError(f"position_integrals.start_position: no array {start_name!r} is stored and the pack "
+                             "carries no position bands whose first window's start could hold the start position")
     pools = record.get("exterior_pools")
     if pools is not None:
         # water outside packed objects: declared pools, and the exterior's step error stated in
@@ -229,6 +259,22 @@ def only(meta):
 
 def _record_of(pack):
     return pack.meta["walk_params"][SOURCE]
+
+
+def _start_position(pack, record):
+    """The stored start position, ``(n_w, 3)`` float64, or None when the pack stores none.
+
+    The record's ``start_position`` names the array that holds it. A name no stored array answers means the start
+    is held in the first band window's start — the position coefficients' first exact endpoint per axis, read with
+    no band decoded — when the pack carries position axes, and that the pack stores no start position otherwise."""
+    name = record.get("start_position")
+    if name is not None and name in pack.arrays:
+        return np.asarray(pack.arrays[name], np.float64)
+    if _compression.position_container(pack.arrays) is not None:
+        start = _compression.position_starts(pack.arrays)
+        if start.shape == (int(pack.meta["walk_params"]["n_walkers"]), 3):
+            return start
+    return None
 
 
 def _compartment_mask(pack, record, compartment):
@@ -390,18 +436,17 @@ def walker_signals(pack, waveform, *, orientation, compartment):
             scale += GAMMA * float(np.linalg.norm(gradient)) * float(b - a)
     if scale > 0 and float(np.linalg.norm(moment)) > 1e-12 * scale:
         # an unbalanced sequence also reads the absolute anchor position
-        start_name = record.get("start_position")
         zero_entry = next((e for e in entries if e["kind"] == "instant" and e["left"] == 0), None)
-        if zero_entry is None or start_name is None or start_name not in pack.arrays:
+        start = _start_position(pack, record)
+        if zero_entry is None or start is None:
             missing = []
             if zero_entry is None:
                 missing.append("the start instant (time 0) among the entries")
-            if start_name is None or start_name not in pack.arrays:
+            if start is None:
                 missing.append("the stored start position")
             raise ValueError("position_integrals_unbalanced: an unbalanced sequence needs "
                              + " and ".join(missing) + " to recover the absolute anchor position")
-        x_anchor = (np.asarray(pack.arrays[start_name], np.float64)
-                    - _decode(pack, record, zero_entry))
+        x_anchor = start - _decode(pack, record, zero_entry)
         phase += x_anchor @ moment
     w = np.ones(n_w, dtype=np.float64)
     if compartment is not None:

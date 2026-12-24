@@ -433,13 +433,26 @@ def test_notice_mismatch_refused():
         pack.replay(pair("3/100", "7/100", [5e4, 0.0, 0.0], notice="something else"), complex_signal=True)
 
 
-def test_bands_alongside_the_column_refused():
+def test_bands_beside_the_column_declared_consistently():
+    """Bands may be stored beside the column, but the record must declare them in both fields or
+    neither, and the pack must actually carry them."""
     module = maker()
     meta, arrays = module.build_free(seed=20231)
-    meta = copy.deepcopy(meta)
-    meta["walk_params"]["position_integrals"]["band_hz"] = 100.0
-    with pytest.raises(ValueError, match="position_integrals: the column replaces the bands"):
-        ReplayPack(arrays, meta)
+    # one-sided declarations are refused by name
+    meta1 = copy.deepcopy(meta)
+    meta1["walk_params"]["position_integrals"]["band_hz"] = 100.0
+    with pytest.raises(ValueError, match="position_integrals: band_hz and bands_per_window must agree"):
+        ReplayPack(arrays, meta1)
+    meta2 = copy.deepcopy(meta)
+    meta2["walk_params"]["position_integrals"]["bands_per_window"] = 16
+    with pytest.raises(ValueError, match="position_integrals: band_hz and bands_per_window must agree"):
+        ReplayPack(arrays, meta2)
+    # both fields naming bands, with no band storage behind them, is refused by name
+    meta3 = copy.deepcopy(meta)
+    meta3["walk_params"]["position_integrals"]["band_hz"] = 100.0
+    meta3["walk_params"]["position_integrals"]["bands_per_window"] = 16
+    with pytest.raises(ValueError, match="position_integrals: the record declares bands beside the column"):
+        ReplayPack(arrays, meta3)
 
 
 def test_unbalanced_sequence_served_with_start():
