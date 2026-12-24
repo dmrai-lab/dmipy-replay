@@ -6,6 +6,7 @@ like ``validity``; a spec without it serialises byte for byte as before; the spe
 limits and a limit without the physics it limits is refused by name; and
 :func:`~dmipy_replay.replay.envelope.envelope_part_of` gives the part of an envelope that follows from the spec,
 which a read beyond is refused by."""
+import dataclasses
 import json
 from pathlib import Path
 
@@ -140,8 +141,10 @@ def test_a_specs_own_value_above_its_limit_is_refused_by_name():
 
 
 def test_a_relaxivity_limit_without_the_physics_it_limits_is_refused_by_name():
-    with pytest.raises(SpecError, match="no surface relaxivity"):
-        _spec(Limits(max_surface_relaxivity_m_per_s=5e-5), rho=0.0).validate()
+    spec = _spec(Limits(max_surface_relaxivity_m_per_s=5e-5), rho=0.0).validate()   # set at the read, up to the limit
+    assert envelope_part_of(spec).rho2_max == 5e-5
+    with pytest.raises(SpecError, match="no wall and no reflecting face"):
+        dataclasses.replace(spec, walls=[], validity=Validity(0.8e-6, ["gradient", "field"])).validate()
     with pytest.raises(SpecError, match="does not name"):
         _two_wall_spec(Limits(max_surface_relaxivity_m_per_s={"membrane": 5e-5}))
 

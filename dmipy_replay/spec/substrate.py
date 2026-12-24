@@ -655,11 +655,9 @@ def _limits(lim, d, pools, walls, dom):
         return
     _positive_finite(rho, "limits.max_surface_relaxivity_m_per_s")
     top = float(rho)
-    reads = dom_rho > 0.0 or any(max(float(w["surface_relaxivity"]["inside"]),
-                                      float(w["surface_relaxivity"]["outside"])) > 0.0 for w in walls)
-    if not reads:
-        raise SpecError(f"limits.max_surface_relaxivity_m_per_s is {rho!r} and the spec reads no surface relaxivity "
-                        "(no wall states one, the domain's is 0): a limit without the physics it limits")
+    if not walls and "reflect" not in dom["boundary"]:   # a wall's own value may be 0: relaxivity is set at the read
+        raise SpecError(f"limits.max_surface_relaxivity_m_per_s is {rho!r} and the spec has no wall and no reflecting "
+                        "face: a limit without the physics it limits")
     for w in walls:
         sd = w["surface_relaxivity"]
         for side in ("inside", "outside"):

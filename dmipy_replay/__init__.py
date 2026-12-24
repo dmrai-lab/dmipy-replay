@@ -31,6 +31,7 @@ from .replay.columnar import ColumnarPack, open_columnar
 from .replay.remote import RemotePack
 from .replay.time_segments import TimeSegmentLayout
 from .replay.planning import ReadPlan
+from .replay.walk_needs import WalkNeeds, CutPoints, PlayedLimits, walk_needs, scaled_sequences, ideal_pgse, square_pgse
 from .phantom.grid import Grid
 from .replay import hub
 from ._blas import cap_cpu_threads
@@ -58,5 +59,6 @@ __all__ = ["ScannerSequence", "Encoding", "Protocol", "Prescription", "B1Pulse",
            "tile_waveform", "pgse", "pgste", "fexi", "fexi_protocol", "fexi_bvalues", "ogse", "cpmg", "constant_gradient", "splice", "gre", "mgre", "bssfp", "ste", "pte", "dde", "tde", "mde", "from_btable", "Tissue", "SubstrateSpec",
            "inversion_recovery", "saturation_recovery", "vfa_spgr",
            "ReplayPack", "read_rpk", "compile_scheme", "Envelope", "envelope_of", "EnvelopePart", "envelope_part_of", "ColumnarPack", "open_columnar", "RemotePack", "TimeSegmentLayout",
+           "WalkNeeds", "CutPoints", "PlayedLimits", "walk_needs", "scaled_sequences", "ideal_pgse", "square_pgse",
            "ReadPlan", "Grid", "hub", "cap_cpu_threads", "Distribution", "FOD", "PoseResponse", "Acquisition",
            "StudyProtocol", "Study"]

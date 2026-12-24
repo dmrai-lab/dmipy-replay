@@ -12,6 +12,7 @@ three containers is one field or one derivation here:
   A lone binary signed gate takes an already signed gradient and masks its stored steps.
 * ``rf`` -- the :class:`~dmipy_replay.acquisition.rf.RFSchedule`. :attr:`chi_perp`, :attr:`TM`,
   :attr:`stimulated_echo`, :attr:`echoes` and :attr:`refocus_gap` are derived from it and ``G``.
+* ``scanner`` -- the optional scanner name supplied for walk planning.
 * ``readout`` -- the sample indices read; :attr:`echo_idx` is the last. Defaults to the grid's last sample (the
   grid ends at the readout), or to every echo of a multi-echo train. A stated readout can select those echoes.
 * ``timing`` -- the :class:`~dmipy_replay.acquisition.timing.SequenceTiming` budget, when built to one.
@@ -215,16 +216,21 @@ class ScannerSequence:
     gate: np.ndarray = None
     build_record: dict = None
     transverse_gate: np.ndarray | None = None
+    scanner: str | None = None
 
     def __getstate__(self) -> dict[str, object]:
-        """Keep the original pickle state when there is no separate transverse gate."""
+        """Omit optional fields added since the original pickle state."""
         state = self.__dict__.copy()
         if self.transverse_gate is None:
             state.pop("transverse_gate", None)
+        if self.scanner is None:
+            state.pop("scanner", None)
         return state
 
     def __post_init__(self):
         _set = lambda k, v: object.__setattr__(self, k, v)
+        if self.scanner is not None and (not isinstance(self.scanner, str) or not self.scanner.strip()):
+            raise ValueError(f"scanner: expected a name, got {self.scanner!r}")
         if self.prescription is not None and not isinstance(self.prescription, Prescription):
             raise TypeError(f"prescription is a Prescription; got {type(self.prescription).__name__}")
         if self.readout_window is not None:
@@ -330,6 +336,13 @@ class ScannerSequence:
     def T(self):
         """The span of the grid (s), including time before the excitation centre."""
         return (self.n_t - 1) * self.dt
+
+    @property
+    def walk_duration(self) -> float:
+        """Walk horizon in seconds, including the full grid when there is preparation."""
+        if self.timing is not None and self.timing.t_prep > 0.0:
+            return float(self.T)
+        return float(max(self.readout) * self.dt)
 
     @property
     def echo_idx(self):
@@ -585,6 +598,10 @@ class ScannerSequence:
                              f"{REFOCUS_ATOL:.0e})")
         return self
 
+    def peak_gradient(self):
+        """Largest magnitude played on each axis, per measurement, in T/m."""
+        return np.abs(np.asarray(self.played_gradient, dtype=np.float32)).max(axis=1)
+
     def peak_slew(self):
         """``(n_meas, 3)`` T/m/s: each measurement's largest step of the played gradient per axis,
         ``max_k |G_a[k+1] - G_a[k]| / dt``, the gradient taken as off before the first sample and after the last."""
@@ -598,8 +615,7 @@ class ScannerSequence:
         steps of :meth:`peak_slew`; the spacing term is the float32 rounding of the two samples of a step).
         Raises naming the measurement, the axis, the step and the limit; returns ``self``."""
         lim = np.broadcast_to(np.asarray(slew_max, dtype=np.float64), (3,))
-        G = np.asarray(self.played_gradient, dtype=np.float32)
-        top = np.abs(G).max(axis=1)                                          # (n_meas, 3), float32
+        top = self.peak_gradient()                                          # (n_meas, 3), float32
         allowed = lim[None, :] * self.dt + 2.0 * np.spacing(top).astype(np.float64)
         step = self.peak_slew() * self.dt
         over = step > allowed
