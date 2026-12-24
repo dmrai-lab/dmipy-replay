@@ -462,6 +462,110 @@
    "reason": "The Watson coefficients come from this package's own evaluation (so3.watson_sh): a positive-term series that is stable at small kappa where the analytic library's recurrence loses every digit, with the mean direction normalized once; the last bits move.",
    "version": "unreleased",
    "atol": 1e-12
+  },
+  {
+   "entry": {
+    "kind": "float",
+    "value": "0.0011009394859782583"
+   },
+   "group": "g02_pose_closed",
+   "key": "field/chi/asymmetry",
+   "reason": "The refocusing pulse splits its time step. Removing the leftover static-field phase changes the asymmetry in the echo.",
+   "version": "unreleased"
+  },
+  {
+   "entry": {
+    "dtype": "<c16",
+    "kind": "array",
+    "npz": "a16",
+    "sha256": "8451961c2a3fcd0859dace268d0bc664822800bc5fc06d3942764c37370ca1cf",
+    "shape": [
+     1,
+     5456
+    ]
+   },
+   "group": "g02_pose_closed",
+   "key": "field/chi/coeffs",
+   "reason": "The refocusing pulse splits its time step. Removing the leftover static-field phase changes the pose coefficients in the echo.",
+   "version": "unreleased"
+  },
+  {
+   "entry": {
+    "kind": "float",
+    "value": "6.763982534338585e-06"
+   },
+   "group": "g04_pose_batch_series",
+   "key": "field_series/0/asymmetry",
+   "reason": "The refocusing pulse splits its time step. Removing the leftover static-field phase changes the asymmetry in this encoding’s echo.",
+   "version": "unreleased"
+  },
+  {
+   "entry": {
+    "dtype": "<c16",
+    "kind": "array",
+    "npz": "a18",
+    "sha256": "0437a18e8b0cafb8be575972004599fa26d2361a9c4d9d6cac9e7127c44f4cda",
+    "shape": [
+     1,
+     1330
+    ]
+   },
+   "group": "g04_pose_batch_series",
+   "key": "field_series/0/coeffs",
+   "reason": "The refocusing pulse splits its time step. Removing the leftover static-field phase changes the pose coefficients in this encoding’s echo.",
+   "version": "unreleased"
+  },
+  {
+   "entry": {
+    "kind": "float",
+    "value": "4.603538977975485e-06"
+   },
+   "group": "g04_pose_batch_series",
+   "key": "field_series/1/asymmetry",
+   "reason": "The refocusing pulse splits its time step. Removing the leftover static-field phase changes the asymmetry in this encoding’s echo.",
+   "version": "unreleased"
+  },
+  {
+   "entry": {
+    "dtype": "<c16",
+    "kind": "array",
+    "npz": "a20",
+    "sha256": "b52f5da9e8301426dc4826b20f84303940ff6b495079e4b3152a258be24eedd6",
+    "shape": [
+     1,
+     1330
+    ]
+   },
+   "group": "g04_pose_batch_series",
+   "key": "field_series/1/coeffs",
+   "reason": "The refocusing pulse splits its time step. Removing the leftover static-field phase changes the pose coefficients in this encoding’s echo.",
+   "version": "unreleased"
+  },
+  {
+   "entry": {
+    "kind": "float",
+    "value": "6.763784211168117e-06"
+   },
+   "group": "g04_pose_batch_series",
+   "key": "field_series/2/asymmetry",
+   "reason": "The refocusing pulse splits its time step. Removing the leftover static-field phase changes the asymmetry in this encoding’s echo.",
+   "version": "unreleased"
+  },
+  {
+   "entry": {
+    "dtype": "<c16",
+    "kind": "array",
+    "npz": "a22",
+    "sha256": "4122a70c64886b998c53728adc1b96130c36ca840ea2fd60ed6c5ffdbac73e23",
+    "shape": [
+     1,
+     1330
+    ]
+   },
+   "group": "g04_pose_batch_series",
+   "key": "field_series/2/coeffs",
+   "reason": "The refocusing pulse splits its time step. Removing the leftover static-field phase changes the pose coefficients in this encoding’s echo.",
+   "version": "unreleased"
   }
  ]
 }
