@@ -216,6 +216,13 @@ class ScannerSequence:
     build_record: dict = None
     transverse_gate: np.ndarray | None = None
 
+    def __getstate__(self) -> dict[str, object]:
+        """Keep the original pickle state when there is no separate transverse gate."""
+        state = self.__dict__.copy()
+        if self.transverse_gate is None:
+            state.pop("transverse_gate", None)
+        return state
+
     def __post_init__(self):
         _set = lambda k, v: object.__setattr__(self, k, v)
         if self.prescription is not None and not isinstance(self.prescription, Prescription):
