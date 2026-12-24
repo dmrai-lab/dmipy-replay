@@ -10,6 +10,7 @@ the project follows [Semantic Versioning](https://semver.org/).
 - Idealised pulses read from a stored column of instants and stretches (`docs/ideal-pulses.md`): signal, displacement moments D(t) and K(t) with standard errors, named refusals, and the views carrying the column.
 - A pack may store the ordinary position bands beside the column (the column is the default, the bands are stored when asked for): an idealised sequence reads the column, a finite gradient the bands exactly as in the same pack without the column, the result's plan names the source that answered, and every view moves both halves together.
 - Orbit and orientation-distribution reads take `axial_diffusion="free"`: the motion along a sealed straight fibre is read as free diffusion in continuous time inside the angle average, replacing the walk's own axial motion, so no step law is asked of the header.
+- The default CPU thread cap only lowers: with no argument and no `DMIPY_REPLAY_CPU_THREADS`, each BLAS pool and torch keeps the smaller of the default and the threads it has now, so `OMP_NUM_THREADS=1` stays at one thread through the first read; an explicit count, by argument or by the variable, holds up or down.
 
 ### Upgrading from 0.3.5
 

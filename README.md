@@ -309,7 +309,10 @@ applies.
 (`dmipy_replay.replay.container`, the file mapped copy-on-write) and the Hub over plain HTTPS with the standard library.
 The extras: `pose` (scipy, threadpoolctl: the pose expansion's special functions and rotations, and the CPU thread
 cap, `dr.cap_cpu_threads` / `DMIPY_REPLAY_CPU_THREADS`), `jax` and `torch` (the same arithmetic on another array
-library and device), `all`. Every route runs on numpy unless `backend="jax"` or `backend="torch"` is stated; a route
+library and device), `all`. `DMIPY_REPLAY_CPU_THREADS`, like an argument to `dr.cap_cpu_threads`, states the cap
+outright, up or down; with neither, the cap only lowers — each BLAS pool and torch keeps the smaller of the default
+(8, bounded by the usable cores) and the threads it already has, so `OMP_NUM_THREADS=1` stays at one. Every route runs
+on numpy unless `backend="jax"` or `backend="torch"` is stated; a route
 whose extra is not installed is refused with its `pip install 'dmipy-replay[...]'`.
 
 The **code** is Apache-2.0. The **packs** state their licence terms in their headers (`pack_license`).
