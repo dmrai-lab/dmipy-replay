@@ -347,8 +347,9 @@ class ScannerSequence:
         that sorts a span of time by the sign it holds -- a segment of one sign, the sign a plateau is played at --
         rather than integrating through it."""
         s = self.rf.sign(np.arange(self.n_t) * self.dt)
-        if self._transverse is not None:
-            s = s * np.asarray(self._transverse, np.float32)
+        transverse = getattr(self, "_transverse")
+        if transverse is not None:
+            s = s * np.asarray(transverse, np.float32)
         return s
 
     @property

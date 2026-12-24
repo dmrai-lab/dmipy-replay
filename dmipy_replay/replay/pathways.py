@@ -56,7 +56,7 @@ def gate_sign(gate, edges, n_t, dt, train=()):
     """
     t = np.arange(int(n_t)) * float(dt)
     sign = np.zeros(int(n_t))
-    held = {}                                     # interval index -> the sign the pathway wore over it
+    held: dict[int, float] = {}                   # interval index -> the sign the pathway wore over it
     last = 1.0
     for k, kind in enumerate(gate):
         if k + 1 >= len(edges):
@@ -77,7 +77,9 @@ def gate_sign(gate, edges, n_t, dt, train=()):
     # a refocusing pulse between two samples: the step that holds it counts its time on each side, as the
     # acquisition's own gate does (:meth:`~dmipy_replay.acquisition.rf.RFSchedule.step_sign`)
     for k in range(1, len(edges) - 1):
-        before, after = held.get(k - 1, 0.0), held.get(k, 0.0)
+        if k - 1 not in held or k not in held:
+            continue                                  # an interval the gate does not state has no sign to mix
+        before, after = held[k - 1], held[k]
         if before * after < 0.0:
             hit = pulse_in_step(t, edges[k])
             if hit is not None:

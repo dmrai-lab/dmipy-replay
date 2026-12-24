@@ -772,7 +772,7 @@ class RFSchedule(tuple):
         tol = _grid_tol(t, tol)
         s = self._sample_sign(t, tol, refocusing=False)
         r = np.ones_like(t, dtype=np.float32)
-        held = {}                                                # step -> the instants of the refocusing pulses in it
+        held: dict[int, list[float]] = {}                        # step -> the instants of the refocusing pulses in it
         for e in self._flipping(True):
             if e.label == 'recall':
                 continue

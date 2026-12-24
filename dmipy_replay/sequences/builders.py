@@ -1441,14 +1441,9 @@ def from_btensor_waveform(G, dt, *, echo_idx=None, TE=None, timing=None):
     TE_, te_auto = _resolve_te(TE, T_total, n_m)
     te2 = int(round((float(TE_[0]) / 2.0) / dt))      # the spin-echo 180 position
     echo_asked = echo_idx
-    t_180 = float(TE_[0]) / 2.0                       # the default 180 is AT TE/2, between two samples on an odd step count
-    if echo_idx is None:
-        echo_idx = te2
-    else:
-        t_180 = None                                  # a stated sample is where the 180 is played
-    echo_idx = int(np.clip(echo_idx, 0, n_t - 1))
-    if t_180 is None:
-        t_180 = echo_idx * dt
+    echo_idx = int(np.clip(te2 if echo_idx is None else echo_idx, 0, n_t - 1))
+    # the default 180 is AT TE/2, between two samples on an odd step count; a stated sample is where the 180 is played
+    t_180 = float(TE_[0]) / 2.0 if echo_asked is None else echo_idx * dt
     if abs(echo_idx - te2) > 1:                       # beyond rounding
         raise ValueError(
             f"from_btensor_waveform: echo_idx={echo_idx} places the 180 at {echo_idx * dt * 1e3:.2f} ms, not "
