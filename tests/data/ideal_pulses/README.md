@@ -33,6 +33,10 @@ rational text.
   (`column-and-bands.sha256`). The column is the default; the bands are stored because the
   walk was walked with a caller-supplied envelope. An idealised sequence reads the column, a
   finite gradient the bands, and the result's plan names the source that answered.
+- `cylinder.rpk` — the writer's pack of water sealed in one cylinder of radius 3 µm along z (dmipy-sim, 2048 walkers,
+  D = 1.7e-9, anchor at 0.005 s, instants at 0, 0.005, 0.015, 0.045 s, stretches over [0.005, 0.015] and
+  [0.035, 0.045] s), made by `make_cylinder.py`. Free along its axis and held across it, so a read that forgets the
+  pack's orientation shows.
 
 Regenerate the two small packs with `python tests/data/ideal_pulses/make_fixture.py` (writes
 both packs and `SHA256SUMS`; the maker's `build_free` / `build_sphere` also serve the

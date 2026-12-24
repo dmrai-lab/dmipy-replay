@@ -1181,11 +1181,22 @@ class ReplayPack:
         it is, with an echo within the walk."""
         return _integrals.prefix_view(self, t)
 
+    @property
+    def instants(self):
+        """The stored instants as exact text in seconds, ready to state as a pulse's ``time_s`` or in
+        :meth:`displacement_moments`. A view at another diffusivity gives its moved times."""
+        return _integrals.stored_times(self)[0]
+
+    @property
+    def stretches(self):
+        """The stored stretches as pairs of exact text in seconds, ready to state as a lobe's interval."""
+        return _integrals.stored_times(self)[1]
+
     def displacement_moments(self, t1, t2, *, direction=None, compartment=None):
         """MSD, D(t) and K(t) between two stored instants, with a standard error for each.
 
         The difference is formed per walker, before averaging, so each error counts each walker once.
-        ``direction`` projects onto a unit vector; with no direction the three axes are read as three directions
+        ``direction`` projects onto a unit vector of the pack's own frame; with no direction the three axes are read as three directions
         and their moments averaged. ``compartment`` restricts the read to one water. K is a ratio; its error is
         formed by the delta method on the ratio of means (see
         :func:`dmipy_replay.replay.position_integrals.displacement_moments`). A pack without the column is
@@ -2802,6 +2813,8 @@ class ReplayPack:
         costs the first column of the endpoint tensors -- no band is decoded. It is what partitions a walk into
         voxels (RPH.md: ``voxel = floor((r0 - origin) / voxel_size)``), which is why it must not depend on the band.
         """
+        if _integrals.only(self.meta):
+            return _integrals.start_positions(self)
         from .compression import position_starts, require_position_method
         require_position_method(self.method)
         return np.ascontiguousarray(position_starts(self.arrays))

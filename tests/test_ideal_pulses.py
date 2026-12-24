@@ -410,6 +410,82 @@ def test_idealised_sequence_on_bands_pack_refused():
         bands.prefix(0.05)
 
 
+def _fibre_wave(kind, axis, strength=1.0):
+    """A pulse pair at 5e5 rad/m, square lobes of 20 mT/m, or both in one sequence, along ``axis`` in the scanner."""
+    axis = np.asarray(axis, float)
+    wave = {"pulse_shape": "square" if kind == "lobes" else "ideal", "notice": NOTICE, "echo_s": 0.05}
+    if kind != "lobes":
+        wave["pulses"] = [{"time_s": t, "moment_rad_per_m": list(s * strength * 5e5 * axis)}
+                          for t, s in (("1/200", 1), ("3/200", -1))]
+    if kind != "pulses":
+        wave |= {"intervals_s": [["1/200", "3/200"], ["7/200", "9/200"]],
+                 "gradients_t_per_m": [list(s * strength * 0.02 * axis) for s in (1, -1)]}
+    return wave
+
+
+@pytest.mark.parametrize("kind", ["pulses", "lobes", "both"])
+def test_the_packs_orientation_turns_every_pulse_shape(kind):
+    """A fibre turned to x and encoded along x is free along itself; the read equals the unturned pack encoded along z,
+    walker by walker, and a tilted pose equals the sequence turned the other way."""
+    pack = opened("cylinder")
+    turned = pack.walker_signals(_fibre_wave(kind, [1, 0, 0]), orientation=[1, 0, 0])[2]
+    along = pack.walker_signals(_fibre_wave(kind, [0, 0, 1]))[2]
+    np.testing.assert_allclose(turned.real, along.real, atol=1e-9)
+    across = pack.walker_signals(_fibre_wave(kind, [1, 0, 0]))[2]
+    assert abs(across.mean()) > abs(along.mean()) + 0.05        # a forgotten orientation is one a read can see
+    tilt = np.array([0.6, 0.0, 0.8])
+    R = np.asarray(pack.pose_rotation(tilt))
+    direction = np.array([0.48, 0.6, 0.64])
+    np.testing.assert_allclose(pack.walker_signals(_fibre_wave(kind, direction), orientation=tilt)[2],
+                               pack.walker_signals(_fibre_wave(kind, direction @ R))[2], atol=1e-9)
+
+
+def test_a_turned_fibre_gives_free_water_along_itself():
+    """Closed form: free diffusion along the axis, 1.7e-9 m^2/s, for the pulse pair and for the lobes."""
+    pack = opened("cylinder")
+    pulses = pack.replay(_fibre_wave("pulses", [1, 0, 0]), orientation=[1, 0, 0])[0]
+    assert pulses == pytest.approx(np.exp(-(5e5) ** 2 * 1.7e-9 * 0.01), abs=4 / np.sqrt(2 * 2048))
+    b = (GAMMA * 0.02 * 0.01) ** 2 * (0.03 - 0.01 / 3)
+    lobes_signal = pack.replay(_fibre_wave("lobes", [1, 0, 0]), orientation=[1, 0, 0])[0]
+    assert lobes_signal == pytest.approx(np.exp(-b * 1.7e-9), abs=4 / np.sqrt(2 * 2048))
+
+
+def test_a_partition_phantoms_pose_reaches_the_idealised_read():
+    """The pose of a phantom that places the pack turns the pulses too."""
+    from dmipy_replay.phantom import Grid, PackSubstrate, PartitionPhantom, Pose
+
+    pack = opened("cylinder")
+    phantom = PartitionPhantom([PackSubstrate(pack, m0=1.0)], Grid(shape=(1, 1, 1), voxel_size_m=(1e-3,) * 3))
+    turn = np.asarray(pack.pose_rotation([1, 0, 0]))
+    seen = phantom.with_pose(Pose(turn)).replay(_fibre_wave("pulses", [1, 0, 0]), complex_signal=True)
+    flat = np.asarray(seen).reshape(-1)
+    flat = flat[np.isfinite(flat)]
+    assert abs(flat).max() < 0.3 < abs(pack.replay(_fibre_wave("pulses", [1, 0, 0]))[0])
+
+
+def test_a_pack_without_starts_is_not_placed_in_voxels():
+    pack = opened("cylinder")
+    record = pack.meta["walk_params"]["position_integrals"]
+    assert pack.r0.shape == (pack.n_walkers, 3) and np.abs(pack.r0[:, :2]).max() <= 3e-6 * (1 + 1e-6)
+    del pack.arrays[record["start_position"]]
+    with pytest.raises(ValueError, match="position_integrals_start_missing"):
+        _ = pack.r0
+
+
+@pytest.mark.parametrize("ratio", [1.0, 1 / 3, 0.7])
+def test_the_stored_times_of_a_view_are_ready_to_state(ratio):
+    """``instants`` and ``stretches`` give text that every read of the view takes, also where the times are fractions."""
+    pack = opened("cylinder").at_diffusivity(1.7e-9 * ratio)
+    assert len(pack.instants) == 4 and len(pack.stretches) == 2
+    _, first, second, last = sorted(pack.instants, key=Fraction)
+    pack.displacement_moments(first, last)
+    echo = float(Fraction(last))
+    pack.replay({"pulse_shape": "ideal", "notice": NOTICE, "echo_s": last, "pulses": [
+        {"time_s": first, "moment_rad_per_m": [1e5, 0, 0]}, {"time_s": second, "moment_rad_per_m": [-1e5, 0, 0]}]})
+    pack.replay({"pulse_shape": "square", "notice": NOTICE, "echo_s": echo, "intervals_s": [list(s) for s in pack.stretches],
+                 "gradients_t_per_m": [[0.01, 0, 0], [-0.01, 0, 0]]})
+
+
 @pytest.mark.parametrize("options", [dict(estimator="axial-orbit"), dict(estimator="odf"),
                                      dict(estimator="axial-orbit", axial_diffusion="free")])
 def test_orientation_averages_are_refused_for_an_idealised_sequence(options):

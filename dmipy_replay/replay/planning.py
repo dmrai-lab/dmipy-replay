@@ -210,7 +210,7 @@ class ReadPlan:
     def as_dict(self):
         out = dict(asdict(self), error=self.error, limit=self.limit)
         del out["cutoff_error"]  # Keep the summary schema for consumers of the scalar plan.
-        for key in ("uncertified", "estimator_note"):   # stated only where there is one
+        for key in ("uncertified", "estimator_note", "position_source"):   # stated only where there is one
             if out[key] is None:
                 del out[key]
         return out

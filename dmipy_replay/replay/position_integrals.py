@@ -277,6 +277,15 @@ def _start_position(pack, record):
     return None
 
 
+def start_positions(pack):
+    """``(n_w, 3)``: where every walker of a pack without bands started, or a refusal by name when it stores no starts."""
+    start = _start_position(pack, _record_of(pack))
+    if start is None:
+        raise ValueError("position_integrals_start_missing: this pack stores no start position, so its walkers cannot be "
+                         "placed in voxels")
+    return start
+
+
 def _compartment_mask(pack, record, compartment):
     """The walker mask of one water: a pool id against the label column, or a boolean mask."""
     labels = np.asarray(pack.arrays[record["pool_at_start"]])
@@ -376,13 +385,14 @@ def walker_signals(pack, waveform, *, orientation, compartment):
     if shape not in ("ideal", "square"):
         raise ValueError("position_integral_lobe_shape: allowed shapes are 'ideal' (pulses without width) "
                          "and 'square' (finite lobes)")
-    echo = float(waveform["echo_s"])
+    echo = float(_time(waveform["echo_s"], "echo_s")) if np.isscalar(waveform["echo_s"]) else np.nan
     limit_t = float(pack.meta["walk_params"]["T_max"])
     if not np.isfinite(echo) or not 0 < echo <= limit_t:
         raise ValueError(f"position_integral_window: echo_s {echo:g} s exceeds the walk limit {limit_t:g} s")
     n_w = int(pack.meta["walk_params"]["n_walkers"])
     phase = np.zeros(n_w, dtype=np.float64)
-    moment = np.zeros(3)                       # the sequence's total moment, rad/m
+    turn = np.eye(3) if orientation is None else np.asarray(pack.pose_rotation(orientation), dtype=np.float64)
+    moment = np.zeros(3)                       # the sequence's total moment in the substrate frame, rad/m
     scale = 0.0                                # the sum of the moments' magnitudes, rad/m
     if shape == "ideal" or "pulses" in waveform:
         pulses = waveform.get("pulses")
@@ -406,11 +416,13 @@ def walker_signals(pack, waveform, *, orientation, compartment):
                 raise ValueError(f"position_integrals_moment_limit: |q| = {norm:g} rad/m exceeds "
                                  f"the certified {float(q_max):g} rad/m")
             entry = _instant_entry(entries, anchor_index, t)
+            q = q @ turn                       # into the substrate frame, as the lobes' gradients below
             phase += _decode(pack, record, entry) @ q
             moment += q
             scale += norm
     if shape == "square" or "intervals_s" in waveform:
-        intervals = np.asarray(waveform["intervals_s"], dtype=np.float64)
+        edges = [[_time(t, "interval edge") for t in pair] for pair in np.asarray(waveform["intervals_s"], dtype=object)]
+        intervals = np.asarray(edges, dtype=np.float64)
         gradients = np.asarray(waveform["gradients_t_per_m"], dtype=np.float64)
         if (intervals.ndim != 2 or intervals.shape[1] != 2 or len(intervals) == 0
                 or gradients.shape != (len(intervals), 3) or not np.isfinite(gradients).all()
@@ -425,10 +437,8 @@ def walker_signals(pack, waveform, *, orientation, compartment):
         if maximum > float(g_max) and not isclose(maximum, float(g_max), rel_tol=1e-12):
             raise ValueError(f"position_integral_gradient_limit: {maximum:g} T/m exceeds the certified "
                              f"{float(g_max):g} T/m")
-        if orientation is not None:
-            gradients = gradients @ pack.pose_rotation(orientation)
-        for (start, stop), gradient in zip(intervals, gradients, strict=True):
-            a, b = _time(start, "interval start"), _time(stop, "interval stop")
+        gradients = gradients @ turn
+        for (a, b), gradient in zip(edges, gradients, strict=True):
             span = _span_entries(entries, a, b)
             integral = sum((_decode(pack, record, e) for e in span), start=np.zeros((n_w, 3)))
             phase += GAMMA * (integral @ gradient)
@@ -454,11 +464,22 @@ def walker_signals(pack, waveform, *, orientation, compartment):
     return w, w, np.exp(1j * phase[:, None])
 
 
+def stored_times(pack):
+    """``(instants, stretches)`` of the column as text: every instant, and every stretch as its two edges, in seconds from the
+    start of the walk. The text is exact and is what a sequence or :func:`displacement_moments` states: on a view at
+    another diffusivity the times are fractions that a product of floats often misses by its last digit."""
+    if FEATURE not in pack.meta.get("requires", []):
+        raise ValueError("position_integrals_missing: this pack stores no instants or stretches")
+    entries = _entries(_record_of(pack))
+    return (tuple(_text(e["left"]) for e in entries if e["kind"] == "instant"),
+            tuple((_text(e["left"]), _text(e["right"])) for e in entries if e["kind"] == "stretch"))
+
+
 def displacement_moments(pack, t1, t2, *, direction=None, compartment=None):
     """MSD, D(t) and K(t) between two stored instants, with a standard error for each.
 
     The difference is formed **per walker, before averaging**, so each standard error counts
-    each walker once. ``direction`` projects the per-walker difference onto a unit vector;
+    each walker once. ``direction`` projects the per-walker difference onto a unit vector of the pack's own frame;
     with no direction the three axes are read as three directions and their moments
     averaged. ``compartment`` restricts the read to one water (the record's label column).
 

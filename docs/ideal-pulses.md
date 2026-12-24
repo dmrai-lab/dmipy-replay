@@ -101,12 +101,20 @@ Every read whose walkers include the declared water carries the statement in its
 the moments dictionary and the signal's plan — and a read of the inside alone carries
 nothing. A pack that declares no exterior water carries nothing either.
 
+## Turning and placing the pack
+
+`orientation` turns pulses without width and finite lobes alike: both are taken into the pack's own frame before the
+phase is formed. A phantom that places the pack passes its pose the same way, and bins the walkers by the stored
+start positions; a pack that stores none is refused by name (`position_integrals_start_missing`).
+`displacement_moments` takes its `direction` in the pack's own frame.
+
 ## The views carry the column
 
 `pack.at_length_scale(s)` scales the displacements by `s` (diffusivity by `s²`);
 `pack.at_diffusivity(D)` moves every edge and instant to `t D / D'` — the moved times are
 stated exactly in the view's descriptor, and a time outside the moved set is refused with
-the nearest moved one; `pack.prefix(t)` drops the entries past `t` (a cut before the
+the nearest moved one (`pack.instants` and `pack.stretches` give the exact times as text, ready to state in a
+sequence); `pack.prefix(t)` drops the entries past `t` (a cut before the
 anchor is refused by name); `pack.walkers(a, b)` slices the column's rows, re-coded on the
 same lattice. The stored streams stay byte-identical through every view; the similarity is
 applied when a phase or a moment is formed. On a pack that stores bands beside the column
