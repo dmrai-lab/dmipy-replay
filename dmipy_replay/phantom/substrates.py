@@ -336,7 +336,8 @@ def _echo_time(seq):
     if getattr(seq, "gate", None) is not None:
         if timing is not None and timing.t_prep > 0.0:
             chi = seq.chi_perp
-            return float((seq.echo_idx if chi is None else chi[:seq.echo_idx].sum()) * seq.dt)
+            samples = seq.echo_idx if chi is None else np.count_nonzero(chi[:seq.echo_idx])
+            return float(samples * seq.dt)
         return float(seq.T) if seq.TM is None else float(seq.T) - float(seq.TM)
     enc = getattr(seq, "encoding", None)
     TE = getattr(enc, "TE", None) if enc is not None else None
