@@ -12,7 +12,7 @@ start position is stored once, as ``start_position`` names.
 
 Each entry's numbers are whole numbers of its stated ``number_step`` at its ``bits`` depth,
 stochastically rounded in the walk and losslessly coded per entry (``stream`` and
-``chunks``, the lab's codec named by the record's ``codec``); the descriptor records the
+``chunks``, the bitshuffle-zlib codec the record's ``codec`` names); the descriptor records the
 largest rounding and the phase error at the largest q or G, the walk's step, the water's
 label column, and the largest q and G it holds for. Times are exact (rational or decimal
 text) and compared exactly: an instant or edge that is not stored is refused, naming the

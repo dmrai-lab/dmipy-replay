@@ -8,6 +8,7 @@ the project follows [Semantic Versioning](https://semver.org/).
 ### Added
 
 - Idealised pulses read from a stored column of instants and stretches (`docs/ideal-pulses.md`): signal, displacement moments D(t) and K(t) with standard errors, named refusals, and the views carrying the column.
+- A pack may store the ordinary position bands beside the column (the column is the default, the bands are stored when asked for): an idealised sequence reads the column, a finite gradient the bands exactly as in the same pack without the column, the result's plan names the source that answered, and every view moves both halves together.
 
 ### Upgrading from 0.3.5
 

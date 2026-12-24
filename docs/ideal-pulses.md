@@ -11,15 +11,25 @@ walker); the start position is stored once, as `start_position` names.
   edges, in metre seconds, summed along the path as walked.
 
 Each entry's numbers are whole numbers of its stated `number_step` at its `bits` depth,
-stochastically rounded in the walk and losslessly coded per entry with the lab's codec
-(`stream` and `chunks`, the codec the record names). The descriptor records the largest
+stochastically rounded in the walk and losslessly coded per entry with the bitshuffle-zlib
+codec (`stream` and `chunks`, the codec the record names). The descriptor records the largest
 rounding and the phase error at the largest q or G, the walk's step, the water's label
 column, and the largest q and G it holds for. Times are exact (rational or decimal text)
 and compared exactly: an instant or edge that is not stored is refused, naming the nearest
-stored one — never interpolated, never read from bands. A pack declares the column or its
-bands, not both. Everything read this way carries the record's `notice`: *Idealised pulses,
-not playable on a scanner*. Surface relaxation and a magnetic field are refused by name;
-the columns `local_time_instants` and `field_instants` are reserved for them.
+stored one — never interpolated, never read from bands. Everything read this way carries the
+record's `notice`: *Idealised pulses, not playable on a scanner*. Surface relaxation and a
+magnetic field are refused by name; the columns `local_time_instants` and `field_instants`
+are reserved for them.
+
+The column is the default; a pack may store the ordinary position bands **beside** it — the
+record's `band_hz` and `bands_per_window` name them, and the pack carries its ordinary window
+table and band tensors. An idealised sequence is still read from the column, never from the
+bands; a finite gradient — a scanner's sequence — is read from the bands exactly as in the
+same pack without the column, with the ordinary route's own limits, and the result's plan
+names the source that answered (`position_source`: `"position_integrals"` for the column,
+`"bands"` for the stored bands). The start position is the array `start_position` names;
+when that name stores no array and the pack carries bands, it is the first band window's
+start — the position coefficients' first exact endpoint, read with no band decoded.
 
 The examples below use a pack `pack` that carries the column (see
 `tests/data/ideal_pulses/` for small packs in this form, and the writer's own
@@ -99,4 +109,8 @@ stated exactly in the view's descriptor, and a time outside the moved set is ref
 the nearest moved one; `pack.prefix(t)` drops the entries past `t` (a cut before the
 anchor is refused by name); `pack.walkers(a, b)` slices the column's rows, re-coded on the
 same lattice. The stored streams stay byte-identical through every view; the similarity is
-applied when a phase or a moment is formed.
+applied when a phase or a moment is formed. On a pack that stores bands beside the column
+each view moves both halves together — the record beside the ordinary arrays, the walker
+slice cutting both on the same rows — and `prefix` refuses by name, with the reason, a cut
+that would shorten the walk: the reader never cuts or re-describes stored bands, and a
+shorter duration is read from the pack as it is, with an echo within the walk.
