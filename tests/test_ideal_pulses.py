@@ -465,6 +465,7 @@ def test_a_partition_phantoms_pose_reaches_the_idealised_read():
 
 @pytest.mark.parametrize("kind", ["pulses", "lobes", "both"])
 def test_a_distribution_of_orientations_is_refused_by_name(kind):
+    pytest.importorskip("scipy")
     from dmipy_replay import FOD
 
     fod = FOD.watson(4.0, [0, 0, 1])
