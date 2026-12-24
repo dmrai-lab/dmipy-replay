@@ -33,8 +33,7 @@ def partitions(ns):
     t = templates(ns)
     ste = t["pgste"]
     lobes = ns.Partition.of("lobes", ste).segments
-    eg = np.asarray(ste.effective_gate)
-    z = np.flatnonzero(eg == 0)
+    z = np.flatnonzero(ste.rf.transverse_gate(ste.n_t, ste.dt) == 0)
     z = z[(z * ste.dt > lobes[0][1]) & (z * ste.dt < lobes[1][0])]
     mixing = (z[0] * ste.dt, (z[-1] + 1) * ste.dt)
     i0, i1 = _I0 * t["tensor"].dt, _I1 * t["tensor"].dt

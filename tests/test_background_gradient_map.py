@@ -191,7 +191,8 @@ def test_a_stimulated_echo_in_a_magnets_gradient_is_balanced_to_one_sample_per_c
     ste = sequences.pgste([[0, 0, 1]], 7.6e-3, 38.3e-3, gradient_strengths=0.1, n_t=1000, slew_rate=np.inf,
                           ste_flip_angles=(90.0, 90.0, 90.0))
     played = ste.with_background_gradient([0.0, 0.0, g0])
-    changes = int(np.count_nonzero(np.diff(ste.effective_gate)))
+    sample_gate = ste.rf.sign(np.arange(ste.n_t) * ste.dt) * ste.rf.transverse_gate(ste.n_t, ste.dt)
+    changes = int(np.count_nonzero(np.diff(sample_gate)))
     assert changes >= 2
     assert float(played._imposed_sample[0]) == pytest.approx(changes * played.dt * g0, rel=1e-6)
     silent = played.with_gradient(np.asarray(played.G) - np.asarray(ste.G))            # the background alone

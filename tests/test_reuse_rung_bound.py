@@ -88,9 +88,9 @@ def test_the_transverse_bound_is_gamma_radius_times_the_integral_of_the_dropped_
     # a rung's cylinder off the frame's origin adds its offset to the radius; the field's in-plane gradient adds its own
     off = ru.dropped_phase_bound(seq, T_VIEW, a=A, centre_m=[3e-7, 4e-7], D=D, z2=0.0)
     assert off[0] == pytest.approx(want * (A + 5e-7) / A, rel=1e-12)
-    gate = np.abs(np.asarray(seq.effective_gate, np.float64))
     fld = ru.dropped_phase_bound(seq, T_VIEW, a=A, centre_m=[0.0, 0.0], D=D, z2=0.0, g_field=2e3)
-    assert fld[0] == pytest.approx(want + GAMMA * A * 2e3 * float(gate[j] @ span), rel=1e-12)
+    # The spin echo stays transverse, including throughout the refocusing step.
+    assert fld[0] == pytest.approx(want + GAMMA * A * 2e3 * float(span.sum()), rel=1e-12)
 
 
 def test_the_axial_bound_is_the_rms_of_the_free_walk_not_the_radius():
@@ -205,11 +205,10 @@ def test_the_in_plane_field_gradient_over_the_dropped_time_is_part_of_the_bound(
     r0 = ru.read_lumens(lad, _seq([(0, 0.002, 0.010, 0.0)]), [_lumen(A)], D=D, field=field)[0]
     r1 = ru.read_lumens(lad, seq, [_lumen(A, c1=c1)], D=D, field=field)[0]
     g1 = np.hypot(*[field.tesla(c1[:, d]) for d in range(2)])
-    gate = np.abs(np.asarray(seq.effective_gate, np.float64))
     j = np.arange(int(seq.echo_idx))
     span = np.clip((j + 1) * float(seq.dt) - np.maximum(j * float(seq.dt), T_VIEW), 0.0, None)
     assert np.all(r0.dropped == 0.0)                                          # no gradient, no c1: nothing to bound
-    assert r1.dropped[0] == pytest.approx(GAMMA * A * g1 * float(gate[j] @ span), rel=1e-9) and r1.dropped[0] > 0
+    assert r1.dropped[0] == pytest.approx(GAMMA * A * g1 * float(span.sum()), rel=1e-9) and r1.dropped[0] > 0
 
 
 # ---- exactly 0: the present numbers, bit for bit -----------------------------------------------------------------------
