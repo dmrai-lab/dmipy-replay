@@ -823,14 +823,11 @@ class ReplayPack:
         """
         if isinstance(waveform, ScannerSequence):
             duration = self.T_window * self.n_windows
-            if waveform.timing is not None and waveform.timing.t_prep > 0.0:
-                if waveform.T > duration * (1.0 + 1e-12):
-                    raise ValueError(f"echo_beyond_walk: the full sequence grid including preparation "
-                                     f"({waveform.T!r} s) exceeds the walk's duration {duration!r} s")
-                return
-            echo = max(waveform.readout) * waveform.dt
-            if echo > duration * (1.0 + 1e-12):
-                raise ValueError(f"echo_beyond_walk: echo time {echo!r} s exceeds the walk's duration {duration!r} s")
+            end = waveform.walk_duration
+            if end > duration * (1.0 + 1e-12):
+                what = (f"the full sequence grid including preparation ({end!r} s)"
+                        if waveform.timing is not None and waveform.timing.t_prep > 0.0 else f"echo time {end!r} s")
+                raise ValueError(f"echo_beyond_walk: {what} exceeds the walk's duration {duration!r} s")
 
     @property
     def rho2_over_D_max(self):
