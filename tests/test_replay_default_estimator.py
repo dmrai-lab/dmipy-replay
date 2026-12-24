@@ -24,7 +24,7 @@ import pytest
 
 import dmipy_replay as dr
 from dmipy_replay.acquisition.scanner_sequence import _gradient_profiles, collinearity_rtol
-from dmipy_replay.replay import orbit
+from dmipy_replay.replay import compile_scheme, orbit, replay_signal
 from dmipy_replay.replay.compression import position_starts
 
 DATA = Path(__file__).parent / "data"
@@ -63,6 +63,19 @@ def with_weights(pack, weights):
     arrays["spin_weights"] = np.asarray(weights, np.float32)
     pack.arrays = arrays
     return pack
+
+
+def test_compiled_replay_of_plain_arrays_matches_the_pack_bit_for_bit():
+    pack = pack_of("cylinder.rpk")
+    seq = pgse([[1, 0, 0], [0, 0, 1]], [1e9, 3e9])
+    W = compile_scheme(seq.G_eff, seq.dt, pack.K, T=pack.T_window)
+    arrays = dict(pack.arrays)
+    for options in ({}, {"rho2_over_D": 500.0}):
+        expected = replay_signal(pack, W, complex_signal=True, **options)
+        actual = replay_signal(arrays, W, complex_signal=True, **options)
+        assert actual.tobytes() == expected.tobytes()
+    with pytest.raises(ValueError, match="gated surface relaxivity requires a ReplayPack"):
+        replay_signal(arrays, W, rho2_over_D=500.0, gate=np.ones(seq.G.shape[1]), dt_gate=seq.dt)
 
 
 # ------------------------------------------------------------------------------------ M1: the collinearity test
