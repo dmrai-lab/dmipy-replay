@@ -61,6 +61,39 @@ covers instead: declare `"pulse_shape": "square"` with `intervals_s` and
 `gradients_t_per_m`, and the two kinds may stand in one dict. On free water the pair
 above answers `exp(-b D)` with `b = q² Δt`.
 
+## Plan one walk
+
+`walk_needs` takes the waveforms you would replay. `ideal_pgse` builds an instantaneous
+pair from its separation and b-value in s/m². `square_pgse` builds two finite-width square
+lobes from their width, onset separation, gradient strength in T/m and echo time.
+Their outputs can be passed directly to `pack.replay`.
+
+    >>> from dmipy_replay import ideal_pgse, walk_needs
+    >>> first = ideal_pgse((1, 0, 0), 0.02, bvalue=1e8)
+    >>> second = ideal_pgse((0, 1, 0), 0.03, bvalue=1e8)
+    >>> needs = walk_needs([first, second])
+    >>> str(needs.length_s), tuple(map(str, needs.cut_points.instants_s))
+    ('3/100', ('0', '1/50', '3/100'))
+    >>> str(needs.cut_points.common_interval_s)
+    '1/100'
+
+The plan includes a zero-time anchor, each distinct pulse instant and each distinct lobe
+edge. Adjacent edges delimit the stretches to store. The common interval is the largest
+tick that reaches every cut point and the end of the walk exactly. If it is too small
+for your simulation, regroup the waveforms and plan each group separately. Float times
+for idealised pulses must be within two floating-point spacings of a picosecond tick.
+Use decimal or rational text or a `Fraction` for explicitly finer clocks.
+
+Played sequences report the largest gradient and slew on any axis, or the shared
+`ScannerSequence.scanner` name when every sequence declares it. Plan played and
+idealised acquisitions in separate calls.
+
+For equivalent reads on a reference diameter at the same diffusivity, call
+`scaled_sequences(sequences, diameters_m, reference_diameter_m)`. It returns one tuple
+of waveforms per diameter in input order. Pass `itertools.chain.from_iterable(scaled)`
+to `walk_needs` for a single reference walk. For a diameter ratio `d/r`, the clock changes
+by `(r/d)²`, the gradient by `(d/r)³` and an instantaneous pulse's moment by `d/r`.
+
 ## D(t)
 
 The mean squared displacement between any two stored instants, per walker differenced

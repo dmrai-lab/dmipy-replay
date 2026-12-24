@@ -45,7 +45,7 @@ nearest moved one) and scales a stretch's ``number_step`` by the clock, ``prefix
 the entries past its end, and a walker prefix re-codes the sliced rows.
 """
 from fractions import Fraction
-from math import isclose
+from math import isclose, ulp
 
 import numpy as np
 
@@ -78,6 +78,20 @@ def _time(value, name):
         return value if isinstance(value, Fraction) else Fraction(str(value))
     except (ValueError, ZeroDivisionError) as exc:
         raise ValueError(f"position_integrals.{name}: state finite decimal or rational seconds") from exc
+
+
+def _waveform_time(value, name, strict=False):
+    """Float times use the picosecond grid if within two ulps of a tick."""
+    exact = _time(float(value) if isinstance(value, np.floating) else value, name)
+    if isinstance(value, (float, np.floating)):
+        ticks = 10**12
+        snapped = Fraction(round(exact * ticks), ticks)
+        if abs(exact - snapped) <= 2 * ulp(float(value)) and (snapped != 0 or value == 0):
+            return snapped
+        if strict:
+            raise ValueError(f"position_integral_time_grid: {name} = {value!r} s is off the picosecond grid. "
+                             "State exact decimal or rational seconds.")
+    return exact
 
 
 def _text(fr):
@@ -361,6 +375,52 @@ def _span_entries(entries, a, b):
                      f"stored stretches; nearest stored edge {_text(near)} s")
 
 
+def _waveform_end(waveform, strict=False):
+    shape = waveform.get("pulse_shape")
+    if shape not in ("ideal", "square"):
+        raise ValueError("position_integral_lobe_shape: allowed shapes are 'ideal' (pulses without width) "
+                         "and 'square' (finite lobes)")
+    return _waveform_time(waveform.get("echo_s"), "echo_s", strict)
+
+
+def _waveform_pulses(waveform, end, strict=False):
+    if waveform["pulse_shape"] != "ideal" and "pulses" not in waveform:
+        return []
+    pulses = waveform.get("pulses")
+    if not isinstance(pulses, list) or not pulses:
+        raise ValueError("position_integrals: an idealised sequence states its pulses")
+    result = []
+    for i, pulse in enumerate(pulses):
+        if not isinstance(pulse, dict) or "time_s" not in pulse or "moment_rad_per_m" not in pulse:
+            raise ValueError(f"position_integrals: pulse {i} states time_s and moment_rad_per_m")
+        t = _waveform_time(pulse["time_s"], f"pulses[{i}].time_s", strict)
+        q = np.asarray(pulse["moment_rad_per_m"], dtype=np.float64)
+        if q.shape != (3,) or not np.isfinite(q).all():
+            raise ValueError(f"position_integrals: pulse {i}'s moment must be a finite 3-vector")
+        if t < 0 or (t > end if strict else float(t) > float(end) * (1 + 1e-12)):
+            raise ValueError(f"position_integrals: pulse {i} at {_text(t)} s is outside the echo window {end} s")
+        result.append((t, q))
+    return result
+
+
+def _waveform_lobes(waveform, end, strict=False):
+    if waveform["pulse_shape"] != "square" and "intervals_s" not in waveform:
+        return [], np.empty((0, 3))
+    intervals = np.asarray(waveform.get("intervals_s"), dtype=object)
+    gradients = np.asarray(waveform.get("gradients_t_per_m"), dtype=np.float64)
+    message = "position_integrals: state finite nonoverlapping intervals and one gradient vector for each"
+    if (intervals.ndim != 2 or intervals.shape[1] != 2 or len(intervals) == 0
+            or gradients.shape != (len(intervals), 3) or not np.isfinite(gradients).all()):
+        raise ValueError(message)
+    edges = [tuple(_waveform_time(t, f"intervals_s[{i}][{j}]", strict) for j, t in enumerate(pair))
+             for i, pair in enumerate(intervals)]
+    if (edges[0][0] < 0 or any(b <= a for a, b in edges)
+            or any(left[1] > right[0] for left, right in zip(edges, edges[1:]))
+            or (edges[-1][1] > end if strict else float(edges[-1][1]) > float(end))):
+        raise ValueError(message)
+    return edges, gradients
+
+
 def walker_signals(pack, waveform, *, orientation, compartment):
     """``(w, ew, E)`` for an idealised waveform dict: pulses without width and/or finite lobes.
 
@@ -381,11 +441,8 @@ def walker_signals(pack, waveform, *, orientation, compartment):
     if waveform.get("notice") != record["notice"]:
         raise ValueError(f"position_integrals_notice: the waveform must carry the pack's notice "
                          f"{record['notice']!r}")
-    shape = waveform.get("pulse_shape")
-    if shape not in ("ideal", "square"):
-        raise ValueError("position_integral_lobe_shape: allowed shapes are 'ideal' (pulses without width) "
-                         "and 'square' (finite lobes)")
-    echo = float(_time(waveform["echo_s"], "echo_s")) if np.isscalar(waveform["echo_s"]) else np.nan
+    end = _waveform_end(waveform)
+    echo = float(end)
     limit_t = float(pack.meta["walk_params"]["T_max"])
     if not np.isfinite(echo) or not 0 < echo <= limit_t:
         raise ValueError(f"position_integral_window: echo_s {echo:g} s exceeds the walk limit {limit_t:g} s")
@@ -397,23 +454,13 @@ def walker_signals(pack, waveform, *, orientation, compartment):
     turn = np.eye(3) if orientation is None else np.asarray(pack.pose_rotation(orientation), dtype=np.float64)
     moment = np.zeros(3)                       # the sequence's total moment in the substrate frame, rad/m
     scale = 0.0                                # the sum of the moments' magnitudes, rad/m
-    if shape == "ideal" or "pulses" in waveform:
-        pulses = waveform.get("pulses")
-        if not isinstance(pulses, list) or not pulses:
-            raise ValueError("position_integrals: an idealised sequence states its pulses")
+    pulses = _waveform_pulses(waveform, end)
+    if pulses:
         q_max = record["q_rad_per_m_max"]
         if q_max is None:
             raise ValueError("position_integrals_moment_limit: the pack certifies no largest q "
                              "(q_rad_per_m_max is null)")
-        for i, pulse in enumerate(pulses):
-            if not isinstance(pulse, dict) or "time_s" not in pulse or "moment_rad_per_m" not in pulse:
-                raise ValueError(f"position_integrals: pulse {i} states time_s and moment_rad_per_m")
-            t = _time(pulse["time_s"], f"pulses[{i}].time_s")
-            q = np.asarray(pulse["moment_rad_per_m"], dtype=np.float64)
-            if q.shape != (3,) or not np.isfinite(q).all():
-                raise ValueError(f"position_integrals: pulse {i}'s moment must be a finite 3-vector")
-            if float(t) > echo * (1 + 1e-12):
-                raise ValueError(f"position_integrals: pulse {i} at {_text(t)} s lies past the echo {echo:g} s")
+        for t, q in pulses:
             norm = float(np.linalg.norm(q))
             if norm > float(q_max) and not isclose(norm, float(q_max), rel_tol=1e-12):
                 raise ValueError(f"position_integrals_moment_limit: |q| = {norm:g} rad/m exceeds "
@@ -423,15 +470,8 @@ def walker_signals(pack, waveform, *, orientation, compartment):
             phase += _decode(pack, record, entry) @ q
             moment += q
             scale += norm
-    if shape == "square" or "intervals_s" in waveform:
-        edges = [[_time(t, "interval edge") for t in pair] for pair in np.asarray(waveform["intervals_s"], dtype=object)]
-        intervals = np.asarray(edges, dtype=np.float64)
-        gradients = np.asarray(waveform["gradients_t_per_m"], dtype=np.float64)
-        if (intervals.ndim != 2 or intervals.shape[1] != 2 or len(intervals) == 0
-                or gradients.shape != (len(intervals), 3) or not np.isfinite(gradients).all()
-                or not np.isfinite(intervals).all() or np.any(intervals[:, 1] <= intervals[:, 0])
-                or np.any(intervals[1:, 0] < intervals[:-1, 1]) or intervals[-1, 1] > echo):
-            raise ValueError("position_integrals: state finite nonoverlapping intervals and one gradient vector for each")
+    edges, gradients = _waveform_lobes(waveform, end)
+    if edges:
         g_max = record["gradient_t_per_m_max"]
         if g_max is None:
             raise ValueError("position_integral_gradient_limit: the pack certifies no largest gradient "
@@ -483,9 +523,9 @@ def phase_rounding(pack, waveform):
 
     for pulse in waveform.get("pulses", ()):
         q = np.asarray(pulse["moment_rad_per_m"], dtype=np.float64)
-        add(_instant_entry(entries, anchor_index, _time(pulse["time_s"], "time_s")), q, q)
+        add(_instant_entry(entries, anchor_index, _waveform_time(pulse["time_s"], "time_s")), q, q)
     for edges, gradient in zip(waveform.get("intervals_s", ()), waveform.get("gradients_t_per_m", ()), strict=True):
-        a, b = (_time(t, "interval edge") for t in edges)
+        a, b = (_waveform_time(t, "interval edge") for t in edges)
         strength = GAMMA * np.asarray(gradient, dtype=np.float64)
         for entry in _span_entries(entries, a, b):
             add(entry, strength, strength * float(entry["right"] - entry["left"]))
