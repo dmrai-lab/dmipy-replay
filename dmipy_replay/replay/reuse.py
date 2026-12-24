@@ -534,7 +534,8 @@ def _dropped_spans(seq, T_view):
 def dropped_phase_bound(seq, T_view, *, a, centre_m, D, z2, g_field=0.0):
     """The phase a lumen's read drops where the view of its rung ends at ``T_view`` (s) before the echo, bounded per
     measurement, ``(n_meas,)`` rad (0 exactly where nothing is dropped). With ``G`` the sequence's effective gradient
-    (the pulses folded in) and the dropped span ``(T_view, T_echo]``:
+    (the pulses folded in) and the dropped span ``(T_view, T_echo]``, take the magnitude at each instant. A
+    refocusing pulse within a step leaves the magnitude unchanged on both sides.
 
         p = gamma (a + |c|) int |G_perp| dt  +  gamma a |g1| int |gate| dt  +  gamma int |G_z| sqrt(z2 + 2 D t) dt.
 
@@ -562,17 +563,17 @@ def dropped_phase_bound(seq, T_view, *, a, centre_m, D, z2, g_field=0.0):
     ``|exp(i d) - 1| <= 2``. Thus ``min(p, 2)`` is a bound on the read's mean, not on a single walker.
     This function returns ``p`` (:func:`lumen_dropped` applies the cap of 2)."""
     j, lo, hi = _dropped_spans(seq, T_view)
-    G = np.asarray(seq.G_eff, np.float64)
+    G = np.asarray(seq.G, np.float64)
     n_meas = G.shape[0]
     if j.size == 0:
         return np.zeros(n_meas)
-    Gp = np.hypot(G[:, j, 0], G[:, j, 1])
-    Gz = np.abs(G[:, j, 2])
+    active = np.abs(np.asarray(seq.gate_signs, np.float64))[j]
+    Gp = np.hypot(G[:, j, 0], G[:, j, 1]) * active
+    Gz = np.abs(G[:, j, 2]) * active
     span = hi - lo
     out = GAMMA * (a + float(np.hypot(*np.asarray(centre_m, np.float64)))) * (Gp @ span)
     if g_field != 0.0:
-        gate = np.abs(np.asarray(seq.effective_gate, np.float64))[j]
-        out = out + GAMMA * a * abs(float(g_field)) * float(gate @ span)
+        out = out + GAMMA * a * abs(float(g_field)) * float(active @ span)
     if np.any(Gz != 0.0):
         c = float(z2)
         r_int = ((c + 2.0 * D * hi) ** 1.5 - (c + 2.0 * D * lo) ** 1.5) / (3.0 * D)      # int sqrt(c + 2 D t) dt

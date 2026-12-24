@@ -315,7 +315,7 @@ class Partition:
         if any(not 0 <= r < G.shape[0] for r in rws):
             raise ValueError(f"rows {rws} are not measurements of the sequence ({G.shape[0]} rows)")
         if terms is None:
-            e = np.asarray(seq.effective_gate, np.float64)
+            e = np.asarray(seq.gate_signs, np.float64)
             tol = _RTOL * (float(np.abs(G[rws[0]]).max()) or 1.0)
             on = np.abs(G[rws[0]]).max(axis=1) > tol
             terms, i = [], 0
@@ -358,7 +358,7 @@ class Partition:
                 raise ValueError(f"the segments of partition {name!r} are in time order" + (" and disjoint" if disjoint else ""))
         if max(b for _, b in segs) > seq.n_t * seq.dt * (1.0 + 1e-9):
             raise ValueError(f"partition {name!r} ends at {max(b for _, b in segs):.6g} s, beyond its sequence's grid")
-        e = np.asarray(seq.effective_gate, np.float64)
+        e = np.asarray(seq.gate_signs, np.float64)
         gate = []
         for s, (a, b) in enumerate(segs):
             i0 = int(np.floor(a / seq.dt + 1e-6)); i1 = max(int(np.ceil(b / seq.dt - 1e-6)), i0 + 1)

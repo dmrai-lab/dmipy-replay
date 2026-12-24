@@ -121,7 +121,8 @@ def test_the_background_s_own_b_survives_the_spin_echo_that_refocuses_its_moment
         seq = sequences.pgse([[1, 0, 0]], 5e-3, 20e-3, gradient_strengths=[0.0], TE=TE, n_t=1200)
         got = float(seq.with_background_gradient([g0, 0, 0]).b()[0])
         closed = GAMMA ** 2 * g0 ** 2 * (2 / 3) * (TE / 2) ** 3
-        assert got == pytest.approx(closed, rel=5e-3)        # the residual is the discrete time grid
+        # the residual is the discrete time grid: 6 / (steps) of b, the same on a grid of an odd number of steps as of an even one
+        assert got == pytest.approx(closed, rel=6.1 / (seq.n_t - 1))
         assert got > 0, "the background's own b vanished, which the 1965 paper says it does not"
     # and it is not negligible: about 7 s/mm^2 at the Swoop's echo time
     at84 = float(sequences.pgse([[1, 0, 0]], 5e-3, 20e-3, gradient_strengths=[0.0], TE=0.084, n_t=1200)
@@ -190,7 +191,8 @@ def test_a_stimulated_echo_in_a_magnets_gradient_is_balanced_to_one_sample_per_c
     ste = sequences.pgste([[0, 0, 1]], 7.6e-3, 38.3e-3, gradient_strengths=0.1, n_t=1000, slew_rate=np.inf,
                           ste_flip_angles=(90.0, 90.0, 90.0))
     played = ste.with_background_gradient([0.0, 0.0, g0])
-    changes = int(np.count_nonzero(np.diff(ste.effective_gate)))
+    sample_gate = ste.rf.sign(np.arange(ste.n_t) * ste.dt) * ste.rf.transverse_gate(ste.n_t, ste.dt)
+    changes = int(np.count_nonzero(np.diff(sample_gate)))
     assert changes >= 2
     assert float(played._imposed_sample[0]) == pytest.approx(changes * played.dt * g0, rel=1e-6)
     silent = played.with_gradient(np.asarray(played.G) - np.asarray(ste.G))            # the background alone

@@ -1051,7 +1051,7 @@ def assemble(assembler, *, gradient_directions, span, bvalues=None, gradient_str
                     i0 = _steps_before(where, dt) - blk.shape[0]
                 _place(G, m, i0, factor * amp[m] * blk)
                 bounds[m].append((i0, i0 + len(blk)))
-        sign = schedule.sign(np.arange(n) * dt)[None, :, None]
+        sign = schedule.step_sign(np.arange(n) * dt)[None, :, None]
         return G, dt, schedule, sign, bounds
 
     def spans_of(g):

@@ -7,9 +7,9 @@ three containers is one field or one derivation here:
 * ``G`` -- the PHYSICAL gradient ``(n_meas, n_t, 3)`` in T/m on ``dt``; a spin echo's lobes share a sign.
   :attr:`G_eff` is the effective gradient the phase integral walks, ``G`` through :attr:`effective_gate` (the
   coherence sign times the transverse gate, RPK.md 6.6), derived.
-* ``gate`` -- a pathway-gated waveform's coherence sign per sample (+1 transverse, -1 conjugated, 0 stored), set
-  by :mod:`dmipy_replay.replay.pathways` in place of an RF schedule: the static field is folded with it and the
-  relaxation follows it (T2 while transverse, T1 while stored).
+* ``gate`` -- a pathway's signed phase weights in [-1, 1], paired with ``transverse_gate`` (1 for T2, 0 for T1)
+  in place of an RF schedule. With both gates, ``G`` is the physical gradient and the phase weight folds it.
+  A lone binary signed gate takes an already signed gradient and masks its stored steps.
 * ``rf`` -- the :class:`~dmipy_replay.acquisition.rf.RFSchedule`. :attr:`chi_perp`, :attr:`TM`,
   :attr:`stimulated_echo`, :attr:`echoes` and :attr:`refocus_gap` are derived from it and ``G``.
 * ``readout`` -- the sample indices read; :attr:`echo_idx` is the last. Defaults to the grid's last sample (the
@@ -214,6 +214,14 @@ class ScannerSequence:
     imposed_gradient: np.ndarray = None
     gate: np.ndarray = None
     build_record: dict = None
+    transverse_gate: np.ndarray | None = None
+
+    def __getstate__(self) -> dict[str, object]:
+        """Keep the original pickle state when there is no separate transverse gate."""
+        state = self.__dict__.copy()
+        if self.transverse_gate is None:
+            state.pop("transverse_gate", None)
+        return state
 
     def __post_init__(self):
         _set = lambda k, v: object.__setattr__(self, k, v)
@@ -275,18 +283,30 @@ class ScannerSequence:
             raise ValueError(f"the readout is at sample {ro[-1]} but the RF schedule forms its echo at sample {idx[0]}")
         _set("readout", ro)
         _set("_schedule_echo_idx", idx)
+        if self.transverse_gate is not None and self.gate is None:
+            raise ValueError("transverse_gate requires a signed phase gate")
         if self.gate is not None:
-            # A pathway-gated waveform (replay.pathways): the coherence sign of ONE pathway per sample, +1 transverse,
-            # -1 conjugated, 0 stored, in place of the schedule's coherence. It is what the static field is folded
-            # with and what relaxes at T2 (|gate| = 1) or T1 (0) within the acquisition's extent.
-            gate = np.asarray(self.gate, dtype=np.float32).reshape(-1)
-            if gate.shape[0] != n_t or not np.all(np.isin(gate, (-1.0, 0.0, 1.0))):
+            gate = np.asarray(self.gate, dtype=np.float32 if self.transverse_gate is None else np.float64).reshape(-1)
+            if gate.size != n_t or not np.all((-1.0 <= gate) & (gate <= 1.0)):
+                raise ValueError(f"gate is one phase weight per sample of the waveform's grid ({n_t}), between -1 and 1")
+            if self.transverse_gate is None and not np.all(np.isin(gate, (-1.0, 0.0, 1.0))):
                 raise ValueError(f"gate is one coherence sign per sample of the waveform's grid ({n_t}), each -1, 0 or 1")
             if len(self.rf):
                 raise ValueError("a pathway-gated waveform carries its pathway's sign in place of an RF schedule; give one or the other")
-            _set("gate", gate)
-            chi = transverse = np.abs(gate)
-            TM = float(np.sum(gate[:-1] == 0.0)) * self.dt or None            # the stored time: each sample held to the next
+            _set("gate", gate.astype(np.float32))
+            if self.transverse_gate is None:
+                transverse = np.abs(self.gate)
+            else:
+                transverse = np.asarray(self.transverse_gate).reshape(-1)
+                if transverse.size != n_t or not np.all(np.isin(transverse, (0.0, 1.0))):
+                    raise ValueError(f"transverse_gate is one value per sample of the waveform's grid ({n_t}), each 0 or 1")
+                if np.any(gate[transverse == 0] != 0):
+                    raise ValueError("gate must be zero where transverse_gate marks storage")
+                transverse = transverse.astype(np.float32)
+                _set("transverse_gate", transverse)
+            chi = transverse
+            stored_steps = int(np.count_nonzero(transverse[:-1] == 0.0))
+            TM = stored_steps * self.dt if stored_steps else None
         _set("_chi", None if np.all(chi == 1) else chi)
         _set("_transverse", None if np.all(transverse == 1) else transverse)
         _set("_TM", TM); _set("_ste", bool(ste)); _set("_echoes", tuple(echo_times))
@@ -325,7 +345,8 @@ class ScannerSequence:
     @property
     def effective_gate(self):
         """The gate every phase of the acquisition accrues through, ``(n_t,)`` float32: the coherence sign
-        ``rf.sign(t)`` (RPK.md 6.6) times the schedule's transverse gate
+        ``rf.step_sign(t)`` (RPK.md 6.6; a step that holds a refocusing pulse counts its time on each side, so
+        the gate's integral is exact for any number of samples) times the schedule's transverse gate
         (:meth:`~dmipy_replay.acquisition.rf.RFSchedule.transverse_gate`: 1 transverse, 0 stored, every pulse acting
         at its centre). It is zero while the magnetisation is stored along B0, where nothing played or imposed adds
         phase (a magnet's own gradient, a gradient's Maxwell field or a tissue's susceptibility field, through a
@@ -333,10 +354,25 @@ class ScannerSequence:
         the replay's field tier (:func:`~dmipy_replay.replay._replay_kernel.field_gate`) and a uniform off-resonance
         (:meth:`~dmipy_replay.acquisition.rf.RFSchedule.gate_integral`) all accrue through it.
         Binary across a finite pulse too, where :attr:`chi_perp` is the transverse fraction relaxation reads: a
-        field is on through a pulse, and to first order a symmetric pulse acts on its phase at its centre."""
-        s = self.rf.sign(np.arange(self.n_t) * self.dt)
+        field is on through a pulse, and to first order a symmetric pulse acts on its phase at its centre.
+        For a waveform with both pathway gates, this is its explicit signed phase gate."""
+        if self.transverse_gate is not None:
+            return self.gate
+        s = self.rf.step_sign(np.arange(self.n_t) * self.dt)
         if self._transverse is not None:
             s = s * np.asarray(self._transverse, np.float32)
+        return s
+
+    @property
+    def gate_signs(self):
+        """The :attr:`effective_gate` read as one sign per sample, ``(n_t,)`` of +1, -1 or 0: a pulse acts AT the sample
+        that follows it (:meth:`~dmipy_replay.acquisition.rf.RFSchedule.sign`), with no share of a step. For a reader
+        that sorts a span of time by the sign it holds -- a segment of one sign, the sign a plateau is played at --
+        rather than integrating through it."""
+        s = self.rf.sign(np.arange(self.n_t) * self.dt)
+        transverse = getattr(self, "_transverse")
+        if transverse is not None:
+            s = s * np.asarray(transverse, np.float32)
         return s
 
     @property
@@ -420,10 +456,11 @@ class ScannerSequence:
         """One sample's worth of the imposed gradient per change of the :attr:`effective_gate`, ``(n_meas,)`` in
         T s/m: the moment this grid cannot resolve. A pulse between two samples -- a 180, or a stimulated echo's
         store and recall -- leaves a magnet's constant gradient one sample out of balance in the effective integral
-        at each change it makes to the gate, which is the grid's rounding and not a winding."""
+        at each change it makes to the gate, which is the grid's rounding and not a winding. A refocusing pulse inside a
+        step is counted once, as a change of :attr:`gate_signs`, though that step now holds both sides."""
         if self.imposed_gradient is None:
             return np.zeros(self.n_meas)
-        edges = max(1, int(np.count_nonzero(np.diff(self.effective_gate))))
+        edges = max(1, int(np.count_nonzero(np.diff(self.gate_signs))))
         return edges * float(self.dt) * np.max(np.abs(np.asarray(self.imposed_gradient, dtype=np.float64)), axis=(1, 2))
 
     @property
@@ -541,7 +578,7 @@ class ScannerSequence:
                                      f"(with_readout_window, or from_pulseq(readout_s=))")
         # the builder's promise is about what the coils play; the magnet's own gradient refocuses or not by
         # physics, and by the grid's rounding of where the 180 falls, neither of which is the builder's
-        s = self.rf.sign(t)
+        s = self.rf.step_sign(t) if self.transverse_gate is None else self.gate
         res = self._relative_residual(*self._moment_at_readout(played * s[None, :, None]))
         if res > REFOCUS_ATOL and float(np.abs(self.G).max()) > 0.0:
             raise ValueError(f"the played gradient is not refocused at the echo (|q(TE)|/max|q| = {res:.2e} > "

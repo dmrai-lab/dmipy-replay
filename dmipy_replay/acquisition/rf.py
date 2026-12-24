@@ -40,7 +40,36 @@ from dmipy_analytic.constants import GAMMA                       # rad / (s * T)
 from . import scanner_constants as scc
 
 _SIGN_TOL_S = 1e-12          # a sample this close to a pulse instant is AT it (rounding of i * dt) ...
+_SHARE_DECIMALS = 12         # a share is kept to a trillionth of a step: a pulse at a step's middle to rounding is AT it, and its gate 0
 _SIGN_TOL_STEPS = 1e-6       # ... but never closer than this fraction of the grid step to a neighbour
+
+
+def _grid_tol(t, tol=None):
+    """How close a sample of ``t`` must be to a pulse instant to be AT it (:meth:`RFSchedule.sign`)."""
+    if tol is not None:
+        return tol
+    step = float(np.min(np.diff(t))) if t.size > 1 and np.all(np.diff(t) > 0.0) else float("inf")
+    return min(_SIGN_TOL_S, _SIGN_TOL_STEPS * step)
+
+
+def pulse_in_step(t_grid, t_s, tol=None):
+    """Where an instant ``t_s`` falls between the samples of a grid: ``(k, f)``, the step ``[t_k, t_{k+1})`` that holds
+    it strictly inside and ``f`` in (0, 1) the share of that step BEFORE it (to a trillionth); ``None`` when it is on a sample (to
+    ``tol``, as :meth:`RFSchedule.sign` reads it), or outside the steps of the grid. The one rule of a refocusing
+    pulse between samples: the step that holds it counts ``f`` of its time before and ``1 - f`` after, so a gate
+    that flips there has the value ``(2 f - 1)`` times its value before (:meth:`RFSchedule.step_sign`), and the
+    pathway gates of :mod:`dmipy_replay.replay.pathways` mix their two signs by the same shares."""
+    t = np.asarray(t_grid, dtype=np.float64)
+    if t.size < 2:
+        return None
+    tol = _grid_tol(t, tol)
+    k = int(np.searchsorted(t, t_s, side="right")) - 1
+    if k < 0 or k >= t.size - 1:
+        return None
+    before, after = t_s - t[k], t[k + 1] - t_s
+    if before <= tol or after <= tol:
+        return None
+    return k, round(float(before / (t[k + 1] - t[k])), _SHARE_DECIMALS)
 
 
 @dataclass
@@ -709,17 +738,54 @@ class RFSchedule(tuple):
         however fine the grid (``1e-12`` s alone exceeds the step of a sub-picosecond grid). Grids of
         ``dt >= 1 us`` keep ``1e-12`` s. A single sample has no step: pass ``tol`` (``0`` for exact instants).
         """
-        t = np.asarray(t_grid, dtype=np.float64)
-        if tol is None:
-            step = float(np.min(np.diff(t))) if t.size > 1 and np.all(np.diff(t) > 0.0) else float("inf")
-            tol = min(_SIGN_TOL_S, _SIGN_TOL_STEPS * step)
-        s = np.ones_like(t, dtype=np.float32)
+        return self._sample_sign(t_grid, tol, refocusing=True)
+
+    def _flipping(self, refocusing):
+        """The events whose flip the spin-echo gate follows: a refocusing pulse (when ``refocusing``) and a recall."""
         for e in self:
             if e.label in _LONGITUDINAL_PREPARATIONS or e.label == _SPOILED_READ:
                 continue     # a VFA train's pulses carry no gradient-sign meaning at any flip
-            if abs(e.flip_deg - 180.0) < 20.0 or e.label in ('refocus', 'recall'):
-                s[t >= e.t_s - tol] *= -1.0                      # a sample AT the pulse (to rounding) is after it
+            recall = e.label == 'recall'
+            if recall or (refocusing and (abs(e.flip_deg - 180.0) < 20.0 or e.label == 'refocus')):
+                yield e
+
+    def _sample_sign(self, t_grid, tol, *, refocusing):
+        t = np.asarray(t_grid, dtype=np.float64)
+        tol = _grid_tol(t, tol)
+        s = np.ones_like(t, dtype=np.float32)
+        for e in self._flipping(refocusing):
+            s[t >= e.t_s - tol] *= -1.0                          # a sample AT the pulse (to rounding) is after it
         return s
+
+    def step_sign(self, t_grid, tol=None):
+        """The effective-gradient gate of a grid of STEPS, ``(len(t_grid),)``: :meth:`sign` where a pulse falls on a
+        sample, and where a REFOCUSING pulse falls between two samples the step that holds it counts the share of its
+        time on each side (:func:`pulse_in_step`), so the gate's integral over the grid is exact for any number of
+        samples -- a spin echo's static field refocuses completely on a grid of an odd number of steps, where the
+        pulse at TE/2 lies in the middle of one. Sample ``k`` stands for the step ``[t_k, t_{k+1})``; the last sample,
+        held over nothing, is read as :meth:`sign` reads it. A step that holds a pulse takes a value in (-1, 1)
+        (0 for a pulse at its middle); a recall (a stored echo's phase, whose gate is the transverse one) keeps its
+        sample, as does every sample not holding a refocusing pulse, so a free decay or any grid on which the pulses
+        sit on samples is :meth:`sign` itself, byte for byte. Not its own inverse: to unfold a played gradient from an
+        effective one at a sample, use :meth:`sign`."""
+        t = np.asarray(t_grid, dtype=np.float64)
+        tol = _grid_tol(t, tol)
+        s = self._sample_sign(t, tol, refocusing=False)
+        r = np.ones_like(t, dtype=np.float32)
+        held: dict[int, list[float]] = {}                        # step -> the instants of the refocusing pulses in it
+        for e in self._flipping(True):
+            if e.label == 'recall':
+                continue
+            r[t >= e.t_s - tol] *= -1.0
+            hit = pulse_in_step(t, e.t_s, tol)
+            if hit is not None:
+                held.setdefault(hit[0], []).append(hit[1])
+        for k, times in held.items():
+            # the sign over the step is the one at its start, flipped at each instant in it: its mean is exact
+            edges = [0.0] + sorted(times) + [1.0]
+            mean = sum((-1.0) ** i * (b - a) for i, (a, b) in enumerate(zip(edges[:-1], edges[1:])))
+            r[k] = np.float32(float(r[k]) * mean)
+        return s * r
 
     def _roles(self):
         """The coherence state machine of the schedule, grid-free: ``(roles, TM, stores, echo_times)`` with

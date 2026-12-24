@@ -322,6 +322,8 @@ def test_a_built_bssfp_has_the_same_encoding_shape_as_any_other():
 def test_a_pickle_of_a_built_pgse_matches_the_bytes_made_before_bssfp():
     import hashlib
     import pickle
+    from copy import copy, deepcopy
+    from dataclasses import replace
     from pathlib import Path
     d = Path(__file__).parent / "data" / "pgse_pickle"
     raw = (d / "pgse_main.pkl").read_bytes()
@@ -329,7 +331,31 @@ def test_a_pickle_of_a_built_pgse_matches_the_bytes_made_before_bssfp():
     from dmipy_replay.sequences import pgse
     seq = pgse(np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]), 0.010, 0.030, bvalues=np.array([1e9, 2e9]), n_t=200)
     assert pickle.dumps(seq, protocol=4) == raw
-    assert "n_dummy" not in pickle.loads(raw).encoding.__dict__
+    old = pickle.loads(raw)
+    assert "n_dummy" not in old.encoding.__dict__
+    for candidate in (old, copy(old), deepcopy(old), replace(old), pickle.loads(pickle.dumps(old))):
+        assert candidate.transverse_gate is None
+        np.testing.assert_equal(
+            dict(candidate.__getstate__(), encoding=vars(candidate.encoding)),
+            dict(seq.__getstate__(), encoding=vars(seq.encoding)),
+        )
+
+
+def test_a_pickle_of_a_pathway_preserves_the_transverse_gate():
+    import pickle
+    from copy import copy, deepcopy
+    from dataclasses import asdict, replace
+
+    from dmipy_replay import ScannerSequence
+
+    phase = np.array([1.0, 0.0, -1.0, 0.0, 0.0])
+    transverse = np.array([1.0, 1.0, 1.0, 0.0, 0.0])
+    seq = ScannerSequence(np.zeros((phase.size, 3)), 1e-4, gate=phase, transverse_gate=transverse)
+    for restored in (copy(seq), deepcopy(seq), replace(seq), pickle.loads(pickle.dumps(seq))):
+        np.testing.assert_equal(asdict(restored), asdict(seq))
+        np.testing.assert_array_equal(restored.effective_gate, phase)
+        np.testing.assert_array_equal(restored.chi_perp, transverse)
+        assert restored.TM == seq.dt
 
 
 def test_signal_reads_the_dummy_count_from_the_build_record():

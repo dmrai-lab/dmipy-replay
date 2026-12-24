@@ -32,6 +32,8 @@ from dataclasses import replace
 
 import numpy as np
 
+from ..acquisition.rf import pulse_in_step
+
 __all__ = ["TrainResponse", "ClosedFormTrain", "gate_sign", "train_response", "closed_form_train", "sequence_events"]
 
 #: A pathway's coherence sign while it is in each state: transverse, conjugated, or stored.
@@ -39,7 +41,7 @@ _SIGN = {"F+": +1.0, "F-": -1.0, "Z": 0.0}
 
 
 def gate_sign(gate, edges, n_t, dt, train=()):
-    """The coherence sign of one microscopic gate at every sample of the grid, ``(n_t,)``.
+    """The signed phase weights of one microscopic gate at every sample of the grid, ``(n_t,)``.
 
     ``gate`` is the tuple of states (``"F+"``, ``"F-"``, ``"Z"``) a pathway was in over the consecutive
     intervals ``edges`` cut the timeline into. This is the whole of what distinguishes one gate's phase from
@@ -52,13 +54,20 @@ def gate_sign(gate, edges, n_t, dt, train=()):
     every refocusing pulse refocuses and is the reading the train's other pathways take for the microscopic
     field and the relaxation there; their RF amplitudes are the state propagation's own.
     """
+    return _pathway_gates(gate, edges, n_t, dt, train)[0]
+
+
+def _pathway_gates(gate, edges, n_t, dt, train):
+    """Signed phase weights and the transverse mask on the same grid."""
     t = np.arange(int(n_t)) * float(dt)
     sign = np.zeros(int(n_t))
+    held: dict[int, float] = {}                   # interval index -> the sign the pathway wore over it
     last = 1.0
     for k, kind in enumerate(gate):
         if k + 1 >= len(edges):
             break
-        sign[(t >= edges[k]) & (t <= edges[k + 1] + 1e-12)] = _SIGN[kind]
+        sign[(t >= edges[k] - 1e-12) & (t <= edges[k + 1] + 1e-12)] = _SIGN[kind]
+        held[k] = _SIGN[kind]
         if _SIGN[kind] != 0.0:
             last = _SIGN[kind]
     cur = last
@@ -68,8 +77,20 @@ def gate_sign(gate, edges, n_t, dt, train=()):
         elif ev[0] == "interval":
             k = ev[2]
             if k + 1 < len(edges):
-                sign[(t >= edges[k]) & (t <= edges[k + 1] + 1e-12)] = cur
-    return sign
+                sign[(t >= edges[k] - 1e-12) & (t <= edges[k + 1] + 1e-12)] = cur
+                held[k] = cur
+    transverse = np.abs(sign)
+    # a refocusing pulse between two samples: the step that holds it counts its time on each side, as the
+    # acquisition's own gate does (:meth:`~dmipy_replay.acquisition.rf.RFSchedule.step_sign`)
+    for k in range(1, len(edges) - 1):
+        if k - 1 not in held or k not in held:
+            continue                                  # an interval the gate does not state has no sign to mix
+        before, after = held[k - 1], held[k]
+        if before * after < 0.0:
+            hit = pulse_in_step(t, edges[k])
+            if hit is not None:
+                sign[hit[0]] = before * hit[1] + after * (1.0 - hit[1])
+    return sign, transverse
 
 
 class TrainResponse:
@@ -233,14 +254,12 @@ def _gates(waveform, b1_reference, n_orders, **strip):
     prep, train, on, ro, edges = sequence_events(waveform, b1_reference)
     n_orders = int(n_orders if n_orders is not None else len(train) + 4)
     gates = split_by_gate(prep, n_orders, lambda i: on[i] if i < len(on) else False)
-    G = np.asarray(waveform.G, np.float64)
     n_t, dt = int(waveform.n_t), float(waveform.dt)
-    signs = {gate: gate_sign(gate, edges, n_t, dt, train=train) for gate in gates}
-    # the gate's sign is the waveform's own coherence: the static field is folded with it and the relaxation
-    # follows it, in place of the RF schedule the gated copy no longer carries
-    gated = {gate: replace(waveform, G=(G * s[None, :, None]).astype(np.float32), rf=None, gate=s.astype(np.float32),
-                           family="waveform", crusher=None, readout=None, voxel_scale="declared", **strip)
-             for gate, s in signs.items()}
+    gated = {}
+    for gate in gates:
+        sign, transverse = _pathway_gates(gate, edges, n_t, dt, train)
+        gated[gate] = replace(waveform, rf=None, gate=sign, transverse_gate=transverse,
+                              family="waveform", crusher=None, readout=None, voxel_scale="declared", **strip)
     durations = [edges[k + 1] - edges[k] for k in range(len(edges) - 1)]
     # each gate's SIGNED transverse time over the preparation, from the interval durations themselves rather
     # than from a sample count, so that a refocused pathway's tau is exactly zero on any grid

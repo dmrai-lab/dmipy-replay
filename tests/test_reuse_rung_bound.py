@@ -88,9 +88,9 @@ def test_the_transverse_bound_is_gamma_radius_times_the_integral_of_the_dropped_
     # a rung's cylinder off the frame's origin adds its offset to the radius; the field's in-plane gradient adds its own
     off = ru.dropped_phase_bound(seq, T_VIEW, a=A, centre_m=[3e-7, 4e-7], D=D, z2=0.0)
     assert off[0] == pytest.approx(want * (A + 5e-7) / A, rel=1e-12)
-    gate = np.abs(np.asarray(seq.effective_gate, np.float64))
     fld = ru.dropped_phase_bound(seq, T_VIEW, a=A, centre_m=[0.0, 0.0], D=D, z2=0.0, g_field=2e3)
-    assert fld[0] == pytest.approx(want + GAMMA * A * 2e3 * float(gate[j] @ span), rel=1e-12)
+    # The spin echo stays transverse, including throughout the refocusing step.
+    assert fld[0] == pytest.approx(want + GAMMA * A * 2e3 * float(span.sum()), rel=1e-12)
 
 
 def test_the_axial_bound_is_the_rms_of_the_free_walk_not_the_radius():
@@ -108,6 +108,28 @@ def test_the_axial_bound_is_the_rms_of_the_free_walk_not_the_radius():
 
 def test_the_axial_bound_is_documented_for_the_reads_mean():
     assert "a bound on the read's mean, not on a single walker" in ru.dropped_phase_bound.__doc__
+
+
+@pytest.mark.parametrize("view_offset", [-0.5, 0.25, 0.75, 1.5], ids=["before", "inside-before-pulse", "inside-after-pulse", "after"])
+def test_dropped_bound_integrates_the_size_on_both_sides_of_refocusing(view_offset):
+    seq = sequences.pgse([[1.0, 0.0, 0.0]], 0.004, 0.01, gradient_strengths=[0.0], TE=0.06, n_t=100)
+    gradient = np.array([0.03, -0.04, 0.02], np.float32)
+    seq = seq.with_gradient(np.broadcast_to(gradient, seq.G.shape))
+    k = (seq.n_t - 1) // 2
+    assert seq.effective_gate[k] == 0.0
+    view = (k + view_offset) * seq.dt
+    g_field, z2 = 0.05, 2e-10
+    g_x, g_y, g_z = gradient.astype(np.float64)
+    # There is no storage and the gradient is constant, so its signed magnitude is constant through the pulse.
+    field = GAMMA * A * g_field * (seq.T - view)
+    transverse = GAMMA * A * math.hypot(g_x, g_y) * (seq.T - view)
+    axial = GAMMA * abs(g_z) * ((z2 + 2 * D * seq.T) ** 1.5 - (z2 + 2 * D * view) ** 1.5) / (3 * D)
+    zero = seq.with_gradient(np.zeros_like(seq.G))
+    for waveform, field_strength, exact in ((zero, g_field, field), (seq, 0.0, transverse + axial),
+                                            (seq, g_field, transverse + axial + field)):
+        got = ru.dropped_phase_bound(waveform, view, a=A, centre_m=[0.0, 0.0], D=D, z2=z2, g_field=field_strength)
+        assert got[0] >= exact * (1 - 2e-14)
+        assert got[0] == pytest.approx(exact, rel=2e-14)
 
 
 def test_nothing_is_dropped_where_the_walk_covers_the_echo():
@@ -183,11 +205,10 @@ def test_the_in_plane_field_gradient_over_the_dropped_time_is_part_of_the_bound(
     r0 = ru.read_lumens(lad, _seq([(0, 0.002, 0.010, 0.0)]), [_lumen(A)], D=D, field=field)[0]
     r1 = ru.read_lumens(lad, seq, [_lumen(A, c1=c1)], D=D, field=field)[0]
     g1 = np.hypot(*[field.tesla(c1[:, d]) for d in range(2)])
-    gate = np.abs(np.asarray(seq.effective_gate, np.float64))
     j = np.arange(int(seq.echo_idx))
     span = np.clip((j + 1) * float(seq.dt) - np.maximum(j * float(seq.dt), T_VIEW), 0.0, None)
     assert np.all(r0.dropped == 0.0)                                          # no gradient, no c1: nothing to bound
-    assert r1.dropped[0] == pytest.approx(GAMMA * A * g1 * float(gate[j] @ span), rel=1e-9) and r1.dropped[0] > 0
+    assert r1.dropped[0] == pytest.approx(GAMMA * A * g1 * float(span.sum()), rel=1e-9) and r1.dropped[0] > 0
 
 
 # ---- exactly 0: the present numbers, bit for bit -----------------------------------------------------------------------
@@ -195,7 +216,9 @@ def test_the_in_plane_field_gradient_over_the_dropped_time_is_part_of_the_bound(
 def test_a_gradient_that_is_zero_after_the_views_end_leaves_every_number_as_it_was(tmp_path):
     """Both lobes inside the 25.6 ms walk: the stated bound is exactly 0 and the value, the standard errors are those of
     the walk's prefix as the read formed them before (the mean of ew exp(i phi) of the view's walkers), bit for bit."""
-    seq = _seq([(0, 0.002, 0.010, 0.4), (0, 0.012, 0.020, -0.4)])    # balanced before the 180 at 20 ms
+    # balanced before the 180 at 20 ms: 199 steps each, the second ending on the step before the pulse (which lies in the
+    # middle of step 499; a lobe played through that step would be half past the 180, which the gate now counts)
+    seq = _seq([(0, 0.002, 0.00997, 0.4), (0, 0.012, 0.01998, -0.4)])
     lad = _ladder(tmp_path)
     r = ru.read_lumens(lad, seq, [_lumen(A)], D=D, field=OFF)[0]
     assert np.array_equal(r.dropped, np.zeros(1)) and r.dropped.dtype == np.float64
