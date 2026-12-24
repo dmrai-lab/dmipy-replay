@@ -51,6 +51,7 @@ SAFE_THREADS = 2
 """The threads BLAS keeps on that build: the x86-64 segfault begins at 4 threads, the aarch64 stall at 16."""
 
 _threads = None          # the cap in force; None until the first application
+_default_ceiling = None  # the ceiling of a default cap in force; None when the cap was stated
 _torch_applied = None    # the count torch was last set to
 
 
@@ -174,10 +175,14 @@ def cap_cpu_threads(n=None):
     default (:func:`cpu_threads`) only lowers: each BLAS pool, and torch when loaded, keeps the smaller of the
     default and the threads it has now. The returned count is the one in force — the largest count a pool was
     left at, or the default when no pool was loaded to lower. Called with no argument once a cap is in force, it
-    does nothing, except cap torch when torch has been loaded since."""
-    global _threads
+    leaves BLAS alone, a pool loaded since included. Torch loaded since is set once to a stated cap; under
+    the default it is only lowered, at every call."""
+    global _threads, _default_ceiling
     if n is None and _threads is not None:
-        _cap_torch(_threads)
+        if _default_ceiling is None:
+            _cap_torch(_threads)
+        else:
+            _lower_torch(_default_ceiling)
         return _threads
     stated = cpu_threads(n)
     if n is None and ENV_VAR not in os.environ:
@@ -186,9 +191,11 @@ def cap_cpu_threads(n=None):
         if torch_count is not None:
             counts.append(torch_count)
         count = max(counts) if counts else stated
+        _default_ceiling = stated
     else:
         _cap_blas(stated)
         _cap_torch(stated)
         count = stated
+        _default_ceiling = None
     _threads = count
     return count

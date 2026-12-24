@@ -256,3 +256,27 @@ def test_the_default_lowers_torch_to_the_smaller_of_the_default_and_its_count(mo
     fake.get_num_threads = lambda: 1
     assert _blas._lower_torch(8) == 1
     assert set_to == [8]
+
+
+@pytest.mark.parametrize("stated,asked,held", [(None, 1, 1), (None, 16, 8), ("4", 1, 4), ("4", 16, 4)])
+def test_torch_loaded_after_the_first_read_is_only_lowered_by_the_default(monkeypatch, stated, asked, held):
+    """Torch arrives after the cap is in force and its user sets a count. The next read keeps a count below the
+    default and lowers one above it; a stated cap holds up and down."""
+    import types
+    now = {"threads": asked}
+    fake = types.SimpleNamespace(get_num_threads=lambda: now["threads"], set_num_threads=lambda n: now.update(threads=n))
+    monkeypatch.setattr(_blas, "_threads", None)
+    monkeypatch.setattr(_blas, "_default_ceiling", None)
+    monkeypatch.setattr(_blas, "_torch_applied", None)
+    monkeypatch.setattr(_blas, "usable_cpus", lambda: 64)
+    monkeypatch.delitem(sys.modules, "torch", raising=False)
+    monkeypatch.delenv(_blas.ENV_VAR, raising=False)
+    if stated is not None:
+        monkeypatch.setenv(_blas.ENV_VAR, stated)
+    monkeypatch.setattr(_blas, "_cap_blas", lambda n: None)
+    monkeypatch.setattr(_blas, "_lower_blas", lambda n: [n])
+    _blas.cap_cpu_threads()
+    monkeypatch.setitem(sys.modules, "torch", fake)
+    _blas.cap_cpu_threads()
+    _blas.cap_cpu_threads()
+    assert now["threads"] == held
