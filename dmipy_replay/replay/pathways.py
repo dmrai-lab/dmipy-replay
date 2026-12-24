@@ -32,6 +32,8 @@ from dataclasses import replace
 
 import numpy as np
 
+from ..acquisition.rf import pulse_in_step
+
 __all__ = ["TrainResponse", "ClosedFormTrain", "gate_sign", "train_response", "closed_form_train", "sequence_events"]
 
 #: A pathway's coherence sign while it is in each state: transverse, conjugated, or stored.
@@ -54,11 +56,13 @@ def gate_sign(gate, edges, n_t, dt, train=()):
     """
     t = np.arange(int(n_t)) * float(dt)
     sign = np.zeros(int(n_t))
+    held = {}                                     # interval index -> the sign the pathway wore over it
     last = 1.0
     for k, kind in enumerate(gate):
         if k + 1 >= len(edges):
             break
         sign[(t >= edges[k]) & (t <= edges[k + 1] + 1e-12)] = _SIGN[kind]
+        held[k] = _SIGN[kind]
         if _SIGN[kind] != 0.0:
             last = _SIGN[kind]
     cur = last
@@ -69,6 +73,15 @@ def gate_sign(gate, edges, n_t, dt, train=()):
             k = ev[2]
             if k + 1 < len(edges):
                 sign[(t >= edges[k]) & (t <= edges[k + 1] + 1e-12)] = cur
+                held[k] = cur
+    # a refocusing pulse between two samples: the step that holds it counts its time on each side, as the
+    # acquisition's own gate does (:meth:`~dmipy_replay.acquisition.rf.RFSchedule.step_sign`)
+    for k in range(1, len(edges) - 1):
+        before, after = held.get(k - 1, 0.0), held.get(k, 0.0)
+        if before * after < 0.0:
+            hit = pulse_in_step(t, edges[k])
+            if hit is not None:
+                sign[hit[0]] = before * hit[1] + after * (1.0 - hit[1])
     return sign
 
 

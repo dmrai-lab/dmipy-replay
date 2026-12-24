@@ -325,7 +325,8 @@ class ScannerSequence:
     @property
     def effective_gate(self):
         """The gate every phase of the acquisition accrues through, ``(n_t,)`` float32: the coherence sign
-        ``rf.sign(t)`` (RPK.md 6.6) times the schedule's transverse gate
+        ``rf.step_sign(t)`` (RPK.md 6.6; a step that holds a refocusing pulse counts its time on each side, so
+        the gate's integral is exact for any number of samples) times the schedule's transverse gate
         (:meth:`~dmipy_replay.acquisition.rf.RFSchedule.transverse_gate`: 1 transverse, 0 stored, every pulse acting
         at its centre). It is zero while the magnetisation is stored along B0, where nothing played or imposed adds
         phase (a magnet's own gradient, a gradient's Maxwell field or a tissue's susceptibility field, through a
@@ -334,6 +335,17 @@ class ScannerSequence:
         (:meth:`~dmipy_replay.acquisition.rf.RFSchedule.gate_integral`) all accrue through it.
         Binary across a finite pulse too, where :attr:`chi_perp` is the transverse fraction relaxation reads: a
         field is on through a pulse, and to first order a symmetric pulse acts on its phase at its centre."""
+        s = self.rf.step_sign(np.arange(self.n_t) * self.dt)
+        if self._transverse is not None:
+            s = s * np.asarray(self._transverse, np.float32)
+        return s
+
+    @property
+    def gate_signs(self):
+        """The :attr:`effective_gate` read as one sign per sample, ``(n_t,)`` of +1, -1 or 0: a pulse acts AT the sample
+        that follows it (:meth:`~dmipy_replay.acquisition.rf.RFSchedule.sign`), with no share of a step. For a reader
+        that sorts a span of time by the sign it holds -- a segment of one sign, the sign a plateau is played at --
+        rather than integrating through it."""
         s = self.rf.sign(np.arange(self.n_t) * self.dt)
         if self._transverse is not None:
             s = s * np.asarray(self._transverse, np.float32)
@@ -541,7 +553,7 @@ class ScannerSequence:
                                      f"(with_readout_window, or from_pulseq(readout_s=))")
         # the builder's promise is about what the coils play; the magnet's own gradient refocuses or not by
         # physics, and by the grid's rounding of where the 180 falls, neither of which is the builder's
-        s = self.rf.sign(t)
+        s = self.rf.step_sign(t)
         res = self._relative_residual(*self._moment_at_readout(played * s[None, :, None]))
         if res > REFOCUS_ATOL and float(np.abs(self.G).max()) > 0.0:
             raise ValueError(f"the played gradient is not refocused at the echo (|q(TE)|/max|q| = {res:.2e} > "

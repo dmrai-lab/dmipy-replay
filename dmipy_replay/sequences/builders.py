@@ -938,7 +938,7 @@ def constant_gradient(G, T, *, n_echoes=1, refocus=True, allow_unrefocused=False
     if refocus:
         events += [RFEvent((k + 0.5) * interval, 180, 'refocus', axis_deg=90.0) for k in range(n_echoes)]
     rf = RFSchedule(events)
-    sign = rf.sign(np.arange(n_t) * dt)[None, :, None]
+    sign = rf.step_sign(np.arange(n_t) * dt)[None, :, None]
     enc = Encoding(bvalues=b_from_gradient(Gw * sign, dt), gradient_directions=dirs, TE=np.full(n_m, T),
                    qvalues=_peak_q(Gw * sign, dirs, dt), gradient_strengths=g, refocused=bool(refocus))
     record = dict(G=g.tolist(), T=T, n_echoes=n_echoes, echo_interval=interval, refocus=bool(refocus),
@@ -1440,26 +1440,32 @@ def from_btensor_waveform(G, dt, *, echo_idx=None, TE=None, timing=None):
     gradient_directions = np.tile([0., 0., 1.], (n_m, 1))
     TE_, te_auto = _resolve_te(TE, T_total, n_m)
     te2 = int(round((float(TE_[0]) / 2.0) / dt))      # the spin-echo 180 position
+    echo_asked = echo_idx
+    t_180 = float(TE_[0]) / 2.0                       # the default 180 is AT TE/2, between two samples on an odd step count
     if echo_idx is None:
         echo_idx = te2
+    else:
+        t_180 = None                                  # a stated sample is where the 180 is played
     echo_idx = int(np.clip(echo_idx, 0, n_t - 1))
+    if t_180 is None:
+        t_180 = echo_idx * dt
     if abs(echo_idx - te2) > 1:                       # beyond rounding
         raise ValueError(
             f"from_btensor_waveform: echo_idx={echo_idx} places the 180 at {echo_idx * dt * 1e3:.2f} ms, not "
             f"TE/2={te2 * dt * 1e3:.2f} ms. A spin echo refocuses the static field at 2*t_180="
             f"{2 * echo_idx * dt * 1e3:.2f} ms, not at the echo TE={float(TE_[0]) * 1e3:.2f} ms.")
     if timing is None:
-        schedule = RFSchedule([RFEvent(0.0, 90, 'Mz→Mxy'), RFEvent(echo_idx * dt, 180, 'refocus')])
+        schedule = RFSchedule([RFEvent(0.0, 90, 'Mz→Mxy'), RFEvent(t_180, 180, 'refocus')])
     else:
         schedule = RFSchedule([RFEvent(0.0, 90, 'Mz→Mxy', duration_s=timing.t_excite),
-                               RFEvent(echo_idx * dt, 180, 'refocus', duration_s=refocus_window(timing))])
-    sign = schedule.sign(np.arange(n_t) * dt)[None, :, None]
+                               RFEvent(t_180, 180, 'refocus', duration_s=refocus_window(timing))])
+    sign = schedule.step_sign(np.arange(n_t) * dt)[None, :, None]
     bvalues_num = b_from_gradient(G * sign, dt)
     seq = ScannerSequence(
         G=G, dt=dt, rf=schedule, timing=None if timing is None else timing.relative(), family='btensor',
         encoding=Encoding(bvalues=bvalues_num, gradient_directions=gradient_directions, TE=TE_, minimum_te=T_total,
                           te_auto=te_auto),
-        build_spec=('from_btensor_waveform', dict(G=G, dt=dt, echo_idx=echo_idx, TE=TE, timing=timing)))
+        build_spec=('from_btensor_waveform', dict(G=G, dt=dt, echo_idx=echo_asked, TE=TE, timing=timing)))
     return (seq if timing is None else timing.place(seq)).validate()
 
 
@@ -1504,7 +1510,7 @@ def from_pgste_waveform(G, dt, *, store_idx, recall_idx, gradient_directions=Non
     schedule = RFSchedule([RFEvent(0.0, a1, 'Mz→Mxy', duration_s=w),
                            RFEvent(store_idx * dt, a2, 'store', duration_s=w),
                            RFEvent(recall_idx * dt, a3, 'recall', duration_s=w)])
-    sign = schedule.sign(np.arange(n_t) * dt)[None, :, None]
+    sign = schedule.step_sign(np.arange(n_t) * dt)[None, :, None]
     delta = float(store_idx * dt)
     TM = float((recall_idx - store_idx) * dt)
     bvalues_num = b_from_gradient(G * sign, dt)
