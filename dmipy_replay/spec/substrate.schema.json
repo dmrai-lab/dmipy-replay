@@ -553,6 +553,33 @@
     }
    }
   },
+  "limits": {
+   "type": [
+    "object",
+    "null"
+   ],
+   "additionalProperties": false,
+   "description": "The supported limits of the spec's physics, beside validity: how far the physics stated has to be supported. The spec's own values may not exceed its limits, and a limit without the physics it limits is refused by name. The limits are not part of the walk's identity: they change what is recorded and certified, not the walkers.",
+   "properties": {
+    "max_field_T": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "exclusiveMinimum": 0,
+     "description": "The largest field (T) at which the substrate's susceptibility is to be read. It has a meaning only where a pool states a susceptibility; the largest susceptibility is read from the pools themselves."
+    },
+    "max_surface_relaxivity_m_per_s": {
+     "type": [
+      "number",
+      "object",
+      "null"
+     ],
+     "exclusiveMinimum": 0,
+     "description": "The largest surface relaxivity (m/s) to be read on any wall: one number, or one per wall by the wall's name (an object mapping wall name to a positive number)."
+    }
+   }
+  },
   "provenance": {
    "type": [
     "object",

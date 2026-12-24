@@ -4,8 +4,10 @@ The document is normative (replay-pack-spec/SUBSTRATE.md); ``substrate.schema.js
 module is the type schema; :func:`validate` checks the schema's constraints (without needing the
 ``jsonschema`` package) and the invariants the schema cannot express: dense pool ids with 0 the free
 pool, walls between existing pools, void outside a wall implying an impermeable wall, seeded pools
-that exist, a box with positive extent, tiers consistent with the content, and the susceptibility field's
-equivalence (:func:`susceptibility_field_of`: some pool magnetic <=> ``"field"`` in ``validity.tiers``).
+that exist, a box with positive extent, tiers consistent with the content, the susceptibility field's
+equivalence (:func:`susceptibility_field_of`: some pool magnetic <=> ``"field"`` in ``validity.tiers``), and the
+optional ``limits`` block (:class:`Limits`): every limit a positive finite number, the spec's own values within
+their limits, and every limit attached to the physics it limits.
 """
 from __future__ import annotations
 
@@ -195,6 +197,20 @@ class Validity:
 
 
 @dataclass(frozen=True)
+class Limits:
+    """The supported limits of the spec's physics, beside ``validity``: how far the physics stated has to be
+    supported. ``max_field_T`` (T) is the largest field at which the substrate's susceptibility is to be read -- it
+    has a meaning only where a pool states a ``susceptibility``, and the largest susceptibility is read from the
+    pools themselves. ``max_surface_relaxivity_m_per_s`` (m/s) is the largest surface relaxivity to be read on any
+    wall: one number, or one per wall by the wall's name. The spec's own values may not exceed its limits, and a
+    limit without the physics it limits is refused by name (:func:`validate`). The limits are not part of the
+    walk's identity -- the same tissue with another limit has the same walkers at the same seeds; they change what
+    is recorded and certified (:func:`~dmipy_replay.replay.envelope.envelope_part_of`)."""
+    max_field_T: Optional[float] = None
+    max_surface_relaxivity_m_per_s: Optional[object] = None   # a number (m/s), or {wall name: number}
+
+
+@dataclass(frozen=True)
 class SubstrateSpec:
     id: str
     domain: Domain
@@ -202,6 +218,7 @@ class SubstrateSpec:
     walls: list
     seeding: Seeding
     validity: Validity
+    limits: Optional[Limits] = None               # the supported limits of the spec's physics, beside validity
     frame: Frame = field(default_factory=Frame)
     description: str = ""
     nominal_field_T: Optional[float] = None    # the B0 the pools' nominal T2 / T1 were calibrated at
@@ -278,8 +295,9 @@ class SubstrateSpec:
         :data:`INSTANCE_LENGTHS`, the explicit seeding positions' scale, and the validity lengths
         (``smallest_feature``, ``min_gap``, ``thinnest_shell``) -- with each pool's stated diffusivity multiplied
         by ``s^2`` and every rate on a wall (permeability, the values of a permeability table, surface relaxivity, MT
-        reactivity, the domain's surface relaxivity; m/s) by ``s``; a permeability table's breakpoints and the MT
-        dwell are times and stay as they are.
+        reactivity, the domain's surface relaxivity, the relaxivity limit of ``limits``; m/s) by ``s``; the field
+        limit ``limits.max_field_T`` (T) stays -- a dipole field depends on shape, not size. A permeability table's
+        breakpoints and the MT dwell are times and stay as they are.
 
         Those are the scalings under which diffusion is similar (dmipy-replay#542): the dimensionless walk --
         ``sqrt(D dt) / L``, ``kappa L / D``, ``rho L / D``, ``D T / L^2`` -- is the original's, so a walk of the
@@ -338,11 +356,21 @@ class SubstrateSpec:
         val = self.validity
         validity = dataclasses.replace(val, smallest_feature=float(val.smallest_feature) * s,
                                        min_gap=L(val.min_gap), thinnest_shell=L(val.thinnest_shell))
+        lim = self.limits
+        if lim is not None:
+            # the relaxivity limit is a rate on a wall and scales by s like every wall rate; the field limit (T)
+            # does not -- a dipole field depends on shape, not size
+            rho = lim.max_surface_relaxivity_m_per_s
+            if isinstance(rho, dict):
+                rho = {name: float(v) * s for name, v in rho.items()}
+            elif rho is not None:
+                rho = float(rho) * s
+            lim = dataclasses.replace(lim, max_surface_relaxivity_m_per_s=rho)
         prov = dict(self.provenance or {})
         prov["transformations"] = list(prov.get("transformations") or []) + [
             f"scaled by {s!r}: every length x {s!r}, each pool's D x {s * s!r}, every wall rate x {s!r} (SubstrateSpec.scaled)"]
         return dataclasses.replace(self, domain=domain, pools=pools, walls=walls, seeding=seeding, validity=validity,
-                                   provenance=prov).validate()
+                                   limits=lim, provenance=prov).validate()
 
     # ---- JSON ----
     def to_dict(self):
@@ -375,7 +403,7 @@ def load_spec(path):
     return spec
 
 
-_NESTED = {"domain": Domain, "frame": Frame, "seeding": Seeding, "validity": Validity,
+_NESTED = {"domain": Domain, "frame": Frame, "seeding": Seeding, "validity": Validity, "limits": Limits,
            "surface": Surface, "permeability": Directional, "surface_relaxivity": Sided,
            "mt_reactivity": Sided, "susceptibility": Susceptibility, "permeability_table": PermeabilityTable,
            "mt_dwell": Dwell}
@@ -408,7 +436,8 @@ def _strip(x):
                 if not (v is None and k in ("center", "radius", "axis", "length", "semiaxes", "rotation", "point",
                                             "normal", "centerline", "file", "format", "scale", "sha256", "instances",
                                             "column", "cell_type", "voxel_size", "origin", "labels", "crop",
-                                            "permeability_table", "mt_dwell"))}
+                                            "permeability_table", "mt_dwell", "limits", "max_field_T",
+                                            "max_surface_relaxivity_m_per_s"))}
     if isinstance(x, list):
         return [_strip(v) for v in x]
     return x
@@ -565,6 +594,82 @@ def _mt_dwell(w, where):
         raise SpecError(f"{where}.mt_dwell: unknown keys {extra}")
 
 
+def _positive_finite(v, where):
+    """A limit is a positive finite number; anything else (a bool, a non-number, 0, a negative, inf, nan) is refused
+    by name."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not v > 0.0:
+        raise SpecError(f"{where} must be a positive finite number, got {v!r}")
+
+
+def _limits(lim, d, pools, walls, dom):
+    """Validate a spec's ``limits`` block against the spec's own physics (:class:`Limits`): every value a positive
+    finite number, the spec's own values within their limits, and every limit attached to the physics it limits --
+    each disagreement refused by name."""
+    if not isinstance(lim, dict):
+        raise SpecError(f"limits must be an object with max_field_T and max_surface_relaxivity_m_per_s, got {lim!r}")
+    unknown = sorted(set(lim) - {"max_field_T", "max_surface_relaxivity_m_per_s"})
+    if unknown:
+        raise SpecError(f"limits: unknown keys {unknown}; the block knows max_field_T and "
+                        "max_surface_relaxivity_m_per_s")
+    if not lim:
+        raise SpecError("limits states no limit: give max_field_T, max_surface_relaxivity_m_per_s or both")
+    B0 = lim.get("max_field_T")
+    if B0 is not None:
+        _positive_finite(B0, "limits.max_field_T")
+        magnetic = [p.get("name") for p in pools if p.get("susceptibility") is not None]
+        if not magnetic:
+            raise SpecError(f"limits.max_field_T is {B0!r} and no pool states a susceptibility: a field limit has a "
+                            "meaning only where a pool is magnetic (the largest susceptibility is read from the "
+                            "pools themselves)")
+        nom = d.get("nominal_field_T")
+        if nom is not None and not float(nom) <= float(B0):
+            raise SpecError(f"nominal_field_T {nom!r} is above limits.max_field_T {B0!r}: the spec's own field may "
+                            "not exceed its limit")
+    rho = lim.get("max_surface_relaxivity_m_per_s")
+    if rho is None:
+        return
+    dom_rho = float(dom.get("surface_relaxivity", 0.0))  # lab: fallback-ok Domain.surface_relaxivity defaults to 0.0
+    if isinstance(rho, dict):
+        if not rho:
+            raise SpecError("limits.max_surface_relaxivity_m_per_s names no wall: one number, or one per wall by name")
+        wnames = [w.get("name") for w in walls]
+        unknown_w = sorted(set(rho) - set(wnames))
+        if unknown_w:
+            raise SpecError(f"limits.max_surface_relaxivity_m_per_s names the wall(s) {unknown_w}, which the spec "
+                            f"does not have; its walls are {wnames}")
+        for name, v in rho.items():
+            _positive_finite(v, f"limits.max_surface_relaxivity_m_per_s[{name!r}]")
+        for w in walls:
+            sd = w["surface_relaxivity"]
+            own = max(float(sd["inside"]), float(sd["outside"]))
+            if own > 0.0 and w.get("name") not in rho:
+                raise SpecError(f"wall {w.get('name')!r} states a surface relaxivity of {own!r} m/s that "
+                                "limits.max_surface_relaxivity_m_per_s does not name")
+            if w.get("name") in rho and not own <= float(rho[w["name"]]):
+                raise SpecError(f"wall {w.get('name')!r} states a surface relaxivity of {own!r} m/s, above its limit "
+                                f"limits.max_surface_relaxivity_m_per_s[{w.get('name')!r}] = {rho[w['name']]!r}")
+        if dom_rho > 0.0:
+            raise SpecError(f"the domain states a surface relaxivity of {dom_rho!r} m/s and "
+                            "limits.max_surface_relaxivity_m_per_s names walls: no wall name covers the domain's face")
+        return
+    _positive_finite(rho, "limits.max_surface_relaxivity_m_per_s")
+    top = float(rho)
+    reads = dom_rho > 0.0 or any(max(float(w["surface_relaxivity"]["inside"]),
+                                      float(w["surface_relaxivity"]["outside"])) > 0.0 for w in walls)
+    if not reads:
+        raise SpecError(f"limits.max_surface_relaxivity_m_per_s is {rho!r} and the spec reads no surface relaxivity "
+                        "(no wall states one, the domain's is 0): a limit without the physics it limits")
+    for w in walls:
+        sd = w["surface_relaxivity"]
+        for side in ("inside", "outside"):
+            if not float(sd[side]) <= top:
+                raise SpecError(f"wall {w.get('name')!r} states a surface relaxivity of {sd[side]!r} m/s on the "
+                                f"{side} side, above limits.max_surface_relaxivity_m_per_s = {rho!r}")
+    if not dom_rho <= top:
+        raise SpecError(f"the domain states a surface relaxivity of {dom_rho!r} m/s, above "
+                        f"limits.max_surface_relaxivity_m_per_s = {rho!r}")
+
+
 def validate(d):
     """Validate a spec dict; raises :class:`SpecError` naming the offending field, returns the dict."""
     if is_dataclass(d):
@@ -716,6 +821,8 @@ def validate(d):
                                        or w["mt_reactivity"]["inside"] > 0 or w["mt_reactivity"]["outside"] > 0
                                        for w in walls):
         raise SpecError("validity.tiers lists 'exchange' but no wall is permeable or MT-reactive")
+    if d.get("limits") is not None:
+        _limits(d["limits"], d, pools, walls, dom)
     return d
 
 

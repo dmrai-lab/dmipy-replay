@@ -26,7 +26,7 @@ from .sequences.btable import from_btable
 from .spec.tissue import Tissue
 from .spec.substrate import SubstrateSpec
 from .replay.replay import ReplayPack, read_rpk, compile_scheme
-from .replay.envelope import Envelope, envelope_of
+from .replay.envelope import Envelope, envelope_of, EnvelopePart, envelope_part_of
 from .replay.columnar import ColumnarPack, open_columnar
 from .replay.remote import RemotePack
 from .replay.time_segments import TimeSegmentLayout
@@ -57,6 +57,6 @@ __all__ = ["ScannerSequence", "Encoding", "Protocol", "Prescription", "B1Pulse",
            "SequenceTiming", "ScannerLimits", "set_b", "btensor_invariants", "rotate_waveform",
            "tile_waveform", "pgse", "pgste", "fexi", "fexi_protocol", "fexi_bvalues", "ogse", "cpmg", "constant_gradient", "splice", "gre", "mgre", "bssfp", "ste", "pte", "dde", "tde", "mde", "from_btable", "Tissue", "SubstrateSpec",
            "inversion_recovery", "saturation_recovery", "vfa_spgr",
-           "ReplayPack", "read_rpk", "compile_scheme", "Envelope", "envelope_of", "ColumnarPack", "open_columnar", "RemotePack", "TimeSegmentLayout",
+           "ReplayPack", "read_rpk", "compile_scheme", "Envelope", "envelope_of", "EnvelopePart", "envelope_part_of", "ColumnarPack", "open_columnar", "RemotePack", "TimeSegmentLayout",
            "ReadPlan", "Grid", "hub", "cap_cpu_threads", "Distribution", "FOD", "PoseResponse", "Acquisition",
            "StudyProtocol", "Study"]
