@@ -428,7 +428,8 @@ def envelope_part_of(spec):
     if lim is None:
         return EnvelopePart()
     B0 = lim.get("max_field_T")
-    B0_list, chi_max = (), None
+    B0_list: tuple = ()
+    chi_max: Optional[float] = None
     if B0 is not None:
         B0_list = (float(B0),)
         scales = [sum(abs(float(c)) for c in (su.get("chi_iso"), su.get("chi_aniso")) if c is not None)

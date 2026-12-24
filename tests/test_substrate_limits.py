@@ -43,6 +43,18 @@ def _two_wall_spec(limits):
     return dataclasses.replace(spec, walls=spec.walls + [wall2]).validate()
 
 
+def _collect_specs(node, prefix, out):
+    """Every dict carrying a ``substrate_spec_version`` under ``node``, keyed by its path from ``prefix``."""
+    if isinstance(node, dict):
+        if "substrate_spec_version" in node:
+            out[prefix] = node
+        for k, v in node.items():
+            _collect_specs(v, f"{prefix}.{k}", out)
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            _collect_specs(v, f"{prefix}[{i}]", out)
+
+
 def _embedded_specs():
     """Every substrate spec embedded in the test data: the ``substrate`` block of each pack header and each spec a
     manifest carries."""
@@ -56,16 +68,7 @@ def _embedded_specs():
         if isinstance(meta, dict) and isinstance(meta.get("substrate"), dict):
             specs[str(p.relative_to(DATA))] = meta["substrate"]
     for p in sorted(DATA.rglob("manifest.json")):
-        def walk(x, path):
-            if isinstance(x, dict):
-                if "substrate_spec_version" in x:
-                    specs[f"{p.relative_to(DATA)}:{path}"] = x
-                for k, v in x.items():
-                    walk(v, f"{path}.{k}")
-            elif isinstance(x, list):
-                for i, v in enumerate(x):
-                    walk(v, f"{path}[{i}]")
-        walk(loads_header(p.read_text()), "")
+        _collect_specs(loads_header(p.read_text()), str(p.relative_to(DATA)), specs)
     return specs
 
 

@@ -16,7 +16,7 @@ import math
 import json
 from dataclasses import dataclass, field, asdict, fields, is_dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Union
 
 SPEC_VERSION = "0.1"
 SCHEMA_PATH = Path(__file__).with_name("substrate.schema.json")
@@ -207,7 +207,7 @@ class Limits:
     walk's identity -- the same tissue with another limit has the same walkers at the same seeds; they change what
     is recorded and certified (:func:`~dmipy_replay.replay.envelope.envelope_part_of`)."""
     max_field_T: Optional[float] = None
-    max_surface_relaxivity_m_per_s: Optional[object] = None   # a number (m/s), or {wall name: number}
+    max_surface_relaxivity_m_per_s: Optional[Union[float, dict]] = None   # a number (m/s), or {wall name: number}
 
 
 @dataclass(frozen=True)
@@ -628,7 +628,8 @@ def _limits(lim, d, pools, walls, dom):
     rho = lim.get("max_surface_relaxivity_m_per_s")
     if rho is None:
         return
-    dom_rho = float(dom.get("surface_relaxivity", 0.0))  # lab: fallback-ok Domain.surface_relaxivity defaults to 0.0
+    dom_rho = (float(dom["surface_relaxivity"]) if "surface_relaxivity" in dom else 0.0
+               )  # lab: fallback-ok Domain.surface_relaxivity is an optional field whose dataclass default is 0.0
     if isinstance(rho, dict):
         if not rho:
             raise SpecError("limits.max_surface_relaxivity_m_per_s names no wall: one number, or one per wall by name")
