@@ -60,4 +60,8 @@ assertions = [
   "tests/test_bound_column.py::test_the_bloch_route_reads_the_exact_runs_of_each_piece:e7e36226a8 the refusal branch is gone: cases A and B (three 90-degree pulses) are served with the recovery and their exact runs re-pinned against the recovering oracle (A 0.8564725601383718, B 0.8780850328604946)",
   "tests/test_bound_column.py::test_the_bloch_route_reads_the_exact_runs_of_each_piece:c0bf1ab50a the refusal branch is gone with its name assertion: cases A and B are served with the recovery and re-pinned against the recovering oracle",
   "tests/test_rf_carrier.py::test_carrier_train_against_water_frame:e7e36226a8 the relax=True train cases are no longer refused: the oracle is now the affine recovering water frame and every case compares against it",
+  # The agreed form stores the ordinary bands beside the column, so the old one-or-the-other
+  # refusal is gone; the replacement refuses one-sided declarations and declarations with no
+  # band storage behind them, by name, and the both-form is served and tested on the writer's pack.
+  "tests/test_ideal_pulses.py::test_bands_alongside_the_column_refused:1b7da0d9b4 replaced by test_bands_beside_the_column_declared_consistently: bands beside the column are served now; the new test refuses the one-sided and the unstored declarations by name",
 ]

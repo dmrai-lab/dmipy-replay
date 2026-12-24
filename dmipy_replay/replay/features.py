@@ -49,6 +49,8 @@ ROUTE_FEATURES = {"sealed_pore_reuse/1": (REUSE_ROUTE,), "myelin_water_reuse/1":
                   "host_dither/1": (PACK_ROUTE, COLUMNAR_ROUTE), "linked_channels/1": (PACK_ROUTE, COLUMNAR_ROUTE),
                   WEIGHTED_FIELD_ESCAPES: (PACK_ROUTE, COLUMNAR_ROUTE, COLUMNAR_REFERENCE_ROUTE)}
 
+ROUTE_FEATURES["position_integrals/2"] = (PACK_ROUTE,)
+
 #: the features this reader implements (on the route :data:`ROUTE_FEATURES` names, where it names one); a header listing
 #: any other is refused by name (``feature_not_supported``)
 SUPPORTED_FEATURES = frozenset(ROUTE_FEATURES)
