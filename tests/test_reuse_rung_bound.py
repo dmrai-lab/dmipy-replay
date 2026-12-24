@@ -110,6 +110,28 @@ def test_the_axial_bound_is_documented_for_the_reads_mean():
     assert "a bound on the read's mean, not on a single walker" in ru.dropped_phase_bound.__doc__
 
 
+@pytest.mark.parametrize("view_offset", [-0.5, 0.25, 0.75, 1.5], ids=["before", "inside-before-pulse", "inside-after-pulse", "after"])
+def test_dropped_bound_integrates_the_size_on_both_sides_of_refocusing(view_offset):
+    seq = sequences.pgse([[1.0, 0.0, 0.0]], 0.004, 0.01, gradient_strengths=[0.0], TE=0.06, n_t=100)
+    gradient = np.array([0.03, -0.04, 0.02], np.float32)
+    seq = seq.with_gradient(np.broadcast_to(gradient, seq.G.shape))
+    k = (seq.n_t - 1) // 2
+    assert seq.effective_gate[k] == 0.0
+    view = (k + view_offset) * seq.dt
+    g_field, z2 = 0.05, 2e-10
+    g_x, g_y, g_z = gradient.astype(np.float64)
+    # There is no storage and the gradient is constant, so its signed magnitude is constant through the pulse.
+    field = GAMMA * A * g_field * (seq.T - view)
+    transverse = GAMMA * A * math.hypot(g_x, g_y) * (seq.T - view)
+    axial = GAMMA * abs(g_z) * ((z2 + 2 * D * seq.T) ** 1.5 - (z2 + 2 * D * view) ** 1.5) / (3 * D)
+    zero = seq.with_gradient(np.zeros_like(seq.G))
+    for waveform, field_strength, exact in ((zero, g_field, field), (seq, 0.0, transverse + axial),
+                                            (seq, g_field, transverse + axial + field)):
+        got = ru.dropped_phase_bound(waveform, view, a=A, centre_m=[0.0, 0.0], D=D, z2=z2, g_field=field_strength)
+        assert got[0] >= exact * (1 - 2e-14)
+        assert got[0] == pytest.approx(exact, rel=2e-14)
+
+
 def test_nothing_is_dropped_where_the_walk_covers_the_echo():
     seq = _seq([(0, 0.002, 0.010, 0.3), (0, 0.030, 0.038, 0.3), (2, 0.030, 0.038, 0.3)])
     for T_v in (TE, TE * (1 + 1e-13), 1.0):

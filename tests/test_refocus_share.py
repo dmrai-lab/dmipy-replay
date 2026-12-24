@@ -6,11 +6,14 @@ the pulse than after it and the echo kept that step's phase. ``RFSchedule.step_s
 refocusing pulse takes ``f`` of its time before and ``1 - f`` after); these tests hold every builder with a refocusing
 pulse to it, at its default grid and at an even and an odd number of samples.
 """
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
 import dmipy_replay as dr
 from dmipy_replay.acquisition.rf import RFEvent, RFSchedule
+from dmipy_replay.phantom.substrates import FreeWater
 from dmipy_replay.replay import pathways
 from dmipy_replay.replay._replay_kernel import field_gate as kernel_field_gate
 from dmipy_replay.replay.phantom import ReplayPhantom
@@ -228,3 +231,69 @@ def test_a_time_segment_may_end_at_the_pulse_and_one_across_it_is_refused():
     assert set(lobes) == {1, -1} and list(lobes) == sorted(lobes, reverse=True)      # + before the pulse, - after it
     with pytest.raises(ValueError, match="changes sign"):
         Partition.of("across", seq, [(0.0, 2.0 * half)])
+
+
+def _splice(n, beta=150.0, **amplitude):
+    return B.splice([X], 0.008, 0.02, 4, 0.01, TE_prep=0.05, beta_deg=beta, n_t_per_echo=n, **amplitude)
+
+
+def test_shared_refocusing_steps_relax_like_the_even_grid_and_free_water():
+    D, T2 = 2e-9, 0.07
+    form = FreeWater(m0=1.0, tissue=dr.Tissue(D=D, T2=T2))
+    bare = FreeWater(m0=1.0, tissue=dr.Tissue(D=D))
+    signals = []
+    for n in (39, 40):
+        nonideal = _splice(n, bvalues=[2e8])
+        decay = np.exp(-nonideal.T / T2)
+        with_t2 = pathways.closed_form_train(form, nonideal).at()
+        without_t2 = pathways.closed_form_train(bare, nonideal).at()
+        np.testing.assert_allclose(with_t2, without_t2 * decay, rtol=1e-12)
+        ideal = _splice(n, beta=180.0, bvalues=[2e8])
+        signal = pathways.closed_form_train(form, ideal).at()
+        np.testing.assert_allclose(np.abs(signal), np.exp(-2e8 * D - ideal.T / T2), rtol=1e-6)
+        signals.append(signal)
+    np.testing.assert_allclose(*signals, rtol=1e-6)
+
+
+@pytest.mark.parametrize("build, grids", [
+    pytest.param(lambda n: _splice(n, gradient_strengths=[0.05]), range(1, 61), id="splice"),
+    pytest.param(lambda n: B.cpmg(4, 0.02, gradient_directions=[X], gradient_strengths=[0.02],
+                                 beta_deg=150.0, n_t_per_echo=n), range(1, 61), id="cpmg"),
+    pytest.param(lambda n: B.cpmg(4, 0.02, gradient_directions=[X], gradient_strengths=[0.02],
+                                 beta_deg=150.0, polarity="alternate", n_t_per_echo=n), range(1, 61), id="cpmg-alternate"),
+    pytest.param(lambda n: B.constant_gradient(0.01, 0.06, n_echoes=3, gradient_directions=[X], n_t_per_echo=n),
+                 range(2, 61, 2), id="constant-gradient"),
+])
+def test_train_pathways_without_storage_have_no_tm_on_supported_grids(build, grids):
+    for n in grids:
+        seq = build(n)
+        gated, *_ = pathways._gates(seq, 1.0, None)
+        transverse = [w for gate, w in gated.items() if "Z" not in gate]
+        assert transverse, n
+        for w in transverse:
+            assert w.TM is None, n
+            assert w.chi_perp is None, n
+
+
+def test_train_accepts_a_refocusing_pulse_at_three_tenths_of_a_step():
+    seq = _splice(39, gradient_strengths=[0.05])
+    events = list(seq.rf)
+    k = int(events[2].t_s / seq.dt)
+    events[2] = replace(events[2], t_s=(k + 0.3) * seq.dt)
+    seq = replace(seq, rf=RFSchedule(events))
+    gated, *_ = pathways._gates(seq, 1.0, None)
+    transverse = [w for gate, w in gated.items() if "Z" not in gate]
+    assert transverse
+    for w in transverse:
+        assert abs(float(w.gate[k])) == pytest.approx(0.4)
+        assert w.transverse_gate[k] == 1
+        assert w.TM is None
+
+
+def test_a_prepared_pathway_counts_relaxation_from_its_transverse_gate():
+    phase = np.array([0, 1, 0, -0.4, -1, 0])
+    transverse = np.array([0, 1, 1, 1, 1, 0])
+    timing = dr.SequenceTiming(0.0, 0.0, 0.0, t_prep=DT)
+    w = dr.ScannerSequence(np.zeros((len(phase), 3)), DT, gate=phase, transverse_gate=transverse, timing=timing)
+    form = FreeWater(m0=1.0, tissue=dr.Tissue(D=2e-9, T2=DT, T1=DT))
+    np.testing.assert_allclose(form.response(w), np.exp(-4.0), rtol=1e-12)
