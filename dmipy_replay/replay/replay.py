@@ -1069,6 +1069,9 @@ class ReplayPack:
                 arrays[k] = np.asarray(arrays[k], np.float64) / a
         out = type(self)(arrays, meta, source=self.source)
         out.certificate_limit = self.certificate_limit
+        if _integrals.FEATURE in (self.meta.get("requires") or []):
+            # the column moves with the bands: every time to t D / D' on the view's clock
+            out = _integrals.scaled_record_view(out, length=1.0, clock=self.diffusivity / D)
         return out
 
     def at_length_scale(self, s):
@@ -1164,13 +1167,18 @@ class ReplayPack:
             certificate="measured at the walked lengths; the view at G is the walk at s G, served up to G_max / s")
         out = type(self)(arrays, meta, source=self.source)
         out.certificate_limit = self.certificate_limit
+        if _integrals.FEATURE in (self.meta.get("requires") or []):
+            # the column scales with the lengths: every displacement by s, the limits down
+            out = _integrals.scaled_record_view(out, length=s, clock=1.0)
         return out
 
     def prefix(self, t):
         """This pack cut at time ``t``: the stored column's entries past ``t`` are dropped (the anchor, the zero
         row, is kept), and a read at a dropped instant or edge is refused, naming the nearest stored one that
         remains. A view of the idealised column (:mod:`dmipy_replay.replay.position_integrals`); a pack without
-        the column is refused by name."""
+        the column is refused by name, and so is a pack that stores bands beside the column when the cut would
+        shorten the walk — the reader never cuts stored bands, and a shorter duration is read from the pack as
+        it is, with an echo within the walk."""
         return _integrals.prefix_view(self, t)
 
     def displacement_moments(self, t1, t2, *, direction=None, compartment=None):

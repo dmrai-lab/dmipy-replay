@@ -534,7 +534,8 @@ def scale_record(record, *, length, clock):
     """The record of the same streams read at ``length`` times the size and ``clock`` times
     the clock: times move to ``t * clock`` stated exactly, an instant's ``number_step``
     scales by ``length`` and a stretch's by ``length * clock`` (the moved walk's durations),
-    the q limit divides by ``length`` and the gradient limit by ``length * clock``. Phase
+    the q limit divides by ``length`` and the gradient limit by ``length * clock``, and a
+    declared band (``band_hz``) divides by the clock, its count per window invariant. Phase
     errors, depths and streams are invariant."""
     clock_exact = _time(clock, "clock")
     result = dict(record)
@@ -562,9 +563,31 @@ def scale_record(record, *, length, clock):
         result["q_rad_per_m_max"] = float(record["q_rad_per_m_max"]) / length
     if record["gradient_t_per_m_max"] is not None:
         result["gradient_t_per_m_max"] = float(record["gradient_t_per_m_max"]) / (length * clock)
+    if record["band_hz"] is not None:
+        # a frequency on the moved clock, as the ordinary header's temporal_bandwidth_hz moves
+        result["band_hz"] = float(record["band_hz"]) / float(clock_exact)
     result["rounding_max_m"] = float(record["rounding_max_m"]) * length
     result["rounding_max_m_s"] = float(record["rounding_max_m_s"]) * length * clock
     return result
+
+
+def scaled_record_view(pack, *, length, clock):
+    """The pack with its column's record moved by :func:`scale_record`, the ordinary half of the
+    pack having already been moved by the caller's own view (:meth:`ReplayPack.at_diffusivity`,
+    :meth:`ReplayPack.at_length_scale`): the stored streams shared byte-identical, and a start
+    array the record names scaled by ``length`` when one is stored."""
+    record = scale_record(_record_of(pack), length=length, clock=clock)
+    meta = dict(pack.meta)
+    meta["walk_params"] = dict(pack.meta["walk_params"], **{SOURCE: record})
+    meta["compression"] = {**pack.meta["compression"],
+                           "channels": {**pack.meta["compression"]["channels"], SOURCE: record}}
+    arrays = dict(pack.arrays)
+    start = record.get("start_position")
+    if start is not None and start in arrays and length != 1:
+        arrays[start] = np.asarray(arrays[start], np.float64) * length
+    out = type(pack)(arrays, meta, source=pack.source)
+    out.certificate_limit = pack.certificate_limit
+    return out
 
 
 def scaled_view(pack, *, length, clock, diffusivity):
@@ -596,8 +619,10 @@ def prefix_view(pack, t):
 
     The anchor (the zero row) is kept whatever its time; an entry that would cross ``t`` is
     dropped whole, never cut. A read at a dropped instant or edge is refused, naming the
-    nearest stored one inside the prefix.
-    """
+    nearest stored one inside the prefix. A pack that stores bands beside the column is
+    refused by name when the cut would shorten the walk: the reader never cuts or re-describes
+    stored bands, and a shorter duration is read from the pack as it is, with an echo within
+    the walk."""
     if FEATURE not in pack.meta.get("requires", []):
         raise ValueError("position_integrals_missing: a prefix read cuts the stored instants and stretches; "
                          "this pack has no such column")
@@ -611,6 +636,13 @@ def prefix_view(pack, t):
     walk_t = float(pack.meta["walk_params"]["T_max"])
     if float(cut) > walk_t * (1 + 1e-12):
         raise ValueError(f"position_integrals_prefix: {float(cut):g} s lies past the walk's {walk_t:g} s")
+    if not only(pack.meta) and float(cut) < walk_t * (1 - 1e-12):
+        raise ValueError(f"position_integrals_prefix: a pack that stores bands beside the column cannot be cut "
+                         f"to a shorter walk ({float(cut):g} s of {walk_t:g} s): the reader never cuts or "
+                         "re-describes stored bands — a prefix of the bands is the writer's re-encode "
+                         "(truncate_pack on whole windows, prefix_pack within a window, each with its own "
+                         "certificate) — and a shorter duration is read from this pack as it is, with an echo "
+                         "within the walk")
     keep = [e for e in entries if e["index"] == anchor_index or e["right"] <= cut]
     if len(keep) < 2:
         raise ValueError(f"position_integrals_prefix: the cut at {float(cut):g} s leaves no stored entry beside "
@@ -636,16 +668,28 @@ def prefix_view(pack, t):
 
 def walker_prefix(pack, start, stop):
     """Walkers ``start:stop`` as a pack of their own: each entry's rows decoded and re-coded
-    on the same lattice, the label and start columns sliced."""
+    on the same lattice, the label and start columns sliced. A pack that stores bands beside
+    the column slices its ordinary tensors by the ordinary rule (every walker-leading tensor
+    cut to the rows, the tables whole) and re-codes the column's rows on the same slice."""
     record = _record_of(pack)
     entries = _entries(record)
     n_w = int(pack.meta["walk_params"]["n_walkers"])
     start, stop = max(0, int(start)), min(n_w, int(stop))
-    arrays = {}
-    columns = {record["pool_at_start"], record["pool_at_instants"], record.get("start_position")}
-    for name, value in pack.arrays.items():
-        if name.split("/")[-1] in columns:
-            arrays[name] = np.asarray(value)[start:stop]
+    coded = {name for e in entries for name in (e["raw"]["stream"], e["raw"]["chunks"]) if name is not None}
+    if only(pack.meta):
+        arrays = {}
+        columns = {record["pool_at_start"], record["pool_at_instants"], record.get("start_position")}
+        for name, value in pack.arrays.items():
+            if name.split("/")[-1] in columns:
+                arrays[name] = np.asarray(value)[start:stop]
+    else:
+        from .weighted_field import is_weighted_tensor
+        rest = {k: v for k, v in pack.arrays.items() if k not in coded}
+        weighted = sorted(k for k in rest if is_weighted_tensor(k))
+        if weighted:
+            raise ValueError("position_integrals: a walker prefix of a pack that stores bands beside the column "
+                             f"and a weighted field ({weighted[0]}, ...) is refused: no writer makes such a pack")
+        arrays = _compression.walker_rows(rest, start, stop, n_walkers=n_w)
     record_new = dict(record)
     kept = []
     for e in entries:
