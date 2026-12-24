@@ -181,30 +181,42 @@ def test_the_variable_lowers_a_pool_above_it():
     assert eval(_fresh(code, OMP_NUM_THREADS="4", **{_blas.ENV_VAR: "2"})) == ([4], [2], 2)
 
 
+_EACH_POOL = ("import dmipy_replay, threadpoolctl\n"
+              "from dmipy_replay import _blas\n"
+              "_blas._load_blas()\n"                    # numpy's and scipy's library, before the first count
+              "def each():\n"
+              "    return {p['filepath']: int(p['num_threads']) for p in threadpoolctl.threadpool_info()\n"
+              "            if p['user_api'] == 'blas'}\n")
+
+
 def test_the_variable_raises_a_pool_below_it():
-    """A pool at 2 with ``DMIPY_REPLAY_CPU_THREADS=4`` goes up to 4: an explicit count holds, up or down."""
-    code = ("import dmipy_replay, threadpoolctl\n" + _POOLS +
+    """Pools at 2 with ``DMIPY_REPLAY_CPU_THREADS=4`` go to where a direct limit of 4 puts them: an explicit count
+    holds, up or down. With the faulty build loaded they stay at its floor."""
+    code = (_EACH_POOL +
+            "threadpoolctl.threadpool_limits(limits=4, user_api='blas')\n"
+            "at_four = each()\n"
             "threadpoolctl.threadpool_limits(limits=2, user_api='blas')\n"
-            "before = pools()\n"
             "n = dmipy_replay.cap_cpu_threads()\n"
-            "print((before, pools(), n))\n")
-    assert eval(_fresh(code, OMP_NUM_THREADS="2", **{_blas.ENV_VAR: "4"})) == ([2], [4], 4)
+            "print((at_four, each(), n, bool(_blas._affected())))\n")
+    at_four, after, n, faulty = eval(_fresh(code, OMP_NUM_THREADS="2", **{_blas.ENV_VAR: "4"}))
+    assert at_four and n == 4
+    assert after == ({path: _blas.SAFE_THREADS for path in at_four} if faulty else at_four)
 
 
 def test_nothing_set_lowers_a_many_core_pool_to_the_default():
-    """With no thread variable set, a pool at a 64-core host's count (the affinity stated as 64, the pool raised
-    to it) comes down to the default — at most ``DEFAULT_CPU_THREADS`` — and the returned count is the one in
-    force."""
+    """With no thread variable set and an affinity stated as 64, every pool is left at the smaller of the default
+    and the count it had after a limit of 64 (a library may hold itself to the host's cores), or at the floor with
+    the faulty build loaded; the returned count is the largest in force."""
     code = ("import os\n"
-            "os.sched_getaffinity = lambda pid: set(range(64))\n"
-            "import dmipy_replay, threadpoolctl\n" + _POOLS +
+            "os.sched_getaffinity = lambda pid: set(range(64))\n" + _EACH_POOL +
             "threadpoolctl.threadpool_limits(limits=64, user_api='blas')\n"
-            "before = pools()\n"
+            "before = each()\n"
             "n = dmipy_replay.cap_cpu_threads()\n"
-            "print((before, pools(), n))\n")
-    before, after, n = eval(_fresh(code))
-    assert max(before) > _blas.DEFAULT_CPU_THREADS
-    assert after == [_blas.DEFAULT_CPU_THREADS] and n == _blas.DEFAULT_CPU_THREADS
+            "print((before, each(), n, bool(_blas._affected())))\n")
+    before, after, n, faulty = eval(_fresh(code))
+    ceiling = _blas.SAFE_THREADS if faulty else _blas.DEFAULT_CPU_THREADS
+    assert before and after == {path: min(ceiling, count) for path, count in before.items()}
+    assert n == max(after.values())
 
 
 def test_the_default_lowers_each_pool_to_the_smaller_of_the_default_and_its_count(monkeypatch):
