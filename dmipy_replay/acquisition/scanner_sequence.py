@@ -432,10 +432,11 @@ class ScannerSequence:
         """One sample's worth of the imposed gradient per change of the :attr:`effective_gate`, ``(n_meas,)`` in
         T s/m: the moment this grid cannot resolve. A pulse between two samples -- a 180, or a stimulated echo's
         store and recall -- leaves a magnet's constant gradient one sample out of balance in the effective integral
-        at each change it makes to the gate, which is the grid's rounding and not a winding."""
+        at each change it makes to the gate, which is the grid's rounding and not a winding. A refocusing pulse inside a
+        step is counted once, as a change of :attr:`gate_signs`, though that step now holds both sides."""
         if self.imposed_gradient is None:
             return np.zeros(self.n_meas)
-        edges = max(1, int(np.count_nonzero(np.diff(self.effective_gate))))
+        edges = max(1, int(np.count_nonzero(np.diff(self.gate_signs))))
         return edges * float(self.dt) * np.max(np.abs(np.asarray(self.imposed_gradient, dtype=np.float64)), axis=(1, 2))
 
     @property

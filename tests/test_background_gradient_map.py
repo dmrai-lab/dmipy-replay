@@ -121,7 +121,8 @@ def test_the_background_s_own_b_survives_the_spin_echo_that_refocuses_its_moment
         seq = sequences.pgse([[1, 0, 0]], 5e-3, 20e-3, gradient_strengths=[0.0], TE=TE, n_t=1200)
         got = float(seq.with_background_gradient([g0, 0, 0]).b()[0])
         closed = GAMMA ** 2 * g0 ** 2 * (2 / 3) * (TE / 2) ** 3
-        assert got == pytest.approx(closed, rel=5e-3)        # the residual is the discrete time grid
+        # the residual is the discrete time grid: 6 / (steps) of b, the same on a grid of an odd number of steps as of an even one
+        assert got == pytest.approx(closed, rel=6.1 / (seq.n_t - 1))
         assert got > 0, "the background's own b vanished, which the 1965 paper says it does not"
     # and it is not negligible: about 7 s/mm^2 at the Swoop's echo time
     at84 = float(sequences.pgse([[1, 0, 0]], 5e-3, 20e-3, gradient_strengths=[0.0], TE=0.084, n_t=1200)

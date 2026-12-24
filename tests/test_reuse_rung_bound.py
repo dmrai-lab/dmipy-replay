@@ -195,7 +195,9 @@ def test_the_in_plane_field_gradient_over_the_dropped_time_is_part_of_the_bound(
 def test_a_gradient_that_is_zero_after_the_views_end_leaves_every_number_as_it_was(tmp_path):
     """Both lobes inside the 25.6 ms walk: the stated bound is exactly 0 and the value, the standard errors are those of
     the walk's prefix as the read formed them before (the mean of ew exp(i phi) of the view's walkers), bit for bit."""
-    seq = _seq([(0, 0.002, 0.010, 0.4), (0, 0.012, 0.020, -0.4)])    # balanced before the 180 at 20 ms
+    # balanced before the 180 at 20 ms: 199 steps each, the second ending on the step before the pulse (which lies in the
+    # middle of step 499; a lobe played through that step would be half past the 180, which the gate now counts)
+    seq = _seq([(0, 0.002, 0.00997, 0.4), (0, 0.012, 0.01998, -0.4)])
     lad = _ladder(tmp_path)
     r = ru.read_lumens(lad, seq, [_lumen(A)], D=D, field=OFF)[0]
     assert np.array_equal(r.dropped, np.zeros(1)) and r.dropped.dtype == np.float64
