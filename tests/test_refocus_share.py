@@ -332,3 +332,41 @@ def test_a_prepared_pathway_counts_relaxation_from_its_transverse_gate():
     w = dr.ScannerSequence(np.zeros((len(phase), 3)), DT, gate=phase, transverse_gate=transverse, timing=timing)
     form = FreeWater(m0=1.0, tissue=dr.Tissue(D=2e-9, T2=DT, T1=DT))
     np.testing.assert_allclose(form.response(w), np.exp(-4.0), rtol=1e-12)
+
+
+def test_the_refusal_names_where_the_default_pulse_fell_and_the_sample_that_plays_it():
+    """A designed waveform whose bipolar pair ends before TE/2 is refused when the default 180 falls between two
+    samples: on 200 samples TE/2 = 99.5 steps, the middle of step 99, whose share zeroes one sample of the
+    pair's second lobe and leaves it one sample out of balance (|q(TE)|/max|q| = 2.00e-02). The refusal says
+    where the default pulse fell, in steps, and that a stated ``echo_idx`` plays it on a sample; following the
+    advice accepts the same waveform, with the 180 on sample 100."""
+    n_t, dt = 200, 1e-4
+    G = np.zeros((1, n_t, 3), np.float32)
+    G[0, :50, 0] = 0.05
+    G[0, 50:100, 0] = -0.05                       # the pair over the first 100 samples, zero after it
+    with pytest.raises(ValueError) as refused:
+        B.from_btensor_waveform(G, dt)
+    message = str(refused.value)
+    assert "the played gradient is not refocused at the echo" in message
+    assert "TE/2 = 99.5 steps" in message
+    assert "between samples 99 and 100" in message
+    assert "echo_idx=100" in message
+    seq = B.from_btensor_waveform(G, dt, echo_idx=100)
+    assert seq.rf.refocus_time == pytest.approx(100 * dt)      # the 180 plays ON sample 100
+    assert seq.refocusing_residual < 1e-6
+
+
+def test_a_stated_echo_idx_keeps_the_shared_refusal_text():
+    """The explanation is about the DEFAULT pulse only: with ``echo_idx`` stated, and with the default pulse on a
+    sample (TE an even number of steps), the refusal is the shared one, as every other builder's is. A physical
+    sign flip at the stated sample cancels the gate's flip there, so that waveform is refused either way."""
+    n_t, dt = 200, 1e-4
+    G = np.zeros((1, n_t, 3), np.float32)
+    G[0, :100, 0] = 0.05
+    G[0, 100:, 0] = -0.05                         # the physical flip at sample 100 cancels the gate's flip there
+    with pytest.raises(ValueError, match="the played gradient is not refocused at the echo") as stated:
+        B.from_btensor_waveform(G, dt, echo_idx=100)
+    assert "default refocusing pulse" not in str(stated.value)
+    with pytest.raises(ValueError, match="the played gradient is not refocused at the echo") as on_sample:
+        B.from_btensor_waveform(G, dt, TE=200 * dt)       # TE/2 = 100 steps exactly: the default pulse is on a sample
+    assert "default refocusing pulse" not in str(on_sample.value)

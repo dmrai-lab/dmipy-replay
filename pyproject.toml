@@ -49,4 +49,5 @@ include = ["dmipy_replay*"]
 testpaths = ["tests"]
 addopts = "--durations=25 --durations-min=1.0 --strict-markers"
 markers = ["x64_exact: compares computed floating-point values to a frozen bit-exact reference",
+           "network: live HTTP checks enabled with DMIPY_REPLAY_TEST_NETWORK=1",
            "decode_band: a decode-band comparison, counted by the session coverage contract (tests/decode_band_coverage.py)"]

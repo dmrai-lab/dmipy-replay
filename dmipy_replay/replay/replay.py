@@ -3297,9 +3297,14 @@ def replay_signal(pack, W, *, rho2_over_D=0.0, gate=None, dt_gate=None, complex_
     """Replay a compiled scheme ``W`` (from :func:`compile_scheme`) against ``pack`` (a :class:`ReplayPack`
     or a plain arrays dict). Returns ``E`` per measurement (magnitude unless ``complex_signal``).
 
+    A plain arrays dict has no header. It skips the check of the declared position compression method and
+    uses the presence of stored C2 tensors alone to check boundary local time availability. The compiled
+    scheme's row count is still checked.
+
     ``rho2_over_D`` > 0 activates the exact surface-relaxivity replay via the pack's boundary local time
     (a per-walker signal loss decaying the whole signal, including ``b=0``); ``gate`` (on its own grid ``dt_gate``)
-    coherence-gates it.
+    coherence-gates it. Gated surface relaxivity requires a ``ReplayPack`` for the boundary local time
+    window duration.
     """
     a = pack.arrays if isinstance(pack, ReplayPack) else pack
     from .compression import read_position_coeffs
@@ -3311,6 +3316,8 @@ def replay_signal(pack, W, *, rho2_over_D=0.0, gate=None, dt_gate=None, complex_
     w0 = np.asarray(a.get("spin_weights", np.ones(N_w)), np.float64)
     surface_logw = None
     if rho2_over_D:
+        if gate is not None and not isinstance(pack, ReplayPack):
+            raise ValueError("gated surface relaxivity requires a ReplayPack with the boundary local time window duration")
         # asked for, so it must happen: a missing C2 channel raises inside surface_logweight
         # rather than being skipped, so a caller never gets a silently unattenuated signal
         # when rho2_over_D was asked for and the pack carries no boundary channel.
