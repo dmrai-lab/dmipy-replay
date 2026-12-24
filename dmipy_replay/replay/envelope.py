@@ -21,7 +21,8 @@ from typing import Optional
 
 import numpy as np
 
-__all__ = ["Envelope", "envelope_of", "ENVELOPE_BOUND", "CLASS_HEADER_BOUND", "CLASS_HEADER_RULE"]
+__all__ = ["Envelope", "envelope_of", "ENVELOPE_BOUND", "CLASS_HEADER_BOUND", "CLASS_HEADER_RULE",
+           "EnvelopePart", "envelope_part_of"]
 
 #: ``replay_envelope.acquisition.bound`` of a header that states its :class:`Envelope`.
 ENVELOPE_BOUND = "envelope"
@@ -386,3 +387,60 @@ def envelope_of(scanner, *, B0_list=(), chi_max=None, rho2_max=None, max_refocus
     return Envelope(name=(scanner if isinstance(scanner, str) else str(lim.name)), band_hz=float(STORAGE_BAND_MARGIN) * float(lim.certified_band_hz),
                     G_max=float(lim.G_max), B0_list=tuple(B0_list), chi_max=chi_max, rho2_max=rho2_max,
                     max_refocusing_pulses=max_refocusing_pulses)
+
+
+@dataclass(frozen=True)
+class EnvelopePart:
+    """The part of an :class:`Envelope` that follows from a substrate spec alone (:func:`envelope_part_of`): the
+    field strengths ``B0_list``, the susceptibility scale ``chi_max`` and the surface relaxivity bound ``rho2_max``,
+    each empty/``None`` where the spec states none. A walk built from a spec that states ``limits`` takes this part
+    of its envelope from the spec; an envelope given separately must agree in it."""
+    B0_list: tuple = ()
+    chi_max: Optional[float] = None
+    rho2_max: Optional[float] = None
+
+
+def envelope_part_of(spec):
+    """The part of an :class:`Envelope` that follows from a substrate spec (a
+    :class:`~dmipy_replay.spec.substrate.SubstrateSpec` or its dict) -- what a walk built from the spec takes its
+    envelope from when the spec states a ``limits`` block
+    (:class:`~dmipy_replay.spec.substrate.Limits`):
+
+    * ``B0_list`` is ``(max_field_T,)`` when the limits state ``max_field_T`` -- ONE entry, the largest field: a
+      pack states one maximum field strength, and the certificate covers ``[0, max(B0_list)]`` because the field
+      term is linear in ``B0 chi`` (:class:`Envelope`). Empty when the spec states no field limit.
+    * ``chi_max`` is the largest ``|chi_iso| + |chi_aniso|`` over the spec's magnetic pools when the limits state
+      ``max_field_T`` -- the largest susceptibility is read from the pools themselves; an unstated chi (null) is a
+      replay knob and contributes nothing to the stated scale. Refused by name when that largest is not positive:
+      the field limit then has no susceptibility scale to certify at. ``None`` when the spec states no field limit.
+    * ``rho2_max`` is the relaxivity limit when the limits state ``max_surface_relaxivity_m_per_s``: the number
+      itself, or the largest of a per-wall map (the envelope states one number for the whole pack; each wall's own
+      limit is the finer statement in the spec). ``None`` when the spec states no relaxivity limit.
+
+    A spec without a ``limits`` block gives the empty part: its envelope is given separately, as before. The spec is
+    validated first (:func:`~dmipy_replay.spec.substrate.validate`), so an unknown key, a value that is not a
+    positive finite number, a spec's own value above its limit, and a limit without the physics it limits are
+    already refused by name."""
+    from ..spec.substrate import SpecError, SubstrateSpec, validate
+    d = spec.to_dict() if isinstance(spec, SubstrateSpec) else dict(spec)
+    validate(d)
+    lim = d.get("limits")
+    if lim is None:
+        return EnvelopePart()
+    B0 = lim.get("max_field_T")
+    B0_list: tuple = ()
+    chi_max: Optional[float] = None
+    if B0 is not None:
+        B0_list = (float(B0),)
+        scales = [sum(abs(float(c)) for c in (su.get("chi_iso"), su.get("chi_aniso")) if c is not None)
+                  for su in (p.get("susceptibility") for p in d["pools"]) if su is not None]
+        top = max(scales) if scales else 0.0
+        if not top > 0.0:
+            raise SpecError(f"limits.max_field_T is {B0!r} and no pool states a susceptibility value (every chi is "
+                            f"null or 0): the field limit has no susceptibility scale to certify at")
+        chi_max = float(top)
+    rho = lim.get("max_surface_relaxivity_m_per_s")
+    rho2_max = None
+    if rho is not None:
+        rho2_max = max(float(v) for v in rho.values()) if isinstance(rho, dict) else float(rho)
+    return EnvelopePart(B0_list=B0_list, chi_max=chi_max, rho2_max=rho2_max)

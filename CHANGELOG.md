@@ -7,6 +7,7 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A substrate spec may state the supported limits of its physics beside `validity` (the optional `limits` block: `max_field_T`, the largest field at which the substrate's susceptibility is to be read, and `max_surface_relaxivity_m_per_s`, the largest surface relaxivity to be read on any wall — one number, or one per wall by name). The spec's own values may not exceed its limits and a limit without the physics it limits is refused by name; a wall's own relaxivity may be 0 and is then set at the read, up to the limit; a spec without the block serialises byte for byte as before; `envelope_part_of` gives the part of an envelope that follows from a spec (the field limit as the one maximum field strength with the pools' largest susceptibility, the relaxivity limit), which a read beyond is refused by.
 - `walk_needs` plans one walk for several acquisitions, including exact idealised cut points. `scaled_sequences` maps sequences at several diameters onto a reference cell.
 
 - Idealised pulses read from a stored column of instants and stretches (`docs/ideal-pulses.md`): signal, displacement moments D(t) and K(t) with standard errors, named refusals, and the views carrying the column.
