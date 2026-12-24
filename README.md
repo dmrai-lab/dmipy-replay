@@ -198,6 +198,20 @@ which is what `replay(orientation=...)` does. `pack.pose_series(classes)` takes 
 one pass over the walkers; `dmipy_replay.replay.pathways.train_response` an RF train as a sum of gates;
 `pack.study(Study(...))` a protocol on several tissues and scanners at once.
 
+For collinear encodings, pass `axial_diffusion="free"` to `pack.replay` with
+`estimator="axial-orbit"` at one pose or `estimator="odf"` with an `FOD`.
+The read averages the transverse phase over the azimuth and replaces the walk's own motion along
+the fibre with free diffusion in continuous time at each walker's starting-pool diffusivity,
+integrated exactly over the held gradient -- no step law is asked of the header. The pack must
+declare straight, infinite cylinders parallel to the open stored z axis, sealed walls (zero
+permeability declared, no bound water) and no field term; a permeable, finite, curved or
+across-fibre wall, a binding wall, an unstated axis and the bound-pool arguments
+`T2_b`/`T1_b`/`delta_omega_b` are refused by name. The result's plan names the choice in
+`estimator_note`. Length and diffusivity views read their own changed diffusivity. The `axial`
+estimator is unchanged: it sums the walk's own axial motion on its physics step grid and keeps
+its declaration demand. See the derivation and the angular tail bound in
+[`odf_read`](dmipy_replay/replay/odf_read.py).
+
 A **replay phantom** (`.rph`, RPH.md) is a voxel grid that cites packs: `dmipy_replay.phantom.Phantom.compose(grid,
 fractions=, orientation=)` places packs and closed forms (`PackSubstrate`, `FreeWater`, `Inert`) in voxels with a pose
 per voxel (`Peaks`, `ODF`, `Watson`, `Frames`, `Fan`), `Phantom.partition(pack, grid)` cuts one walk into the voxels

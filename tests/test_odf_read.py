@@ -468,3 +468,615 @@ def test_watson_small_kappa_matches_dense_orientation_quadrature(cylinder):
     w, ew, M = orbit.phase_vectors(pack, _build, [3e9], K=pack.K)
     q = _watson_quadrature(M[:, 0, :], axis, dirs, MU, 0.01)
     assert np.max(np.abs(r.per_walker[:8, 0, :] - q)) < 1e-9
+
+
+# ---------------------------------------------------------------- the free-axial kernel inside the orientation average
+
+@pytest.fixture(scope="module")
+def free_axial_cylinder():
+    directory = DATA / "free_axial"
+    digest, filename = (directory / "SHA256SUMS").read_text().split()
+    path = directory / filename
+    assert sha256(path.read_bytes()).hexdigest() == digest
+    return dr.read_rpk(path, allow_uncertified=True)
+
+
+def _free_axial_sequence(tilt=0, lobes=5, amplitude=0.3):
+    from dmipy_replay.sequences.assemble import trapezoid_train
+
+    span = {1: 0.030, 5: 0.060}[lobes]
+    dt = 0.0005
+    train = trapezoid_train(lobes, span / lobes, 0.0015, dt)
+    profile = amplitude * np.r_[train, np.zeros(round(0.010 / dt)), -train, 0.0]
+    angle = np.deg2rad(tilt)
+    direction = np.array([np.cos(angle), 0.0, np.sin(angle)])
+    return dr.ScannerSequence(G=(profile[:, None] * direction)[None], dt=dt, family="gre")
+
+
+def _matrix_free_axial(pack, seq, t):
+    from dmipy_analytic.constants import GAMMA
+    from dmipy_analytic.restricted.matrix_method import matrix_restricted_batch
+
+    g = np.linalg.norm(seq.G_eff[0, :seq.echo_idx], axis=1).astype(float)
+    g = np.copysign(g, seq.G_eff[0, :seq.echo_idx, 0])
+    q = np.r_[0.0, np.cumsum(g) * (GAMMA * seq.dt)]
+    b = (seq.dt / 3) * np.sum(q[:-1] ** 2 + q[:-1] * q[1:] + q[1:] ** 2)
+    D = pack.diffusivity
+    diameter = 2 * pack.meta["substrate"]["walls"][0]["surface"]["radius"]
+    across = np.sqrt(1 - t**2)[:, None] * g
+    # Refine the propagation grid without changing the held gradient.
+    subdivisions = 8
+    restricted = matrix_restricted_batch("cylinder", np.repeat(across, subdivisions, axis=1),
+                                         seq.dt / subdivisions, D, diameter, n_modes=(6, 5))
+    return np.exp(-b * D * t**2) * restricted
+
+
+def _uneven_oblique():
+    """A balanced waveform whose lobes are NOT mirror images -- 0.3 T/m held for 10 samples against
+    -0.2 T/m held for 15, which balances in exact arithmetic -- in an oblique direction. The stored
+    samples round, so the net moment at the readout is the waveform's own rounding, not zero."""
+    direction = np.array([0.3, -0.5, 0.8])
+    direction = direction / np.linalg.norm(direction)
+    profile = np.concatenate([np.full(10, 0.3), np.zeros(5), np.full(15, -0.2), np.zeros(1)])
+    G = (profile[:, None] * direction[None, :]).astype(np.float32)
+    return dr.ScannerSequence(G=G[None], dt=0.0005, family="gre")
+
+
+@pytest.mark.parametrize("estimator", ["axial-orbit", "odf"])
+def test_free_axial_balance_limit_follows_the_gradient_type(free_axial_cylinder, estimator, monkeypatch):
+    """Uneven lobes in an oblique direction -- 0.3 T/m held for 10 samples against -0.2 T/m held for 15,
+    which balances in exact arithmetic -- read at one pose and over a distribution. A ScannerSequence
+    stores its gradient as float32 (scanner_sequence.py), so the waveform's own type is single precision:
+    its stored samples round and the net moment is that rounding -- above the old fixed 1e-12 of the
+    summed magnitude, which refuses this sound waveform (shown here by pinning the limit back to 1e-12),
+    and below the limit that follows the gradient's type, which serves it."""
+    from dmipy_replay.acquisition.scanner_sequence import balance_rtol
+
+    pack = free_axial_cylinder
+    seq = _uneven_oblique()
+    assert seq.G.dtype == np.float32
+    z = np.asarray(seq.G, np.float64)[0, :seq.echo_idx, 2]
+    rel = abs(z.sum()) / np.abs(z).sum()
+    assert 1e-12 < rel < balance_rtol(seq.G.dtype, seq.G.shape[1])
+    orientation = FOD.isotropic() if estimator == "odf" else None
+    read = dict(estimator=estimator, orientation=orientation, axial_diffusion="free", tol=None)
+    monkeypatch.setattr(orbit, "balance_rtol", lambda dt, n: 1e-12)
+    with pytest.raises(ValueError, match="must balance at the readout"):
+        pack.replay(seq, **read)          # the old fixed limit refuses this sound waveform
+    monkeypatch.undo()
+    got = pack.replay(seq, **read)
+    assert got.estimator == estimator
+    assert np.all(np.isfinite(np.asarray(got)))
+
+
+def test_the_balance_limit_follows_the_precision_and_the_length():
+    """The one place the limit is stated (:func:`balance_rtol`): it follows the gradient's dtype -- single
+    precision looser, double tighter by six orders, a non-floating dtype judged at double -- and the row's
+    length, the rounding adding up as its square root."""
+    from dmipy_replay.acquisition.scanner_sequence import balance_rtol
+
+    f32, f64 = np.float32, np.float64
+    assert balance_rtol(f32, 400) == pytest.approx(2 * balance_rtol(f32, 100), rel=1e-12)
+    assert balance_rtol(f64, 200) < 1e-13 < balance_rtol(f32, 200) / 1e6
+    assert balance_rtol(np.int32, 200) == balance_rtol(f64, 200)
+    assert balance_rtol(f32, 200) == pytest.approx(4 * np.finfo(f32).eps * np.sqrt(200), rel=1e-12)
+
+
+# ---------------------------------------------------------------- the plants the first round missed
+
+def _bound_setup():
+    """The synthetic free-axial read the bound plants are checked on: three walkers (radius and exponent
+    per walker), one oblique direction, a near-delta Watson density (no scipy: the large-kappa
+    constructor is the analytic limit)."""
+    radius = np.array([[0.0], [4.1], [17.0]])
+    exponent = np.array([[3.7], [5.1], [0.2]])
+    lmax = 36
+    fod = FOD.watson(1e12, lmax=lmax)
+    M = np.stack((radius, np.zeros_like(radius), np.zeros_like(radius)), axis=-1)
+    directions = np.array([[0.6, 0.0, 0.8]])
+    return radius, exponent, lmax, fod, M, directions, np.ones(3), np.ones(3)
+
+
+def _allowance_parts(radius, exponent, fod, w, ew, trunc_tol):
+    """The projection allowance re-derived from the stated formula, and the projection tolerance and
+    degree the read chooses: over the ODF's whole band, ``sum_l 8 (2l+1) H_w 2^-d sqrt(4 pi/(2l+1))
+    ||p_l||_2`` with ``H_w = exp(9 A/16 + 3 r/4)`` and ``d = 2n - 1 - l_odf`` the degree the ``n``-node
+    projection integrates exactly."""
+    l_odf = int(fod.lmax)
+    orders = np.arange(0, l_odf + 1, 2)
+    c = np.asarray(fod.coeffs, np.float64).reshape(-1)
+    p_norm = np.array([np.linalg.norm(c[harmonics.sh_block(int(l))]) for l in orders])
+    scale = np.sqrt(odfm.funk_hecke_scale(orders)) * p_norm
+    r = np.asarray(radius, np.float64).ravel()
+    A = np.asarray(exponent, np.float64).ravel()
+    log_H = (9.0 / 16.0) * A + (3.0 / 4.0) * r
+    ew2 = np.broadcast_to(np.asarray(ew, np.float64).reshape(-1, 1), (r.size, 1))
+    weight_ratio = float(np.abs(ew2).sum(axis=0).max()) / float(np.asarray(w, np.float64).sum())
+    projection_scale = float((2 * orders + 1) @ scale) * weight_ratio
+    projection_tol = min(1e-14, trunc_tol / (2 * max(projection_scale, 1.0)))
+    target = (np.log(8.0) + log_H.max() - np.log(projection_tol)) / np.log(2.0)
+    n = 2 * int(np.ceil((target + l_odf + 1) / 4))
+    degree = 2 * n - 1 - l_odf
+    allowance = 8.0 * 2.0 ** (-degree) * np.exp(log_H) * float((2 * orders + 1) @ scale)
+    return allowance.reshape(np.asarray(radius).shape), projection_tol, scale, orders
+
+
+def test_free_axial_bound_adds_the_projection_allowance():
+    """Plant: the error allowance not added to the returned bound. The returned per-walker bound is the
+    coefficient tail beyond the chosen order PLUS the projection allowance over the ODF's whole band;
+    re-derived here from the stated formulas, the added part must equal the allowance -- dropping it from
+    the returned bound fails here."""
+    radius, exponent, lmax, fod, M, directions, w, ew = _bound_setup()
+    trunc_tol = 1e-5
+    axis = np.array([0.0, 0.0, 1.0])
+    factors, bound, walker_bound, order = odfm._odf_factors(
+        M, axis, directions, fod.coeffs, lmax, w, ew, trunc_tol, axial_exponent=exponent)
+    allowance, projection_tol, scale, orders = _allowance_parts(radius, exponent, fod, w, ew, trunc_tol)
+    assert np.max(np.abs(allowance)) > 1e-15        # the allowance is really there to be added
+    radius_read = np.linalg.norm(np.cross(M, axis), axis=-1)
+    coeffs, _error = odfm._free_axial_coeffs(radius_read, exponent, lmax, projection_tol)
+    tail = np.abs(coeffs[::2]) * scale[:, None, None]
+    cum = np.cumsum(tail[::-1], axis=0)[::-1]
+    after = np.concatenate([cum[1:], np.zeros((1,) + tail.shape[1:])], axis=0)
+    i_star = int(np.flatnonzero(orders == order)[0])
+    added = walker_bound - after[i_star]
+    assert np.allclose(added, allowance, rtol=1e-6, atol=1e-18)
+
+
+def test_free_axial_allowance_matches_its_stated_formula():
+    """Plant: the allowance a thousand times too small. The per-order projection error
+    :func:`_free_axial_coeffs` returns is the docstring's ``8 (2l+1) H_w 2^-d`` with
+    ``H_w = exp(9A/16 + 3r/4)`` and ``d`` the projection degree; re-derived here at a stated projection
+    tolerance, the returned error must equal it order by order."""
+    radius, exponent, lmax, fod, M, directions, w, ew = _bound_setup()
+    projection_tol = 1e-14
+    coeffs, error = odfm._free_axial_coeffs(radius, exponent, lmax, projection_tol)
+    r = np.asarray(radius, np.float64).ravel()
+    A = np.asarray(exponent, np.float64).ravel()
+    log_H = (9.0 / 16.0) * A + (3.0 / 4.0) * r
+    target = (np.log(8.0) + log_H.max() - np.log(projection_tol)) / np.log(2.0)
+    n = 2 * int(np.ceil((target + lmax + 1) / 4))
+    degree = 2 * n - 1 - lmax
+    orders = np.arange(0, lmax + 1, 2)
+    want = np.zeros_like(error)
+    want[::2] = ((2 * orders + 1)[:, None, None] * 8.0 * 2.0 ** (-degree)
+                 * np.exp(log_H).reshape(1, *np.asarray(radius).shape))
+    assert np.all(error[1::2] == 0)
+    assert np.allclose(error, want, rtol=1e-12, atol=0.0)
+    assert np.max(np.abs(error)) > 0
+
+
+def _unbalanced_oblique():
+    """A collinear oblique waveform with a small but real net moment at the readout: 1e-4 T/m held for one
+    sample on top of balanced lobes -- about 2e-5 of the summed magnitude, above any storage rounding and
+    below the sequence's own coarser unbalanced gate."""
+    direction = np.array([0.3, -0.5, 0.8])
+    direction = direction / np.linalg.norm(direction)
+    profile = np.concatenate([np.full(10, 0.3), np.zeros(5), np.full(15, -0.2),
+                              np.full(1, 1e-4), np.zeros(1)])
+    G = (profile[:, None] * direction[None, :]).astype(np.float32)
+    return dr.ScannerSequence(G=G[None], dt=0.0005, family="gre")
+
+
+@pytest.mark.parametrize("estimator", ["axial-orbit", "odf"])
+def test_free_axial_refuses_a_gradient_that_does_not_balance(free_axial_cylinder, estimator):
+    """Plant: a gradient that does not balance. Its net moment is orders above the rounding any storage
+    type keeps, so it is refused by name at both estimators -- removing the balance check serves it and
+    fails here."""
+    from dmipy_replay.acquisition.scanner_sequence import balance_rtol
+
+    pack = free_axial_cylinder
+    seq = _unbalanced_oblique()
+    assert not seq.unbalanced                       # below the sequence's own coarser gate
+    z = np.asarray(seq.G, np.float64)[0, :seq.echo_idx, 2]
+    assert abs(z.sum()) / np.abs(z).sum() > balance_rtol(seq.G.dtype, seq.G.shape[1])
+    orientation = FOD.isotropic() if estimator == "odf" else None
+    with pytest.raises(ValueError, match="must balance at the readout"):
+        pack.replay(seq, estimator=estimator, orientation=orientation, axial_diffusion="free", tol=None)
+
+
+@pytest.mark.parametrize("estimator", ["axial-orbit", "odf"])
+def test_free_axial_refuses_a_gradient_at_the_readout(free_axial_cylinder, estimator):
+    """Plant: a gradient after the readout. A nonzero gradient AT the readout sample (the sequence ends
+    at its readout) is refused by name -- removing the check serves it and fails here -- while a gradient
+    played after a readout that ends earlier counts for nothing: the read is bit for bit the read of the
+    same waveform with a zero tail."""
+    pack = free_axial_cylinder
+    direction = np.array([0.3, -0.5, 0.8])
+    direction = direction / np.linalg.norm(direction)
+    lobes = np.concatenate([np.full(10, 0.3), np.zeros(5), np.full(15, -0.2)])   # balances at sample 30
+    at = np.concatenate([lobes, np.full(1, 0.05)])
+    seq_at = dr.ScannerSequence(G=(at[:, None] * direction[None, :]).astype(np.float32)[None],
+                                dt=0.0005, family="gre")
+    orientation = FOD.isotropic() if estimator == "odf" else None
+    read = dict(estimator=estimator, orientation=orientation, axial_diffusion="free", tol=None)
+    with pytest.raises(ValueError, match="zero gradient at and after the readout"):
+        pack.replay(seq_at, **read)
+    # a tail played past an earlier readout changes nothing
+    cut = np.concatenate([lobes, np.zeros(5)])
+    tail = np.concatenate([lobes, np.full(5, 0.05)])
+    seq_cut = dr.ScannerSequence(G=(cut[:, None] * direction[None, :]).astype(np.float32)[None],
+                                 dt=0.0005, family="gre", readout=(30,))
+    seq_tail = dr.ScannerSequence(G=(tail[:, None] * direction[None, :]).astype(np.float32)[None],
+                                  dt=0.0005, family="gre", readout=(30,))
+    np.testing.assert_array_equal(np.asarray(pack.replay(seq_tail, **read)),
+                                  np.asarray(pack.replay(seq_cut, **read)))
+
+
+@pytest.mark.parametrize(("tilt", "lobes"), [(0, 1), (0, 5), (1, 5), (10, 5)])
+def test_free_axial_orbit_matches_matrix_method(free_axial_cylinder, tilt, lobes):
+    pytest.importorskip("scipy")
+    pack = free_axial_cylinder
+    seq = _free_axial_sequence(tilt, lobes)
+    got = pack.replay(seq, estimator="axial-orbit", axial_diffusion="free", tol=None)
+    exact, = _matrix_free_axial(pack, seq, np.array([np.sin(np.deg2rad(tilt))]))
+    print(f"tilt={tilt}, lobes={lobes}: matrix={exact:.6f}, read={got[0]:.6f}, SE={got.se[0]:.6f}")
+    assert got.estimator == "axial-orbit"
+    # Allow for four sampling errors and the finite physics step and temporal bands of the fixture.
+    assert abs(got[0] - exact) < 4 * got.se[0] + 0.002
+
+
+def test_free_axial_orbit_se_scales_with_the_free_factor(free_axial_cylinder):
+    pack = free_axial_cylinder
+    angle = np.deg2rad(10)
+    read = dict(estimator="axial-orbit", axial_diffusion="free", tol=None)
+    tilted = pack.replay(_free_axial_sequence(10), **read)
+    across = pack.replay(_free_axial_sequence(), **read)
+    transverse = pack.replay(_free_axial_sequence(amplitude=0.3 * np.cos(angle)), **read)
+    along = pack.replay(_free_axial_sequence(90, amplitude=0.3 * np.sin(angle)), **read)
+    np.testing.assert_allclose(tilted, transverse * along, rtol=2e-6)
+    np.testing.assert_allclose(tilted.se, transverse.se * along, rtol=2e-6)
+    assert tilted.se[0] <= (across.se * along)[0]
+
+
+@pytest.mark.parametrize("kappa", [8, 16])
+def test_free_axial_watson_matches_matrix_method(free_axial_cylinder, kappa):
+    pytest.importorskip("scipy")
+    pack = free_axial_cylinder
+    seq = _free_axial_sequence()
+    got = pack.replay(seq, orientation=FOD.watson(kappa, lmax=36), estimator="odf", axial_diffusion="free", tol=None)
+    # Integrate the matrix signal at each cosine to the gradient. The
+    # Watson pole lies perpendicular to the gradient.
+    t, w = np.polynomial.legendre.leggauss(64)
+    t, w = t[32:], w[32:]
+    phi = 2 * np.pi * np.arange(128) / 128
+    density = np.exp(kappa * ((1 - t[:, None] ** 2) * np.cos(phi) ** 2 - 1)).mean(axis=1)
+    w *= density
+    exact = w @ _matrix_free_axial(pack, seq, t) / w.sum()
+    print(f"Watson {kappa}: matrix={exact:.6f}, read={got[0]:.6f}, SE={got.se[0]:.6f}")
+    assert got.estimator == "odf"
+    assert abs(got[0] - exact) < 4 * got.se[0] + 0.002
+
+
+def test_free_axial_watson_limit_matches_one_pose(free_axial_cylinder):
+    pack = free_axial_cylinder
+    seq = _free_axial_sequence(10)
+    point = pack.replay(seq, estimator="axial-orbit", axial_diffusion="free", tol=None)
+    dispersed = pack.replay(seq, orientation=FOD.watson(1e12, lmax=80), estimator="odf",
+                           axial_diffusion="free", tol=None)
+    np.testing.assert_allclose(dispersed, point, atol=1e-8, rtol=0)
+
+
+@pytest.mark.parametrize("estimator", ["axial-orbit", "odf"])
+def test_free_axial_similarity_views_follow_the_changed_clock(free_axial_cylinder, estimator):
+    pack = free_axial_cylinder
+    ratio = 4.0 / 3.7
+    clock = 1 / ratio**2
+    view = pack.at_length_scale(ratio).at_diffusivity(pack.diffusivity)
+    seq = _free_axial_sequence(10)
+    mapped = dr.ScannerSequence(G=(ratio / clock) * seq.G, dt=clock * seq.dt, family="gre")
+    orientation = FOD.isotropic() if estimator == "odf" else None
+    read = dict(estimator=estimator, orientation=orientation, axial_diffusion="free", tol=None)
+    got = view.replay(seq, **read)
+    expected = pack.replay(mapped, **read)
+    np.testing.assert_allclose(got, expected, atol=2e-7, rtol=0)
+    np.testing.assert_allclose(got.se, expected.se, atol=2e-8, rtol=0)
+
+
+def test_free_axial_kernel_has_zero_odd_orders_and_preserves_the_tail_bound():
+    radius = np.array([[0.0], [4.1], [17.0]])
+    exponent = np.array([[3.7], [5.1], [0.2]])
+    lmax = 36
+    coeffs, errors = odfm._free_axial_coeffs(radius, exponent, lmax, 1e-14)
+    assert np.all(coeffs[1::2] == 0)
+    t, w = np.polynomial.legendre.leggauss(128)
+    phi = 2 * np.pi * np.arange(128) / 128
+    samples = np.cos(radius * np.sqrt(1 - t**2) * np.cos(phi[:, None, None])).mean(axis=0)
+    kernel = samples * np.exp(-exponent * t**2)
+    for l in range(0, lmax + 1, 2):
+        basis = np.polynomial.legendre.Legendre.basis(l)(t)
+        exact = (2 * l + 1) / 2 * (kernel @ (w * basis))
+        # J0 and the independent quadrature both round before coefficient normalization.
+        roundoff = (2 * l + 1) * 2e-14
+        assert np.all(np.abs(exact - coeffs[l, :, 0]) <= errors[l, :, 0] + roundoff)
+    # Compare in an oblique direction by integrating the finite-band density.
+    # The large-kappa constructor uses the analytic limit and needs no extras.
+    fod = FOD.watson(1e12, lmax=lmax)
+    M = np.stack((radius, np.zeros_like(radius), np.zeros_like(radius)), axis=-1)
+    directions = np.array([[0.6, 0.0, 0.8]])
+    factors, bound, walker_bound, order = odfm._odf_factors(
+        M, np.array([0, 0, 1]), directions, fod.coeffs, lmax, np.ones(3), np.ones(3),
+        1e-5, axial_exponent=exponent)
+    ref_nodes, ref_weights = _sphere_rule(64, 128)
+    density = fod.evaluate(ref_nodes)
+    t = directions[0] @ ref_nodes.T
+    transverse = radius * np.sqrt(1 - t**2)
+    # Integrate over azimuth separately to keep the reference independent of J0.
+    azimuth = sum(np.cos(a * transverse) for a in np.cos(phi)) / len(phi)
+    exact = (azimuth * np.exp(-exponent * t**2)) @ (density * ref_weights)
+    error = np.abs(factors[:, 0, 0] - exact)
+    assert order < lmax and bound[0] <= 1e-5
+    assert np.all(error <= walker_bound[:, 0] + 3e-13)
+    assert error.mean() <= bound[0] + 3e-13
+
+
+@pytest.mark.parametrize("estimator", ["axial-orbit", "odf"])
+@pytest.mark.parametrize("declaration", ["permeable", "unstated_wall", "binding", "unstated_binding",
+                                          "finite", "curved", "across_fibre", "unstated_axis", "axis_not_z",
+                                          "reflecting_ends", "periodic_ends", "unstated_ends"])
+def test_free_axial_refuses_undeclared_physics(free_axial_cylinder, estimator, declaration):
+    """The free read asks the header for what makes the split exact and refuses by name what breaks it: a
+    permeable wall or an undeclared permeability, a wall that binds water or leaves ``mt_reactivity``
+    undeclared, a finite or curved wall, a wall across the fibre, an unstated frame axis or one that is not
+    the stored z, a box that is closed along the fibre or does not say."""
+    from copy import deepcopy
+
+    pack = free_axial_cylinder
+    meta = deepcopy(pack.meta)
+    wall = meta["substrate"]["walls"][0]
+    names = {
+        "permeable": r"wall 'membrane'.*zero permeability",
+        "unstated_wall": r"wall 'membrane'.*zero permeability",
+        "binding": r"wall 'membrane'.*mt_reactivity zero",
+        "unstated_binding": r"wall 'membrane'.*mt_reactivity zero",
+        "finite": r"wall 'membrane' states a length",
+        "curved": r"wall 'membrane' is a 'sphere' surface",
+        "across_fibre": r"wall 'membrane' must lie along the stored z axis",
+        "unstated_axis": r"does not state the substrate frame's axis",
+        "axis_not_z": r"stated frame axis is not the stored z",
+        "reflecting_ends": r"open along the fibres",
+        "periodic_ends": r"open along the fibres",
+        "unstated_ends": r"open along the fibres",
+    }
+    if declaration == "permeable":
+        wall["permeability"]["in_to_out"] = 1e-5
+    elif declaration == "unstated_wall":
+        del wall["permeability"]["in_to_out"]
+    elif declaration == "binding":
+        wall["mt_reactivity"]["inside"] = 0.5
+    elif declaration == "unstated_binding":
+        del wall["mt_reactivity"]
+    elif declaration == "finite":
+        wall["surface"]["length"] = 1e-4
+    elif declaration == "curved":
+        wall["surface"]["kind"] = "sphere"
+    elif declaration == "across_fibre":
+        wall["surface"]["axis"] = [1.0, 0.0, 0.0]
+    elif declaration == "unstated_axis":
+        del meta["substrate"]["frame"]["axis"]
+    elif declaration == "unstated_ends":
+        del meta["substrate"]["domain"]["boundary"]
+    elif declaration.endswith("_ends"):
+        meta["substrate"]["domain"]["boundary"][2] = declaration.removesuffix("_ends")
+    else:
+        meta["substrate"]["frame"]["axis"] = [1.0, 0.0, 0.0]
+    pack = dr.ReplayPack(pack.arrays, meta)
+    orientation = FOD.isotropic() if estimator == "odf" else None
+    with pytest.raises(ValueError, match=names[declaration]):
+        pack.replay(_free_axial_sequence(), estimator=estimator, orientation=orientation,
+                    axial_diffusion="free", tol=None)
+
+
+@pytest.mark.parametrize("estimator", ["axial-orbit", "odf"])
+@pytest.mark.parametrize("declaration", ["pair_steps", "unstated_steps", "unstated_step_s"])
+def test_free_axial_asks_no_step_law(free_axial_cylinder, estimator, declaration):
+    """The free read uses nothing of the walk's own motion along the axis, so NO step law is asked of the
+    header: a two-lengths increment law, no law at all and no step are served, and the read is bit for bit
+    the one the declared header gives."""
+    from copy import deepcopy
+
+    pack = free_axial_cylinder
+    seq = _free_axial_sequence()
+    orientation = FOD.isotropic() if estimator == "odf" else None
+    read = dict(estimator=estimator, orientation=orientation, axial_diffusion="free", tol=None)
+    baseline = pack.replay(seq, **read)
+    meta = deepcopy(pack.meta)
+    if declaration == "pair_steps":
+        meta["provenance"]["axial_diffusion"]["increment_law"] = "two_lengths"
+    elif declaration == "unstated_step_s":
+        del meta["provenance"]["axial_diffusion"]["step_s"]
+    else:
+        del meta["provenance"]["axial_diffusion"]
+    changed = dr.ReplayPack(pack.arrays, meta).replay(seq, **read)
+    np.testing.assert_array_equal(changed, baseline)
+    np.testing.assert_array_equal(changed.se, baseline.se)
+
+
+@pytest.mark.parametrize("estimator", ["axial-orbit", "odf"])
+def test_free_axial_replaces_the_true_knob_and_names_the_choice(free_axial_cylinder, estimator):
+    """``axial_diffusion=True`` is replaced by ``"free"`` in these two estimators and refused by name;
+    ``"free"`` asks for one of them; the bound-pool arguments are refused by name; and the result's plan
+    names the choice."""
+    pack = free_axial_cylinder
+    seq = _free_axial_sequence()
+    orientation = FOD.isotropic() if estimator == "odf" else None
+    with pytest.raises(ValueError, match="pass 'free'"):
+        pack.replay(seq, estimator=estimator, orientation=orientation, axial_diffusion=True, tol=None)
+    with pytest.raises(ValueError, match="bound-pool arguments"):
+        pack.replay(seq, estimator=estimator, orientation=orientation, axial_diffusion="free",
+                    T2_b=0.1, tol=None)
+    got = pack.replay(seq, estimator=estimator, orientation=orientation, axial_diffusion="free", tol=None)
+    assert got.estimator == estimator
+    assert "axial_diffusion='free'" in got.plan.estimator_note
+    with pytest.raises(ValueError, match="use estimator='axial-orbit' or estimator='odf'"):
+        pack.replay(seq, estimator="auto", axial_diffusion="free", tol=None)
+
+
+@pytest.mark.parametrize("estimator", ["axial-orbit", "odf"])
+def test_free_axial_refuses_an_active_field_by_name(estimator):
+    directory = DATA / "axial_diffusion"
+    digest, filename = (directory / "SHA256SUMS").read_text().split()
+    path = directory / filename
+    assert sha256(path.read_bytes()).hexdigest() == digest
+    pack = dr.read_rpk(path, allow_uncertified=True)
+    profile = np.array([0, 0.1, 0.1, -0.1, -0.1, 0, 0])
+    seq = dr.ScannerSequence(G=(profile[:, None] * np.array([1.0, 0.0, 0.0]))[None], dt=0.0005, family="gre")
+    orientation = FOD.isotropic() if estimator == "odf" else None
+    with pytest.raises(ValueError, match="susceptibility-field term"):
+        pack.replay(seq, estimator=estimator, orientation=orientation, axial_diffusion="free",
+                    tissue=dr.Tissue(chi_iso=-1e-7), scanner=7.0, tol=None)
+
+
+# ---------------------------------------------------------------- tests of the free read itself
+
+def _square_pair(direction=(0.0, 0.0, 1.0), g=0.1, dt=0.0005, delta_samples=2, gap_samples=4):
+    """A pair of square gradient lobes along ``direction`` -- +g for ``delta_samples``, a gap, then -g --
+    whose running moment q is a trapezoid: the textbook PGSE pair, aligned to the sample grid so the held
+    gradient IS the waveform."""
+    n = 2 * delta_samples + gap_samples + 1
+    profile = np.zeros(n)
+    profile[:delta_samples] = g
+    profile[delta_samples + gap_samples:2 * delta_samples + gap_samples] = -g
+    d = np.asarray(direction, np.float64)
+    d = d / np.linalg.norm(d)
+    return dr.ScannerSequence(G=(profile[:, None] * d[None, :]).astype(np.float32)[None], dt=dt, family="gre")
+
+
+def _b_z_simpson(seq):
+    """gamma^2 int q_z^2 dt of the held z-gradient up to the readout, by Simpson's rule on each sample
+    (exact for the piecewise-linear q): an integration path independent of the reader's per-sample form."""
+    from dmipy_analytic.constants import GAMMA
+
+    g = np.asarray(seq.G_eff, np.float64)[0, :seq.echo_idx, 2]
+    dt = float(seq.dt)
+    q = np.concatenate([[0.0], np.cumsum(g) * dt])
+    q0, q1 = q[:-1], q[1:]
+    qmid = 0.5 * (q0 + q1)
+    return GAMMA ** 2 * (dt / 6.0) * np.sum(q0 ** 2 + 4.0 * qmid ** 2 + q1 ** 2)
+
+
+def test_free_axial_exponent_matches_the_trapezoid_pair_closed_form(free_axial_cylinder):
+    """Against the exact exponent of a trapezoid pair in closed form: the square-lobe pair's moment q is a
+    trapezoid, and its integral has the textbook closed form b = gamma^2 g^2 delta^2 (Delta - delta/3).
+    The read's exponent must equal D times it exactly -- the continuous-time integral, not a step sum."""
+    from dmipy_analytic.constants import GAMMA
+
+    pack = free_axial_cylinder
+    dt, delta_s, gap_s = 0.0005, 2, 4
+    seq = _square_pair(g=0.1, dt=dt, delta_samples=delta_s, gap_samples=gap_s)
+    g = float(np.asarray(seq.G, np.float64)[0, 0, 2])   # the stored (float32) lobe amplitude
+    delta, Delta = delta_s * dt, (delta_s + gap_s) * dt
+    b_closed = GAMMA ** 2 * g ** 2 * delta ** 2 * (Delta - delta / 3.0)
+    assert abs(_b_z_simpson(seq) - b_closed) < 1e-12 * b_closed     # the quadrature agrees with the closed form
+    P = pack._prepare(seq, tissue=None, scanner=None, orientation=None, compartment=None,
+                      read=dict(tol=None, K=None, modes=None))
+    exponent = orbit._free_axial_exponent(pack.meta, P, seq, P["G_eff_wf"][..., 2:3])
+    D = pack.diffusivity                                   # the pool's D is null: the walk's
+    want = D * b_closed
+    assert np.allclose(exponent, want, rtol=1e-12, atol=0.0)
+    assert exponent[0, 0] > 0
+
+
+@pytest.mark.parametrize("h_factor", [1, 50])
+def test_free_axial_exponent_exceeds_the_step_sum_by_its_h_squared_term(free_axial_cylinder, h_factor):
+    """Against the summed exponent on steps of width h: on each step the step-average sum falls short of the
+    continuous integral by exactly D gamma^2 h^2/12 times the integral of the squared slope of q (the held
+    gradient), so the read's exponent is the continuous integral and exceeds the step sum by that term --
+    verified at h = the sample width and at h = the pack's physics step."""
+    from dmipy_analytic.constants import GAMMA
+
+    pack = free_axial_cylinder
+    seq = _square_pair(g=0.1)
+    dt = float(seq.dt)
+    h = dt / h_factor
+    P = pack._prepare(seq, tissue=None, scanner=None, orientation=None, compartment=None,
+                      read=dict(tol=None, K=None, modes=None))
+    grad = P["G_eff_wf"][..., 2:3]
+    exponent = orbit._free_axial_exponent(pack.meta, P, seq, grad)
+    g = np.asarray(grad, np.float64)[0, :seq.echo_idx, 0]
+    n_steps = int(round(seq.echo_idx * dt / h))
+    assert abs(n_steps * h - seq.echo_idx * dt) < 1e-15
+    edges = np.arange(n_steps + 1) * h
+    q_edges = np.concatenate([[0.0], np.cumsum(g) * dt])
+    q_at = np.interp(edges, np.arange(seq.echo_idx + 1) * dt, q_edges)
+    q_bar = 0.5 * (q_at[:-1] + q_at[1:])
+    D = pack.diffusivity
+    discrete = D * GAMMA ** 2 * h * np.sum(q_bar ** 2)              # the step-grid sum, per the old read
+    slope_integral = np.sum(g ** 2) * dt                             # int (q')^2 dt, q' = G held
+    continuous = D * _b_z_simpson(seq)
+    assert np.allclose(exponent, continuous, rtol=1e-12, atol=0.0)
+    assert discrete < continuous
+    assert np.allclose(exponent[0, 0], discrete + D * GAMMA ** 2 * (h ** 2 / 12.0) * slope_integral,
+                       rtol=1e-12, atol=0.0)
+
+
+def test_free_axial_uses_each_walkers_starting_pool_diffusivity():
+    """Two pools with different D, on the writer-made two-pool fixture: each walker's exponent is its own
+    starting pool's D times the waveform's b -- read per walker from the compartment column, so a single
+    D for all walkers or the wrong pool's D fails here."""
+    from dmipy_analytic.constants import GAMMA
+    from dmipy_replay.replay.compression import occupancy_events
+
+    directory = DATA / "axial_diffusion"
+    digest, filename = (directory / "SHA256SUMS").read_text().split()
+    path = directory / filename
+    assert sha256(path.read_bytes()).hexdigest() == digest
+    pack = dr.read_rpk(path, allow_uncertified=True)
+    col, = pack.meta["compression"]["channels"]["compartment"]["columns"]
+    labels, _ = occupancy_events(pack.arrays, col)
+    assert set(np.unique(labels)) == {0, 1}          # walkers genuinely start in both pools
+    D = np.array([p["D"] for p in pack.meta["substrate"]["pools"]])
+    assert D[0] != D[1]
+    seq = _square_pair(g=0.1, dt=0.0005, delta_samples=2, gap_samples=4)
+    P = pack._prepare(seq, tissue=None, scanner=None, orientation=None, compartment=None,
+                      read=dict(tol=None, K=None, modes=None))
+    exponent = orbit._free_axial_exponent(pack.meta, P, seq, P["G_eff_wf"][..., 2:3])
+    b_z = _b_z_simpson(seq)
+    want = D[labels][:, None] * b_z
+    assert np.allclose(exponent, want, rtol=1e-12, atol=0.0)
+    assert not np.allclose(exponent, D[1] * b_z, rtol=1e-6, atol=0.0)   # not one D for all walkers
+
+
+def test_free_axial_read_scales_with_the_pool_diffusivity(free_axial_cylinder):
+    """End to end, two pools with different D: with the starting pool's D changed in the header the read's
+    attenuation changes by exactly exp(-(D1 - D0) b_z), and a pool with D null takes the walk's D -- the
+    per-walker D of the free read, not a fixed one."""
+    from copy import deepcopy
+
+    from dmipy_analytic.constants import GAMMA
+
+    pack = free_axial_cylinder
+    seq = _square_pair(direction=(0.6, 0.0, 0.8), g=0.1)
+    read = dict(estimator="axial-orbit", axial_diffusion="free", tol=None)
+    base = pack.replay(seq, **read)                     # pool D null: the walk's 1.7e-9
+    b_z = _b_z_simpson(seq)
+    signals = {}
+    for D in (0.6e-9, 2.4e-9):
+        meta = deepcopy(pack.meta)
+        meta["substrate"]["pools"][1]["D"] = D
+        signals[D] = dr.ReplayPack(pack.arrays, meta).replay(seq, **read)
+        want = base * np.exp(-(D - pack.diffusivity) * b_z)
+        assert np.allclose(np.asarray(signals[D]), np.asarray(want), rtol=1e-12, atol=0.0)
+    meta = deepcopy(pack.meta)
+    meta["substrate"]["pools"][1]["D"] = pack.diffusivity
+    same = dr.ReplayPack(pack.arrays, meta).replay(seq, **read)
+    np.testing.assert_array_equal(np.asarray(same), np.asarray(base))   # null D is the walk's D
+    assert signals[0.6e-9][0] > base[0] > signals[2.4e-9][0]            # larger D attenuates more
+
+
+def test_free_axial_serves_a_header_without_a_step_law(free_axial_cylinder):
+    """The published cylinders state no step law, and the free read asks for none: stripping the
+    declaration serves the read bit for bit, while the axial estimator -- which sums the walk's own
+    motion on its step grid -- still refuses the same header by name."""
+    from copy import deepcopy
+
+    pack = free_axial_cylinder
+    seq = _free_axial_sequence(10)
+    meta = deepcopy(pack.meta)
+    del meta["provenance"]["axial_diffusion"]
+    bare = dr.ReplayPack(pack.arrays, meta)
+    read = dict(estimator="axial-orbit", axial_diffusion="free", tol=None)
+    np.testing.assert_array_equal(np.asarray(bare.replay(seq, **read)),
+                                  np.asarray(pack.replay(seq, **read)))
+    with pytest.raises(ValueError, match="independent Gaussian"):
+        bare.replay(seq, estimator="axial", tol=None)

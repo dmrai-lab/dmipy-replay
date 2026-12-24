@@ -410,6 +410,15 @@ def test_idealised_sequence_on_bands_pack_refused():
         bands.prefix(0.05)
 
 
+@pytest.mark.parametrize("options", [dict(estimator="axial-orbit"), dict(estimator="odf"),
+                                     dict(estimator="axial-orbit", axial_diffusion="free")])
+def test_orientation_averages_are_refused_for_an_idealised_sequence(options):
+    """The orbit and distribution estimators average over orientations of the bands; an idealised read must not drop them."""
+    pack = opened(BOTH)
+    with pytest.raises(ValueError, match="^position_integral_estimator: .*needs the stored bands"):
+        pack.replay(pair("1/200", "3/200", [5e4, 0.0, 0.0], echo=0.02), **options)
+
+
 def test_surface_relaxation_and_field_refused_naming_reserved_columns():
     pack = opened("free")
     with pytest.raises(ValueError, match="local_time_instants"):

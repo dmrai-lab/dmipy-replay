@@ -37,10 +37,47 @@ orders ``l > L`` from the sum above changes walker ``w``'s read at any ``n`` by 
 
 because ``|sum_m p_lm Y_lm(n)| <= ||p_l||_2 sqrt(sum_m Y_lm(n)^2)`` (Cauchy--Schwarz) and
 ``sum_m Y_lm(n)^2 = (2l + 1) / (4 pi)`` (the addition theorem at ``n . n = 1``). The sum runs over the ODF's
-own band, whose coefficients are given, and the kernel's coefficients are exact closed forms, so the bound
-is proved, not measured. The ensemble value ``sum_w ew_w f_w / sum_w w_w`` inherits
+own band, whose coefficients are given. For the plane-wave kernel the coefficients are exact closed forms.
+The ensemble value ``sum_w ew_w f_w / sum_w w_w`` inherits
 ``sum_w |ew_w| B_w(L) / sum_w w_w`` (triangle inequality), and that is the bound ``trunc_tol`` is held to and
 returned as :attr:`ODFRead.bound`; :attr:`ODFRead.walker_bound` holds the per-walker ``B_w(L)``.
+
+**Free diffusion along the fibre.** For a balanced collinear encoding, let ``q(s)`` be the time integral
+of its signed scalar gradient, including the gyromagnetic ratio. Read with ``axial_diffusion="free"``,
+the motion along the fibre is free diffusion in CONTINUOUS time at each walker's starting-pool
+diffusivity ``D_w``: the true part along the fibre replaces the walk's own, and nothing of the walk's
+axial motion or step law is used. The gradient is sample-and-hold, so ``q`` is linear across each
+sample and the exponent integrates EXACTLY over it, ``dt/3 (q0^2 + q0 q1 + q1^2)`` per sample:
+
+    A_w = D_w gamma^2 int q(t)^2 dt        (= b D_w at unit axial cosine)
+
+At axial cosine ``t`` the free displacement has phase variance ``2 A_w t^2``, and averaging the
+transverse phase over its azimuth gives
+
+    K_w(t) = exp(-A_w t^2) J0(sqrt(1 - t^2) |M_perp,w|).
+
+The split is exact only where the header states it: straight cylinders without an end along the
+stored z, walls sealed (zero permeability declared) and binding no water (``mt_reactivity`` zero
+declared), a domain box open along the fibres, the frame's axis stated as the stored z, and no
+susceptibility-field term in the read. A permeable, finite, curved or across-fibre wall, a binding
+or undeclared one, an unstated axis, a field term and the bound-pool arguments ``T2_b``/``T1_b``/
+``delta_omega_b`` are refused by name. A time-scaled view reads its own changed diffusivity; a
+length scale changes the diffusivity of the view.
+
+Both factors are even. The same Funk--Hecke sum and Cauchy--Schwarz tail bound apply with the
+Legendre coefficients of this kernel. The coefficient projection uses positive Gauss--Legendre
+weights and integrates ``P_l`` times any polynomial of degree at most ``d = 2 n - 1 - l_odf`` exactly
+at ``n`` nodes. On the Bernstein ellipse of radius 2 write ``z = cos(theta + i log(2))``. Both
+``|Im z|`` and ``|Im sin(theta + i log(2))|`` are at most ``3/4``. The Gaussian and the azimuthal
+integral for J0 give ``|K_w(z)| <= H_w = exp(9 A_w/16 + 3 |M_perp,w|/4)``.
+The kernel is entire because the J0 series contains only even powers of its argument. Its Chebyshev
+coefficients of positive degree ``k`` are bounded by ``2 H_w 2^(-k)`` by the Laurent coefficient
+formula on that ellipse. The Chebyshev polynomial through degree ``d`` has uniform residual at most
+``2 H_w 2^(-d)`` on the real interval. Using ``|P_l| <= 1`` in the integral and in the quadrature
+therefore bounds the error in ``kappa_l`` by ``8 (2l + 1) H_w 2^(-d)``. The tail calculation uses
+the magnitudes of the projected coefficients and adds their error allowances over the ODF's
+whole band, including retained orders. These bounds concern the angular approximation in exact
+arithmetic. The ODF coefficient band defines the supplied density.
 
 **Error bars.** The ensemble value, its standard error and the optional empirical-Bernstein bound are
 :func:`dmipy_replay.replay.orbit.ensemble_read`, the one helper the orbit reads share, formed from the
@@ -60,8 +97,9 @@ import numpy as np
 from dmipy_analytic import harmonics
 
 from .fod import FOD
-from .orbit import ensemble_read, phase_vectors
+from .orbit import ensemble_read, j0, phase_vectors
 from .so3 import funk_hecke_scale, kernel_coeffs as kernel_coeffs
+from .so3 import legendre
 
 __all__ = ["kernel_coeffs", "odf_read", "ODFRead"]
 
@@ -127,7 +165,34 @@ def odf_read(pack, build, bvalues, directions, fod, *, axis, trunc_tol=1e-9, eb_
     return ODFRead(value, se, eb, bound, walker_bound, l_max, f)
 
 
-def _odf_factors(M, a, d, c, l_odf, w, ew, trunc_tol, *, pairwise=False):
+def _free_axial_coeffs(radius, exponent, lmax, projection_tol):
+    """Project the even Gaussian–Bessel kernel and return its per-order error bounds."""
+    shape = radius.shape
+    r = np.asarray(radius).ravel()
+    A = np.asarray(exponent).ravel()
+    log_height = (9 / 16) * A + (3 / 4) * r
+    log_two = np.log(2.0)
+    target_degree = (np.log(8.0) + log_height.max() - np.log(projection_tol)) / log_two
+    n = 2 * int(np.ceil((target_degree + lmax + 1) / 4))
+    degree = 2 * n - 1 - lmax
+    nodes, weights = np.polynomial.legendre.leggauss(n)
+    t2 = nodes[n // 2:] ** 2
+    transverse = np.sqrt(1 - t2)
+    kap = np.zeros((lmax + 1, r.size))
+    orders = np.arange(0, lmax + 1, 2)
+    # The reflected nodes contribute equally. The omitted odd coefficients are exactly zero.
+    projector = (2 * orders + 1)[:, None] * weights[n // 2:] * np.stack(
+        [legendre(l, nodes[n // 2:]) for l in orders])
+    for start in range(0, r.size, 4096):
+        sl = slice(start, start + 4096)
+        kernel = np.exp(-t2[:, None] * A[sl]) * j0(transverse[:, None] * r[sl])
+        kap[::2, sl] = projector @ kernel
+    error = np.zeros_like(kap)
+    error[::2] = (2 * orders + 1)[:, None] * np.exp(np.log(8.0) + log_height - degree * log_two)
+    return kap.reshape((lmax + 1,) + shape), error.reshape((lmax + 1,) + shape)
+
+
+def _odf_factors(M, a, d, c, l_odf, w, ew, trunc_tol, *, pairwise=False, axial_exponent=None):
     """Funk–Hecke factors and truncation bounds, with one direction per row when pairwise."""
     M = np.asarray(M, np.float64)
     n_w, n_b = M.shape[0], M.shape[1]
@@ -148,14 +213,28 @@ def _odf_factors(M, a, d, c, l_odf, w, ew, trunc_tol, *, pairwise=False):
         p_at[i] = Y[:, blk] @ c[blk]
 
     # the kernel's coefficients at the ODF's orders, and the proved tail bound at every truncation
-    kap = kernel_coeffs(M, a, l_odf)[orders]                     # (n_orders, n_w, n_b)
-    tail = np.abs(kap) * (np.sqrt(funk_hecke_scale(orders)) * p_norm)[:, None, None]
+    scale = np.sqrt(funk_hecke_scale(orders)) * p_norm
+    wsum = float(np.asarray(w, np.float64).sum())
+    abs_ew = np.abs(ew)
+    projection_error = None
+    if axial_exponent is None:
+        kap = kernel_coeffs(M, a, l_odf)[orders]                 # (n_orders, n_w, n_b)
+    else:
+        radius = np.linalg.norm(np.cross(M, a), axis=-1)
+        weight_ratio = abs_ew.sum(axis=0).max() / wsum
+        projection_scale = ((2 * orders + 1) @ scale) * weight_ratio
+        projection_tol = min(1e-14, trunc_tol / (2 * max(projection_scale, 1.0)))
+        coeffs, error = _free_axial_coeffs(radius, axial_exponent, l_odf, projection_tol)
+        kap = coeffs[::2]
+        projection_error = np.einsum("lwb,l->wb", error[::2], scale)
+    tail = np.abs(kap) * scale[:, None, None]
     cum = np.cumsum(tail[::-1], axis=0)[::-1]                     # cum[i] = sum_{j >= i} tail[j]
     after = np.concatenate([cum[1:], np.zeros((1, n_w, n_b))], axis=0)   # after[i]: keeping orders 0..i
-    wsum = float(np.asarray(w, np.float64).sum())
-    ens = np.einsum("wb,iwb->ib", np.abs(ew), after) / wsum       # (n_orders, n_b)
+    if projection_error is not None:
+        after += projection_error
+    ens = np.einsum("wb,iwb->ib", abs_ew, after) / wsum          # (n_orders, n_b)
     ok = np.all(ens <= trunc_tol, axis=1)
-    i_star = int(np.argmax(ok))                                   # ok[-1] always holds: the bound is 0 there
+    i_star = int(np.argmax(ok))                                   # the full band spends only the projection allowance
     factor = funk_hecke_scale(orders[: i_star + 1])[:, None, None]
     contraction = "lwb,lb->wb" if pairwise else "lwb,ld->wbd"
     f = np.einsum(contraction, kap[: i_star + 1] * factor, p_at[: i_star + 1])
