@@ -94,6 +94,12 @@ of waveforms per diameter in input order. Pass `itertools.chain.from_iterable(sc
 to `walk_needs` for a single reference walk. For a diameter ratio `d/r`, the clock changes
 by `(r/d)²`, the gradient by `(d/r)³` and an instantaneous pulse's moment by `d/r`.
 
+This is right for diffusion between sealed walls only. T1, T2, a surface relaxivity, a
+permeability and a susceptibility do not follow the changed clock. With any of them, read
+the pack at the other size, `pack.at_length_scale(d / r).at_diffusivity(D)`, and play the
+sequence unchanged. That view has `r/d` times the walked
+permeability; another permeability needs its own walk.
+
 ## D(t)
 
 The mean squared displacement between any two stored instants, per walker differenced

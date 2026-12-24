@@ -211,6 +211,13 @@ def scaled_sequences(sequences: Iterable[Sequence], diameters_m: Iterable[Time],
     At fixed diffusivity, a diameter ratio d/r maps time by (r/d)²,
     gradient by (d/r)³ and instantaneous pulse moment by d/r. A changed played
     waveform uses measured limits, and its original build record remains provenance.
+
+    The scaled read equals the read at the other size for diffusion between sealed walls
+    only: T1, T2, a surface relaxivity, a permeability and a susceptibility do not follow
+    the changed clock. With any of them, read the pack itself at the other size and play
+    the sequence unchanged (:meth:`~dmipy_replay.replay.replay.ReplayPack.at_length_scale`,
+    then ``at_diffusivity``). That view moves the walls' permeability with the size, to
+    r/d times the walked one at the walked diffusivity; any other permeability needs its own walk.
     """
     original = _sequences(sequences)
     reference = _diameter(reference_diameter_m, "reference_diameter_m")
