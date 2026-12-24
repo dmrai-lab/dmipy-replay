@@ -26,6 +26,13 @@ rational text.
   diffusion D = 2e-9, anchor at 0.01 s, instants at 0, 0.01, 0.1 s, stretches over [0, 0.01]
   and [0.09, 0.1] s), brought in as it is with its sha256 (`ideal-position-example.sha256`)
   and its maker (`make_example_pack.py`).
+- `column-and-bands.rpk` — the writer's pack with the column **and** the ordinary position
+  bands beside it (dmipy-sim, 2048 walkers, free diffusion D = 2e-9, anchor at 0.01 s,
+  instants at 0, 0.005, 0.01, 0.015, 0.02 s, stretches over the four 0.005 s pieces between
+  them, 16 bands per window at 400 Hz), made by `make_column_and_bands.py` with its sha256
+  (`column-and-bands.sha256`). The column is the default; the bands are stored because the
+  walk was walked with a caller-supplied envelope. An idealised sequence reads the column, a
+  finite gradient the bands, and the result's plan names the source that answered.
 
 Regenerate the two small packs with `python tests/data/ideal_pulses/make_fixture.py` (writes
 both packs and `SHA256SUMS`; the maker's `build_free` / `build_sphere` also serve the

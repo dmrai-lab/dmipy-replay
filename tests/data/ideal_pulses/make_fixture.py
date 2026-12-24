@@ -340,6 +340,9 @@ def main():
     example = ROOT / "ideal-position-example.rpk"
     if example.exists():
         checks.append(f"{hashlib.sha256(example.read_bytes()).hexdigest()}  {example.name}")
+    both = ROOT / "column-and-bands.rpk"
+    if both.exists():
+        checks.append(f"{hashlib.sha256(both.read_bytes()).hexdigest()}  {both.name}")
     (ROOT / "SHA256SUMS").write_text("\n".join(checks) + "\n")
     print("\n".join(checks))
 

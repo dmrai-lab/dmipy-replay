@@ -10,6 +10,7 @@ limits (MSD per axis ``2 R^2 / 5``, ``K = -3/7``, pair signal ``|F(q)|^2`` with 
 form factor). One test per view reads the closed form through the view.
 """
 import copy
+import dataclasses
 import hashlib
 import importlib.util
 from fractions import Fraction
@@ -20,7 +21,7 @@ import pytest
 
 from dmipy_analytic.constants import GAMMA
 
-from dmipy_replay import ReplayPack
+from dmipy_replay import ReplayPack, ScannerSequence
 from dmipy_replay.replay.codec import decode_chunks
 
 DATA = Path(__file__).parent / "data" / "ideal_pulses"
@@ -29,6 +30,7 @@ D0, D1 = 2.3e-9, 1.0e-9          # the free pack's two waters (labels 0 and 1)
 BOX = 5e-5                        # the free pack's start box, per axis
 R = 5e-6                          # the sphere pack's radius
 D_EX = 2e-9                       # the writer's example pack's diffusivity
+D_BOTH = 2e-9                     # the column-and-bands pack's diffusivity
 
 
 def opened(name):
@@ -614,3 +616,163 @@ def test_exterior_step_error_stated_by_name():
     meta3, arrays3 = _with_exterior(meta, arrays, pools=(7,), value="unmeasured")
     with pytest.raises(ValueError, match="position_integrals.exterior_pools"):
         ReplayPack(arrays3, meta3)
+
+
+# ---------------------------------------------------------------- bands beside the column
+
+BOTH = "column-and-bands"          # the writer's pack with the column and the bands stored
+
+
+def _without_column(pack):
+    """The same pack without the column: the feature declaration, the record and its streams dropped."""
+    meta = copy.deepcopy(pack.meta)
+    meta["requires"] = [r for r in meta.get("requires") or [] if r != "position_integrals/2"]
+    meta["walk_params"].pop("position_integrals")
+    meta["compression"]["channels"].pop("position_integrals")
+    arrays = {k: v for k, v in pack.arrays.items() if not k.startswith("position_integrals_")}
+    return ReplayPack(arrays, meta)
+
+
+def _finite_pair(pack, t1, t2, q, delta):
+    """A scanner sequence: two lobes of ``delta`` s opening at ``t1`` and ``t2``, moments +-q."""
+    n_t = pack.n_t
+    G = np.zeros((1, n_t, 3), np.float32)
+    g = q / (GAMMA * delta)
+    w = int(round(delta / pack.dt))
+    i1, i2 = int(round(t1 / pack.dt)), int(round(t2 / pack.dt))
+    G[0, i1:i1 + w, 0] = g
+    G[0, i2:i2 + w, 0] = -g
+    return ScannerSequence(G, pack.dt, readout=(n_t - 1,))
+
+
+def test_both_pack_ideal_pair_read_from_the_column():
+    """An idealised sequence on a pack with bands reads the column, never the bands."""
+    pack = opened(BOTH)
+    q = 5e4
+    S = pack.replay(pair("1/200", "3/200", [q, 0.0, 0.0], echo=0.02), complex_signal=True)
+    assert S.plan["position_source"] == "position_integrals"
+    # the answer is the column's own numbers, formed per walker before averaging
+    d1 = decode_entry(pack, entry_index(pack.meta, "instant", "1/200"))
+    d2 = decode_entry(pack, entry_index(pack.meta, "instant", "3/200"))
+    manual = np.exp(1j * ((d1 - d2) @ np.array([q, 0.0, 0.0]))).mean()
+    np.testing.assert_allclose(S[0], manual, rtol=0, atol=1e-12)
+    exact = np.exp(-q ** 2 * D_BOTH * 0.01)
+    se = np.sqrt(max(0.0, 1 - exact ** 2) / pack.n_walkers)
+    assert S[0].real == pytest.approx(exact, abs=4 * se)
+
+
+def test_both_pack_square_lobes_read_from_the_column():
+    """Square lobes given as edges read the column's stretches, not the bands."""
+    pack = opened(BOTH)
+    wave = lobes([[0.005, 0.01], [0.01, 0.015]], [[0.03, 0.0, 0.0], [-0.03, 0.0, 0.0]], echo=0.02)
+    S = pack.replay(wave, complex_signal=True)
+    assert S.plan["position_source"] == "position_integrals"
+    phase = np.zeros(pack.n_walkers)
+    for (a, b), g in zip((("1/200", "1/100"), ("1/100", "3/200")),
+                         ([0.03, 0.0, 0.0], [-0.03, 0.0, 0.0])):
+        phase += GAMMA * (decode_entry(pack, entry_index(pack.meta, "stretch", a, b))
+                          @ np.asarray(g, np.float64))
+    np.testing.assert_allclose(S[0], np.exp(1j * phase).mean(), rtol=0, atol=1e-12)
+
+
+def test_both_pack_finite_pair_read_from_the_bands():
+    """A finite gradient reads the bands exactly as the same pack without the column does."""
+    pack = opened(BOTH)
+    plain = _without_column(pack)
+    seq = _finite_pair(pack, 0.005, 0.015, 5e4, 0.0025)
+    S = pack.replay(seq, complex_signal=True)
+    S_plain = plain.replay(seq, complex_signal=True)
+    assert S.plan.position_source == "bands"
+    assert S_plain.plan.position_source is None
+    np.testing.assert_array_equal(np.asarray(S), np.asarray(S_plain))
+    assert dataclasses.replace(S.plan, position_source=None) == S_plain.plan
+
+
+def test_both_pack_short_finite_pair_agrees_with_ideal_pair():
+    """The same two times as a very short finite pair (bands) and as an ideal pair (column)
+    agree within both stated errors."""
+    pack = opened(BOTH)
+    q, delta = 5e4, 0.00125
+    S_fin = pack.replay(_finite_pair(pack, 0.005, 0.015, q, delta), complex_signal=True)
+    S_id = pack.replay(pair("1/200", "3/200", [q, 0.0, 0.0], echo=0.02), complex_signal=True)
+    record = pack.meta["walk_params"]["position_integrals"]
+    stated = float(S_fin.se[0]) + float(S_fin.plan.error) + float(record["rounding_signal_bound"])
+    assert abs(S_fin[0] - S_id[0]) <= stated
+
+
+def test_both_pack_unbalanced_read_uses_the_first_window_start():
+    """An unbalanced sequence recovers the anchor from the first band window's start when
+    start_position names no stored array."""
+    pack = opened(BOTH)
+    record = pack.meta["walk_params"]["position_integrals"]
+    assert record["start_position"] not in pack.arrays
+    q = 3e4
+    wave = {"pulse_shape": "ideal", "notice": NOTICE, "echo_s": 0.02,
+            "pulses": [{"time_s": "1/50", "moment_rad_per_m": [q, 0.0, 0.0]}]}
+    S = pack.replay(wave, complex_signal=True)
+    d_end = decode_entry(pack, entry_index(pack.meta, "instant", "1/50"))
+    d_zero = decode_entry(pack, entry_index(pack.meta, "instant", "0"))
+    manual = np.exp(1j * ((pack.r0 + d_end - d_zero) @ np.array([q, 0.0, 0.0]))).mean()
+    np.testing.assert_allclose(S[0], manual, rtol=0, atol=1e-12)
+
+
+def test_both_pack_views_move_column_and_bands_together():
+    """Each view moves both halves: the length scale and the diffusivity change the record
+    beside the ordinary arrays, the walker slice cuts both, and a shortening prefix is
+    refused by name with the reason."""
+    pack = opened(BOTH)
+    record = pack.meta["walk_params"]["position_integrals"]
+    q = 5e4
+    parent = pack.replay(pair("1/200", "3/200", [q, 0.0, 0.0], echo=0.02), complex_signal=True)[0]
+
+    # the length scale: steps and limits by s, the ordinary length arrays by s, streams identical
+    view = pack.at_length_scale(2.0)
+    vrec = view.meta["walk_params"]["position_integrals"]
+    for e, v in zip(record["entries"], vrec["entries"]):
+        if not e["zero"]:
+            assert v["number_step"] == pytest.approx(2 * e["number_step"])
+    assert vrec["q_rad_per_m_max"] == pytest.approx(record["q_rad_per_m_max"] / 2)
+    np.testing.assert_allclose(np.asarray(view.arrays["pos_x"]), 2 * np.asarray(pack.arrays["pos_x"]))
+    for k in pack.arrays:
+        if k.startswith("position_integrals_"):
+            np.testing.assert_array_equal(np.asarray(view.arrays[k]), np.asarray(pack.arrays[k]))
+    scaled = view.replay(pair("1/200", "3/200", [q / 2, 0.0, 0.0], echo=0.02), complex_signal=True)[0]
+    np.testing.assert_allclose(scaled, parent, rtol=0, atol=1e-12)
+    m_view = view.displacement_moments("1/200", "3/200")
+    m_parent = pack.displacement_moments("1/200", "3/200")
+    assert m_view["msd"] == pytest.approx(4 * m_parent["msd"], rel=1e-12)
+
+    # the diffusivity: every time to t D / D' exactly, the declared band by the clock
+    view = pack.at_diffusivity(2 * D_BOTH)
+    vrec = view.meta["walk_params"]["position_integrals"]
+    half = Fraction(1, 2)
+    moved = [str(Fraction(e["time_s"]) * half) for e in record["entries"] if e["kind"] == "instant"]
+    assert [e["time_s"] for e in vrec["entries"] if e["kind"] == "instant"] == moved
+    assert vrec["anchor_s"] == str(Fraction(record["anchor_s"]) * half)
+    assert vrec["band_hz"] == pytest.approx(2 * record["band_hz"])
+    assert vrec["bands_per_window"] == record["bands_per_window"]
+    assert float(view.meta["walk_params"]["T_max"]) == pytest.approx(0.01)
+    for k in pack.arrays:
+        if k.startswith("position_integrals_"):
+            np.testing.assert_array_equal(np.asarray(view.arrays[k]), np.asarray(pack.arrays[k]))
+    moved_read = view.replay(pair("1/400", "3/400", [q, 0.0, 0.0], echo=0.01), complex_signal=True)[0]
+    np.testing.assert_allclose(moved_read, parent, rtol=0, atol=1e-12)
+    # a time on the old clock is refused, naming the nearest moved instant
+    with pytest.raises(ValueError, match=r"position_integrals_instant_missing: 3/200 s.*1/100 s"):
+        view.displacement_moments("1/200", "3/200")
+
+    # the walker slice cuts both halves on the same rows
+    half = pack.walkers(0, pack.n_walkers // 2)
+    assert half.n_walkers == pack.n_walkers // 2
+    assert np.asarray(half.arrays["pos_x"]).shape[0] == half.n_walkers
+    mask = np.arange(pack.n_walkers) < half.n_walkers
+    np.testing.assert_allclose(
+        half.replay(pair("1/200", "3/200", [q, 0.0, 0.0], echo=0.02), complex_signal=True)[0],
+        pack.replay(pair("1/200", "3/200", [q, 0.0, 0.0], echo=0.02), complex_signal=True,
+                    compartment=mask)[0], rtol=0, atol=1e-12)
+
+    # a prefix that would shorten the walk is refused by name, with the reason
+    with pytest.raises(ValueError, match="position_integrals_prefix: a pack that stores bands"):
+        pack.prefix("1/100")
+    end = pack.prefix("1/50")
+    assert len(end.meta["walk_params"]["position_integrals"]["entries"]) == len(record["entries"])
