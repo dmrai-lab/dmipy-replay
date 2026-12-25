@@ -358,6 +358,42 @@ def test_free_moments_match_closed_form():
     assert m["n_walkers"] == 256 and m["D"] == pytest.approx(D1, abs=4 * m["D_se"])
 
 
+def test_displacements_are_the_rows_the_moments_average():
+    pack = opened("free")
+    before = np.asarray(pack.arrays["comp_static"])
+    for compartment, pick in ((None, slice(None)), (0, before == 0), ("intra", before == 1), (before == 1, before == 1)):
+        d = pack.displacements("3/100", "7/100", compartment=compartment)
+        m = pack.displacement_moments("3/100", "7/100", compartment=compartment)
+        assert d.dtype == np.float64 and d.shape == (m["n_walkers"], 3)
+        assert float(np.mean([np.mean(np.asarray(d)[:, i] ** 2) for i in range(3)])) == m["msd"]
+        assert d.plan == {"t1_s": "3/100", "t2_s": "7/100", "dt_s": m["dt_s"], "n_walkers": m["n_walkers"]}
+        np.testing.assert_array_equal(d, np.asarray(pack.displacements("3/100", "7/100"))[pick])
+    np.testing.assert_array_equal(pack.displacements("7/100", "3/100"), -np.asarray(pack.displacements("3/100", "7/100")))
+    there, back = pack.displacements("1/100", "3/100"), pack.displacements("3/100", "7/100")
+    np.testing.assert_allclose(there + back, pack.displacements("1/100", "7/100"), rtol=0, atol=1e-18)
+    # one phase per walker: the pair of pulses read from the rows and by the replay
+    q = np.array([5e4, -2e4, 3e4])
+    signal = np.mean(np.exp(-1j * (np.asarray(back) @ q)))      # +q at the first instant, -q at the second
+    assert abs(signal - pack.replay(pair("3/100", "7/100", list(q)), complex_signal=True)[0]) < 1e-9
+
+
+def test_displacements_follow_the_length_scale():
+    pack = opened("free")
+    view = pack.at_length_scale(1.7)
+    np.testing.assert_allclose(view.displacements("3/100", "7/100"), 1.7 * np.asarray(pack.displacements("3/100", "7/100")), rtol=1e-12)
+
+
+def test_displacements_are_refused_as_the_moments_are():
+    pack = opened("free")
+    for read in (pack.displacements, pack.displacement_moments):
+        with pytest.raises(ValueError, match="the two instants must differ"):
+            read("3/100", "3/100")
+        with pytest.raises(ValueError, match="^position_integral"):
+            read("3/100", "1/3")
+        with pytest.raises(ValueError, match="no walkers"):
+            read("3/100", "7/100", compartment=np.zeros(pack.n_walkers, bool))
+
+
 def test_moments_from_the_anchor():
     pack = opened("free")
     for t, dt in (("1/20", 0.03), ("1/100", 0.01), ("7/100", 0.05)):
@@ -824,6 +860,8 @@ def test_exterior_step_error_carried_in_results():
     assert pack.displacement_moments("1/100", "3/100")["exterior_step_error"] == "unmeasured"
     assert pack.displacement_moments("1/100", "3/100", compartment=0)["exterior_step_error"] == "unmeasured"
     assert "exterior_step_error" not in pack.displacement_moments("1/100", "3/100", compartment=1)
+    assert pack.displacements("1/100", "3/100").plan["exterior_step_error"] == "unmeasured"
+    assert "exterior_step_error" not in pack.displacements("1/100", "3/100", compartment=1).plan
     wave = pair("1/100", "3/100", [5e4, 0.0, 0.0])
     assert pack.replay(wave).plan["exterior_step_error"] == "unmeasured"
     assert "exterior_step_error" not in pack.replay(wave, compartment=1).plan

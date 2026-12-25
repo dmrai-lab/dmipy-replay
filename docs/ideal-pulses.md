@@ -107,6 +107,18 @@ the pack at the other size, `pack.at_length_scale(d / r).at_diffusivity(D)`, and
 sequence unchanged. That view has `r/d` times the walked
 permeability; another permeability needs its own walk.
 
+## Displacements
+
+The displacement of every walker between any two stored instants, for the propagator or any other statistic of it:
+
+```python
+d = pack.displacements("3/100", "7/100")                 # (n_walkers, 3) metres, the pack's own frame
+d = pack.displacements("3/100", "7/100", compartment=0)  # the walkers of one water
+d.plan["dt_s"], d.plan["n_walkers"]
+```
+
+Weigh the rows by `pack.spin_weights` where a pack weighs its walkers unequally.
+
 ## D(t)
 
 The mean squared displacement between any two stored instants, per walker differenced
@@ -152,7 +164,7 @@ nothing. A pack that declares no exterior water carries nothing either.
 `orientation` turns pulses without width and finite lobes alike: both are taken into the pack's own frame before the
 phase is formed. A phantom that places the pack passes its pose the same way, and bins the walkers by the stored
 start positions; a pack that stores none is refused by name (`position_integrals_start_missing`).
-`displacement_moments` takes its `direction` in the pack's own frame.
+`displacements` are in the pack's own frame, and `displacement_moments` takes its `direction` there.
 A distribution of orientations is refused by name (`position_integral_orientation`): read it pose by pose.
 
 Every signal states `plan["rounding_phase_max"]`, the largest phase error in radians the stored rounding can give one walker

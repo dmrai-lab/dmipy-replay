@@ -556,25 +556,20 @@ def stored_times(pack):
             tuple((_text(e["left"]), _text(e["right"])) for e in entries if e["kind"] == "stretch"))
 
 
-def displacement_moments(pack, t1, t2, *, direction=None, compartment=None):
-    """MSD, D(t) and K(t) between two stored instants, with a standard error for each.
+def displacements(pack, t1, t2, *, compartment=None):
+    """Every walker's displacement from the stored instant ``t1`` to ``t2``: ``(n, 3)`` float64 metres, in the pack's own frame.
 
-    The difference is formed **per walker, before averaging**, so each standard error counts
-    each walker once. ``direction`` projects the per-walker difference onto a unit vector of the pack's own frame;
-    with no direction the three axes are read as three directions and their moments
-    averaged. ``compartment`` selects one water by pool id or name, or takes a boolean walker mask.
+    One row per walker in the pack's order, or per walker of ``compartment`` (one water by pool id or name, or a
+    boolean walker mask). The rows are not weighted: a histogram of them counts each walker by ``pack.spin_weights``
+    (the same mask applied) where a pack weighs its walkers unequally. :func:`displacement_moments` averages these rows.
 
-    K is a ratio, ``<d^4> / <d^2>^2 - 3``; its standard error is formed by the delta method
-    on the ratio of means, from each walker's influence value
-    ``(d^4 - <d^4>)/<d^2>^2 - 2 <d^4> (d^2 - <d^2>)/<d^2>^3`` (averaged over the axes when
-    no direction is given), so the walkers at the two times are never treated as
-    independent. The errors are undefined (NaN) for fewer than two walkers. When the read
-    contains water outside packed objects (the record's ``exterior_pools``), the result also
-    carries the pack's stated ``exterior_step_error``; a read of the inside alone does not.
+    The array carries :attr:`plan`: ``t1_s`` and ``t2_s`` as exact text, ``dt_s`` and ``n_walkers``, and
+    ``exterior_step_error``, the pack's stated step error of the water outside packed objects, where the read contains it.
     """
+    from .planning import Planned
+
     if FEATURE not in pack.meta.get("requires", []):
-        raise ValueError("position_integrals_missing: displacement moments read the stored instants; "
-                         "this pack has no such column")
+        raise ValueError("position_integrals_missing: displacements read the stored instants; this pack has no such column")
     record = _record_of(pack)
     entries = _entries(record)
     anchor_index, _ = _anchor_index(record, entries)
@@ -592,6 +587,32 @@ def displacement_moments(pack, t1, t2, *, direction=None, compartment=None):
         if not mask.any():
             raise ValueError("position_integrals: the requested compartment has no walkers")
         delta = delta[mask]
+    result = delta.view(Planned)
+    result.plan = {"t1_s": _text(a), "t2_s": _text(b), "dt_s": float(b - a), "n_walkers": int(delta.shape[0])}
+    carried = exterior_step_error(pack, compartment)
+    if carried is not None:
+        result.plan["exterior_step_error"] = carried
+    return result
+
+
+def displacement_moments(pack, t1, t2, *, direction=None, compartment=None):
+    """MSD, D(t) and K(t) between two stored instants, with a standard error for each.
+
+    The difference is formed **per walker, before averaging**, so each standard error counts
+    each walker once. ``direction`` projects the per-walker difference onto a unit vector of the pack's own frame;
+    with no direction the three axes are read as three directions and their moments
+    averaged. ``compartment`` selects one water by pool id or name, or takes a boolean walker mask.
+
+    K is a ratio, ``<d^4> / <d^2>^2 - 3``; its standard error is formed by the delta method
+    on the ratio of means, from each walker's influence value
+    ``(d^4 - <d^4>)/<d^2>^2 - 2 <d^4> (d^2 - <d^2>)/<d^2>^3`` (averaged over the axes when
+    no direction is given), so the walkers at the two times are never treated as
+    independent. The errors are undefined (NaN) for fewer than two walkers. When the read
+    contains water outside packed objects (the record's ``exterior_pools``), the result also
+    carries the pack's stated ``exterior_step_error``; a read of the inside alone does not.
+    """
+    read = displacements(pack, t1, t2, compartment=compartment)
+    delta, plan = np.asarray(read), read.plan
     n = delta.shape[0]
     u = None
     if direction is not None:
@@ -608,7 +629,7 @@ def displacement_moments(pack, t1, t2, *, direction=None, compartment=None):
         raise ValueError("position_integrals_moments_degenerate: the mean squared displacement is zero, "
                          "so D(t) and K(t) are undefined")
     msd = float(m2.mean())
-    dt = float(b - a)
+    dt = plan["dt_s"]
     kurt = float((m4 / m2 ** 2 - 3.0).mean())
     if n >= 2:
         msd_infl = np.mean([x ** 2 for x in axes], axis=0) - msd
@@ -623,12 +644,11 @@ def displacement_moments(pack, t1, t2, *, direction=None, compartment=None):
         "D": msd / (2.0 * abs(dt)), "D_se": msd_se / (2.0 * abs(dt)),
         "K": kurt, "K_se": k_se,
         "dt_s": dt, "n_walkers": int(n),
-        "t1_s": _text(a), "t2_s": _text(b),
+        "t1_s": plan["t1_s"], "t2_s": plan["t2_s"],
         "direction": None if u is None else [float(x) for x in u],
     }
-    carried = exterior_step_error(pack, compartment)
-    if carried is not None:
-        result["exterior_step_error"] = carried
+    if "exterior_step_error" in plan:
+        result["exterior_step_error"] = plan["exterior_step_error"]
     return result
 
 
