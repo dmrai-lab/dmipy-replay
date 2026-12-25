@@ -26,7 +26,7 @@ from . import hub
 from . import codec as _codec
 from .container import DTYPES, loads_header, parse_header, tensor_of
 from .hub import _coalesce, parse_address
-from .planning import PLAN_TOL, planned
+from .planning import planned
 from .replay import ReplayPack, _stored_channel
 
 from .weights.pack import check_column_declaration, has_seeded_column, is_column_tensor
@@ -204,7 +204,7 @@ class RemotePack:
         return pack
 
     # ---- the plan
-    def plan(self, waveform, *, tissue=None, scanner=None, orientation=None, tol=PLAN_TOL, K=None, modes=None):
+    def plan(self, waveform, *, tissue=None, scanner=None, orientation=None, tol=None, K=None, modes=None):
         """The :class:`~dmipy_replay.replay.planning.ReadPlan` of ``waveform`` -- :meth:`ReplayPack.plan` on the header. The
         band variances are the header's record or the free bridge's, so the bands are planned before a tensor is read; a field
         term needs the mode variances, the header's record or a pilot of the first walkers' modes fetched once (their bytes are
@@ -374,7 +374,7 @@ class RemotePack:
         return names, K_read, M_read
 
     def replay(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None, complex_signal=False,
-               tol=PLAN_TOL, K=None, modes=None, estimator="auto", axial_diffusion=False):
+               tol=None, K=None, modes=None, estimator="auto", axial_diffusion=False):
         """:meth:`ReplayPack.replay` on the tensors the plan reads, fetched by byte range: the same signal, bit for bit, as the
         pack downloaded whole and read at the same ``K`` and ``modes``. The array returned carries the plan
         (``S.plan``), of the whole pack; :attr:`bytes_fetched` is what the file cost so far."""
@@ -418,7 +418,7 @@ class RemotePack:
         return self._rung_bytes + sum(c.bytes_pulled for c in self._columns)
 
     def replay_weighted(self, waveform, *, tissue, v_budget, weights_tol, walkers=None, scanner=None, orientation=None,
-                        complex_signal=False, strata=None, tol=PLAN_TOL, K=None, modes=None, floor_max=None,
+                        complex_signal=False, strata=None, tol=None, K=None, modes=None, floor_max=None,
                         allow_uncertified=False):
         """:meth:`ReplayPack.replay_weighted` of the paths the plan reads (fetched as :meth:`replay` fetches them) and the
         weight column's level and segments the target and duration need, pulled by byte range: each segment's table, then

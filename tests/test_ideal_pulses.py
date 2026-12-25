@@ -961,8 +961,8 @@ def test_both_pack_finite_pair_read_from_the_bands():
     pack = opened(BOTH)
     plain = _without_column(pack)
     seq = _finite_pair(pack, 0.005, 0.015, 5e4, 0.0025)
-    S = pack.replay(seq, complex_signal=True)
-    S_plain = plain.replay(seq, complex_signal=True)
+    S = pack.replay(seq, complex_signal=True, tol=0.25)
+    S_plain = plain.replay(seq, complex_signal=True, tol=0.25)
     assert S.plan.position_source == "bands"
     assert S_plain.plan.position_source is None
     np.testing.assert_array_equal(np.asarray(S), np.asarray(S_plain))

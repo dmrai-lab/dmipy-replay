@@ -340,7 +340,7 @@ def test_the_plain_replay_is_mains_on_the_fixture_packs():
         for name in names:
             want = GOLDEN[f"{rel}|{name}"]
             seq = dr.pgse(GOLDEN_SPEC["directions"], **GOLDEN_SPEC["sequences"][name])
-            got = np.asarray(p.replay(seq, estimator="naive"))
+            got = np.asarray(p.replay(seq, estimator="naive", tol=0.25))   # recorded under the plan of 0.25
             assert got.shape == want.shape and got.dtype == want.dtype, (rel, name)
             assert np.all(np.abs(got - want) <= GOLDEN_ULP * np.spacing(np.max(np.abs(want)))), (rel, name)
             exact += bool(np.array_equal(got, want))

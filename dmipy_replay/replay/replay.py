@@ -1295,7 +1295,7 @@ class ReplayPack:
         return [float(v) for v in _by_pool_id(spec, values, what)]
 
     def replay(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None, complex_signal=False,
-               tol=PLAN_TOL, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None, estimator="auto",
+               tol=None, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None, estimator="auto",
                axial_diffusion=False):
         """The signal of ``waveform`` on this pack: the gradient always, and every other tier whose inputs are given
         and which the pack carries.
@@ -1322,12 +1322,15 @@ class ReplayPack:
         positive-weight walker, signed statistical weights, a nonpositive normaliser, or the pose expansion.
         Values read from one pack share walkers, so their errors can be correlated.
 
-        **Plan before read.** The planner chooses the fewest position bands and field modes whose truncation error
-        estimate meets the target of ``tol`` times the pack's Monte-Carlo floor (:meth:`plan`). The signal returned is a
+        **Plan before read.** By default (``tol=None``) every stored position band and field mode is read. A stated ``tol=``
+        (:data:`~dmipy_replay.replay.planning.PLAN_TOL`, 0.25, is the usual one) asks the planner for the fewest bands and
+        modes whose truncation error estimate meets ``tol`` times the pack's Monte-Carlo floor (:meth:`plan`); that read
+        saves bytes on a strong gradient but can leave out every band of a weak one, and its stated error is an estimate
+        that can be smaller than the true one. The signal returned is a
         :class:`~dmipy_replay.replay.planning.Planned` array (an ``ndarray``) whose ``.plan`` is the
         :class:`~dmipy_replay.replay.planning.ReadPlan` of this call: the bands and modes read, their error estimates and the
         source of the variances. ``K=`` and ``modes=`` read that many instead (the estimate for that read is stated the same
-        way); ``tol=None`` reads every stored band and mode. The naive result is bit for bit the replay of a full decode cut at
+        way); the default, ``tol=None``, reads every stored band and mode. The naive result is bit for bit the replay of a full decode cut at
         the same ``K`` and ``modes``. A pose distribution (``orientation=``) is the pose expansion's and reads every band.
 
         ``.cutoff_error`` estimates the change from omitting stored position bands and field modes for each
@@ -1641,7 +1644,7 @@ class ReplayPack:
         return out
 
     def replay_weighted(self, waveform, *, tissue, v_budget, weights_tol, scanner=None, orientation=None,
-                        complex_signal=False, strata=None, tol=PLAN_TOL, K=None, modes=None, floor_max=None,
+                        complex_signal=False, strata=None, tol=None, K=None, modes=None, floor_max=None,
                         allow_uncertified=False):
         """The signal of ``waveform`` on this PERMEABLE REFERENCE pack read at ``tissue.kappa_target`` by likelihood
         weights: the plain replay of the stored paths with one weight per walker at the mean (control variate), every
@@ -1660,7 +1663,7 @@ class ReplayPack:
                                tol=tol, K=K, modes=modes, floor_max=floor_max, allow_uncertified=allow_uncertified)
 
     def replay_weighted_voxels(self, waveform, voxel, *, n_voxels, tissue, v_budget, weights_tol, scanner=None,
-                               orientation=None, complex_signal=False, strata=None, tol=PLAN_TOL, K=None, modes=None,
+                               orientation=None, complex_signal=False, strata=None, tol=None, K=None, modes=None,
                                floor_max=None, allow_uncertified=False):
         """The weighted read of :meth:`replay_weighted` per voxel of the walk: ``voxel`` ``(n_walkers,)`` the voxel each
         walker STARTED in (:func:`~dmipy_replay.phantom.partition.start_voxels`), ``n_voxels`` the partition's voxel
@@ -1708,7 +1711,7 @@ class ReplayPack:
                                     pools=pools, D_lumen=D_lumen, D_water=D_water)
 
     def walker_signals(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None,
-                       b1_scale=None, off_resonance_T=None, tol=PLAN_TOL, K=None, modes=None,
+                       b1_scale=None, off_resonance_T=None, tol=None, K=None, modes=None,
                        T2_b=None, T1_b=None, delta_omega_b=None, axial_diffusion=False, _band_checked=False):
         """The replay **before the ensemble mean**: ``(w, ew, E)`` with ``w`` the walkers' statistical weights
         ``(n_w,)``, ``ew`` those weights with the relaxation and surface terms applied, and ``E`` the complex
@@ -1779,7 +1782,7 @@ class ReplayPack:
         return w, w, planned(E, self._full_plan("the vector-Bloch route reads every band and mode"))
 
     def walker_phases(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None,
-                      weights=None, tol=PLAN_TOL, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None,
+                      weights=None, tol=None, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None,
                       _band_checked=False, _echo_guard=True):
         """:meth:`walker_signals` before the complex exponential: ``(w, ew, phi)`` with ``phi`` the accumulated
         phase of every walker at every measurement, ``(n_w, n_meas)`` real, so that ``E = exp(1j * phi)``. A
@@ -1819,10 +1822,10 @@ class ReplayPack:
         return w, P["pathway"] * P["ew"], planned(self._walker_phases(P, waveform), P["plan"])
 
     def field_term_active(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None,
-                          tol=PLAN_TOL, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None):
+                          tol=None, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None):
         """Whether :meth:`walker_phases` of ``waveform`` carries a susceptibility-field term: the pack's declared
         field, the tissue's chi and the scanner's B0 resolve to a nonzero term (:func:`field_term`) AND the plan reads
-        a mode of it, so it answers for the plan the read resolves to: the default plan drops a spin echo's residual only when
+        a mode of it, so it answers for the plan the read resolves to: a stated plan (``tol=0.25``) drops a spin echo's residual only when
         it falls below ``tol`` for THAT read (all 16 modes of the committed short spin echo; but 9 of 128 modes are
         kept for a PGSE of 0.5 ms pulses 4 ms apart at b = 1e5 s/m^2, 3 T, chi_iso = -1e-6), and ``tol=None`` keeps
         every mode. That term does not scale with the gradient, so a phase read that assumes ``phi`` linear in the
@@ -2099,7 +2102,7 @@ class ReplayPack:
         S = E[:, 0] if single else E
         return S if complex_signal else np.abs(S)
 
-    def walker_primitives(self, acquisition, *, tol=PLAN_TOL, K=None, modes=None, _band_checked=False):
+    def walker_primitives(self, acquisition, *, tol=None, K=None, modes=None, _band_checked=False):
         """What ``acquisition`` (a :class:`~dmipy_replay.replay.study.Acquisition`, or a sequence) leaves of every
         walker before any tissue or scanner is applied -- the bands and the path channel contracted once, the
         exposures and the contact read once: a :class:`~dmipy_replay.replay.study.Primitives`, whose ``signals(tissue,
@@ -2443,12 +2446,14 @@ class ReplayPack:
         key = "comp_static" if col["kind"] == "static" else "comp_events_label"
         return int(max(int(np.max(w.arrays[key])) for w, _, _ in self._windows())) + 1
 
-    def plan(self, waveform, *, tissue=None, scanner=None, orientation=None, tol=PLAN_TOL, K=None, modes=None):
+    def plan(self, waveform, *, tissue=None, scanner=None, orientation=None, tol=None, K=None, modes=None):
         """What a replay of ``waveform`` reads of this pack, before it reads: a :class:`~dmipy_replay.replay.planning.ReadPlan`
         with the position bands ``K`` and field modes ``modes`` the acquisition needs, their estimated truncation errors and
         the source of the variances it was weighed with.
 
-        The plan is the fewest bands, and the fewest modes, whose estimated error is at most ``tol`` times the pack's
+        With the default, ``tol=None``, the plan is the full read: every stored band and mode, an error of zero against
+        the stored pack. A stated ``tol=`` (:data:`~dmipy_replay.replay.planning.PLAN_TOL`, 0.25, is the usual one) plans
+        the fewest bands, and the fewest modes, whose estimated error is at most ``tol`` times the pack's
         Monte-Carlo floor (``fidelity.floor_max``): the rule of the columnar layout's planner
         (:meth:`~dmipy_replay.replay.columnar.ColumnarPack.plan`), in :mod:`~dmipy_replay.replay.planning`. The band variances are
         the header's measured record where it holds one, else the free bridge's at the pack's diffusivity -- no band is
@@ -2458,7 +2463,7 @@ class ReplayPack:
         read the same modes. A pack with neither is refused by name. The bands are planned for the
         acquisition as the pose turns it (``orientation=``, one pose); a field is planned only when ``tissue`` and
         ``scanner`` resolve to a field term. ``K=`` / ``modes=`` state the counts instead (the plan then carries their
-        estimate); ``tol=None`` without explicit counts reads every stored band and mode.
+        estimate); ``tol=None`` (the default) without explicit counts reads every stored band and mode.
         A replay called with the same arguments reads exactly this plan."""
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
         self._assert_echo_within_walk(waveform)

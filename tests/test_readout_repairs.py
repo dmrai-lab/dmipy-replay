@@ -91,8 +91,8 @@ def test_no_gradient_phase_accrues_past_the_echo():
     G_zeroed = G.copy()
     G_zeroed[0, 25:35, 0] = 0.0
     without_tail = dr.ScannerSequence(G_zeroed, pack.dt, rf=[RFEvent(0, 90)], readout=(20,))
-    a = pack.replay(with_tail, complex_signal=True).item()
-    b = pack.replay(without_tail, complex_signal=True).item()
+    a = pack.replay(with_tail, complex_signal=True, tol=0.25).item()
+    b = pack.replay(without_tail, complex_signal=True, tol=0.25).item()
     assert a == b
     assert abs(a - (0.9999996194379138 + 2.277576868675626e-05j)) <= 1e-15
 
@@ -230,14 +230,14 @@ def test_a_sequence_ending_at_its_echo_is_bit_for_bit_unchanged():
     ]
     for p, seq, kw, want_scalar, want_vector in cases:
         assert tuple(seq.readout) == (seq.n_t - 1,)          # the grid ends at its echo
-        assert complex(np.asarray(p.replay(seq, **kw)).ravel()[0]) == want_scalar
+        assert complex(np.asarray(p.replay(seq, tol=0.25, **kw)).ravel()[0]) == want_scalar
         kwb = dict(kw, complex_signal=True)
         assert complex(np.asarray(p.replay_bloch(seq, **kwb)).ravel()[0]) == want_vector
     # the per-walker route, first walker, on the two weighted cases (base literals)
-    w, ew, E = pack.walker_signals(cases[1][1], tissue=tissue)
+    w, ew, E = pack.walker_signals(cases[1][1], tissue=tissue, tol=0.25)
     assert complex(np.asarray(E).ravel()[0]) == 0.9999529774466704 - 0.009697571631011988j
     assert float(np.asarray(ew).ravel()[0]) == 0.8789456120040122
-    w, ew, E = sphere.walker_signals(cases[5][1])
+    w, ew, E = sphere.walker_signals(cases[5][1], tol=0.25)
     assert complex(np.asarray(E).ravel()[0]) == 0.9999732718379306 - 0.007311334334041008j
     assert float(np.asarray(ew).ravel()[0]) == 1.0
 

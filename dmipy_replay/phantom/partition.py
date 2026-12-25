@@ -16,7 +16,6 @@ from dmipy_replay.phantom.grid import Grid
 from .phantom import Phantom
 from .substrates import FreeWater, Inert, PackSubstrate
 
-from ..replay.planning import PLAN_TOL
 
 __all__ = ["Pose", "PartitionPhantom", "start_voxels"]
 
@@ -359,7 +358,7 @@ class PartitionPhantom(Phantom):
         return out
 
     def replay_weighted(self, seq, *, kappa_target, v_budget, weights_tol, scanner=None, complex_signal=False,
-                        strata=None, tol=PLAN_TOL, K=None, modes=None, floor_max=None,
+                        strata=None, tol=None, K=None, modes=None, floor_max=None,
                         allow_uncertified=False):
         """The weighted read of this partition's walk at the permeability ``kappa_target`` (m/s), voxel by voxel: a
         :class:`~dmipy_replay.replay.weights.read.WeightedVoxels` whose voxel ``v`` is the flat index (C order) into the

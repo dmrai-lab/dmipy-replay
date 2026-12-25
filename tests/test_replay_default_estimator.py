@@ -368,8 +368,8 @@ def test_a_protocol_keeps_each_rows_own_value_se_cutoff_error_plan_and_estimator
     d = oblique(4)
     quiet, loud = pgse(d, 3e6), pgse(d, 3e9)                  # one TE each; the rows' se differ more than 30-fold
     rows = (np.array([0, 2, 4, 6]), np.array([1, 3, 5, 7]))
-    got = pack.replay(dr.Protocol([quiet, loud], rows=rows), complex_signal=True)
-    parts = [pack.replay(s, complex_signal=True) for s in (quiet, loud)]
+    got = pack.replay(dr.Protocol([quiet, loud], rows=rows), complex_signal=True, tol=0.25)   # a planned read: the plans differ
+    parts = [pack.replay(s, complex_signal=True, tol=0.25) for s in (quiet, loud)]
     assert got.se.max() > 30 * got.se.min()
     assert not np.array_equal(parts[0].cutoff_error, parts[1].cutoff_error)
     assert parts[0].plan != parts[1].plan

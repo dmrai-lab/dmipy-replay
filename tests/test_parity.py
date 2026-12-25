@@ -29,6 +29,14 @@ def _pack(key):
     return _PACKS[key]
 
 
+def _planned(method):
+    """``method`` with the plan of 0.25 stated where the caller states no tolerance (the reference's own read)."""
+    def stated(pack, waveform, **read):
+        read.setdefault("tol", 0.25)
+        return method(pack, waveform, **read)
+    return stated
+
+
 @pytest.fixture
 def naive_replay(monkeypatch):
     """Keep the shared scenarios on the estimator used by the frozen reference."""
@@ -36,9 +44,12 @@ def naive_replay(monkeypatch):
 
     def direct(pack, waveform, **read):
         read.setdefault("estimator", "naive")
+        read.setdefault("tol", 0.25)         # the record was taken under the plan of 0.25; the default is now the full read
         return replay(pack, waveform, **read)
 
     monkeypatch.setattr(dr.ReplayPack, "replay", direct)
+    for route in ("plan", "walker_signals", "walker_phases"):
+        monkeypatch.setattr(dr.ReplayPack, route, _planned(getattr(dr.ReplayPack, route)))
 
 
 @pytest.mark.parametrize("name,key,fn", SCENARIOS, ids=[s[0] for s in SCENARIOS])
