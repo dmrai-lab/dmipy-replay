@@ -25,7 +25,13 @@ SURFACE_KINDS = ("sphere", "cylinder", "ellipsoid", "plane", "swept_polyline", "
                  "label_volume")
 DIRECTORS = ("none", "radial", "file")
 FRAME_SOURCES = ("structural",)
-SEEDING_RULES = ("uniform_by_volume", "explicit")
+SEEDING_RULES = ("uniform_by_volume", "explicit", "uniform_by_area")
+#: The seeding rule of a pool that lives on a wall's surface (:attr:`PoolSpec.on_surface`), and of no other pool.
+SURFACE_SEEDING_RULE = "uniform_by_area"
+#: The surface kinds a pool may live on.
+SURFACE_POOL_KINDS = ("cylinder",)
+#: ``on_surface.instance`` of a pool that lives on every instance of its wall.
+ALL_INSTANCES = "all"
 WEIGHT_RULES = ("water_fraction", "thin")
 TIERS = ("gradient", "relaxation", "surface", "field", "exchange")
 #: The values of :func:`susceptibility_field_of`: the substrate's susceptibility field is present (some pool is
@@ -70,14 +76,20 @@ class Susceptibility:
 class PoolSpec:
     """A pool of a substrate spec: its dense ``id`` (0 is the free pool), ``name``, free diffusivity ``D`` (m^2/s;
     ``None``: the diffusivity the walk is driven with), ``water_fraction``, nominal ``T2`` / ``T1`` and, for a
-    magnetic pool, its :class:`Susceptibility`."""
+    magnetic pool, its :class:`Susceptibility`.
+
+    A pool may live on a wall's surface instead of in a volume (water between two myelin lamellae): ``on_surface`` is
+    then ``{"wall": <wall name>, "instance": <index> or "all"}``. Such a pool holds no volume, so it states no
+    ``water_fraction`` (``None``; its water per area is the reader's), it states its own ``D``, no wall names it as a
+    side, and it is seeded alone by :data:`SURFACE_SEEDING_RULE`."""
     id: int
     name: str
     D: Optional[float]           # None: the free diffusivity the walk is driven with
-    water_fraction: float = 1.0
+    water_fraction: Optional[float] = 1.0      # None on a surface pool, which holds no volume
     T2: Optional[float] = None
     T1: Optional[float] = None
     susceptibility: Optional[Susceptibility] = None
+    on_surface: Optional[dict] = None
 
 
 #: Containers a ``label_volume`` surface's ``format`` may name (dmipy-sim's ``io.label_volume``).
@@ -180,7 +192,7 @@ class Frame:
 class Seeding:
     pools: list
     rule: str = "uniform_by_volume"
-    weights: str = "water_fraction"
+    weights: Optional[str] = "water_fraction"       # None for uniform_by_area: equal areas hold equal water, every walker counts alike
     #: Where the start positions come from when ``rule`` is ``"explicit"``: ``{file, format, scale, sha256,
     #: count, read}`` -- cited the way a ``swept_polyline`` wall cites its track file, because a spec that says
     #: ``explicit`` and carries no positions cannot be re-walked as it was walked.
@@ -426,18 +438,26 @@ def _build(cls, d):
         elif f.name in _NESTED and isinstance(v, dict) and not (cls is Domain and f.name == "surface_relaxivity"):
             v = _build(_NESTED[f.name], dict(v))
         kw[f.name] = v
+    if cls is PoolSpec and kw.get("on_surface") is not None and "water_fraction" not in kw:
+        kw["water_fraction"] = None                       # the default is a volume pool's
+    if cls is Seeding and kw.get("rule") == SURFACE_SEEDING_RULE and "weights" not in kw:
+        kw["weights"] = None                              # both words speak of a water fraction, which such a pool has not
     return cls(**kw)
 
 
 def _strip(x):
     """Drop None-valued optional keys of nested objects so the JSON stays as the schema shows it."""
     if isinstance(x, dict):
+        # what a pool on a surface, and its seeding rule, do not have; null on any other pool or rule, and refused there
+        absent = (("water_fraction",) if x.get("on_surface") is not None else
+                  ("weights",) if x.get("rule") == SURFACE_SEEDING_RULE else ())
         return {k: _strip(v) for k, v in x.items()
-                if not (v is None and k in ("center", "radius", "axis", "length", "semiaxes", "rotation", "point",
+                if not (v is None and (k in absent or k in ("on_surface",
+                                            "center", "radius", "axis", "length", "semiaxes", "rotation", "point",
                                             "normal", "centerline", "file", "format", "scale", "sha256", "instances",
                                             "column", "cell_type", "voxel_size", "origin", "labels", "crop",
                                             "permeability_table", "mt_dwell", "limits", "max_field_T",
-                                            "max_surface_relaxivity_m_per_s"))}
+                                            "max_surface_relaxivity_m_per_s")))}
     if isinstance(x, list):
         return [_strip(v) for v in x]
     return x
@@ -601,6 +621,65 @@ def _positive_finite(v, where):
         raise SpecError(f"{where} must be a positive finite number, got {v!r}")
 
 
+def _surface_refusal(code, message):
+    raise SpecError(f"surface_pool_{code}: {message}")
+
+
+def _surface_pool(p, d):
+    """Validate a pool that lives on a wall's surface (:attr:`PoolSpec.on_surface`) against the spec ``d``; each refusal
+    opens with its name, ``surface_pool_<rule>``."""
+    name, where = p.get("name"), f"pool {p.get('name')!r}.on_surface"
+    decl = p["on_surface"]
+    if not isinstance(decl, dict) or set(decl) != {"wall", "instance"}:
+        _surface_refusal("declaration", f"{where} must hold exactly 'wall' and 'instance', got {decl!r}")
+    D = p.get("D")
+    if isinstance(D, bool) or not isinstance(D, (int, float)) or not math.isfinite(D) or not D > 0:
+        _surface_refusal("declaration", f"pool {name!r}.D must be a positive diffusivity (m^2/s): a surface pool is not "
+                                        f"walked at the free diffusivity; got {D!r}")
+    if p.get("water_fraction") is not None:
+        _surface_refusal("volume", f"pool {name!r} states water_fraction {p['water_fraction']!r}: a pool on a surface holds "
+                                   "no volume (its water per area is the reader's); state none")
+    for w in d["walls"]:
+        if p["id"] in (w.get("inside_pool"), w.get("outside_pool")):
+            _surface_refusal("volume", f"wall {w.get('name')!r} names pool {name!r} as a side: a pool on a surface is "
+                                       "sealed and no wall bounds it")
+    walls = {w.get("name"): w for w in d["walls"]}
+    if not isinstance(decl["wall"], str) or decl["wall"] not in walls:
+        _surface_refusal("wall", f"{where} names wall {decl['wall']!r}; the spec's walls are {sorted(walls)}")
+    s = walls[decl["wall"]]["surface"]
+    if s["kind"] not in SURFACE_POOL_KINDS:
+        _surface_refusal("kind", f"{where}: wall {decl['wall']!r} is a {s['kind']!r} surface; a pool may live on "
+                                 f"{list(SURFACE_POOL_KINDS)} only")
+    inst = s.get("instances") or {}
+    if inst and inst.get("radii") is None:
+        _surface_refusal("instance", f"{where}: the wall's surface has instances but no instances.radii")
+    radii = [float(r) for r in inst["radii"]] if inst else [float(s["radius"])]
+    centers = inst.get("centers") or [s.get("center") or [0.0, 0.0, 0.0]] * len(radii)
+    i = decl["instance"]
+    if i != ALL_INSTANCES and (isinstance(i, bool) or not isinstance(i, int) or not 0 <= i < len(radii)):
+        _surface_refusal("instance", f"{where}.instance {i!r} is neither {ALL_INSTANCES!r} nor one of the surface's "
+                                     f"{len(radii)} instance(s), 0..{len(radii) - 1}")
+    axis = [float(v) for v in (s.get("axis") or [0.0, 0.0, 1.0])]
+    norm = math.sqrt(sum(v * v for v in axis))
+    along = max(range(3), key=lambda k: abs(axis[k]))
+    if not norm > 0 or abs(abs(axis[along]) / norm - 1.0) > 1e-12:
+        _surface_refusal("axis", f"{where}: the cylinder's axis {axis} is not along a box axis")
+    dom = d["domain"]
+    if dom["boundary"][along] == "reflect":
+        _surface_refusal("domain", f"the domain reflects along the cylinder's axis (boundary[{along}]), a wall the surface "
+                                   "walk does not meet: 'periodic' or 'open'")
+    for k in (range(len(radii)) if i == ALL_INSTANCES else (i,)):
+        R, c = radii[k], [float(v) for v in centers[k]] + [0.0] * (3 - len(centers[k]))
+        if not (math.isfinite(R) and R > 0 and len(c) == 3 and all(map(math.isfinite, c))):
+            _surface_refusal("instance", f"{where}: instance {k} has radius {R!r} and centre {c!r}, not a positive length "
+                                         "and a point")
+        for a in range(3):
+            reach = 0.0 if dom["boundary"][a] == "periodic" else R      # across a periodic face the instance wraps
+            if a != along and not dom["box_min"][a] <= c[a] - reach <= c[a] + reach <= dom["box_max"][a]:
+                _surface_refusal("domain", f"{where}: instance {k} (centre {c}, radius {R!r}) leaves the domain's box along "
+                                           f"axis {a} (boundary {dom['boundary'][a]!r})")
+
+
 def _limits(lim, d, pools, walls, dom):
     """Validate a spec's ``limits`` block against the spec's own physics (:class:`Limits`): every value a positive
     finite number, the spec's own values within their limits, and every limit attached to the physics it limits --
@@ -714,8 +793,9 @@ def validate(d):
         w = f"pool {p.get('name')!r}"
         if p.get("D") is not None:
             _nonneg(p["D"], f"{w}.D")
-        wf = _req(p, "water_fraction", w)
-        if not (isinstance(wf, (int, float)) and 0.0 <= wf <= 1.0):
+        surface = p.get("on_surface") is not None               # judged by _surface_pool, once the walls are
+        wf = None if surface else _req(p, "water_fraction", w)
+        if not surface and not (isinstance(wf, (int, float)) and 0.0 <= wf <= 1.0):
             raise SpecError(f"{w}.water_fraction must be in [0, 1], got {wf!r}")
         for k in ("T2", "T1"):
             if p.get(k) is not None and not (isinstance(p[k], (int, float)) and p[k] > 0):
@@ -795,10 +875,23 @@ def validate(d):
     elif seed.get("positions") is not None:
         raise SpecError(f"seeding.positions is given but seeding.rule is {seed['rule']!r}; positions belong to "
                         f"the 'explicit' rule only")
-    if _req(seed, "weights", "seeding") not in WEIGHT_RULES:
+    if seed["rule"] == SURFACE_SEEDING_RULE:
+        if seed.get("weights") is not None:
+            _surface_refusal("seeding", f"seeding.weights {seed['weights']!r} speaks of a water fraction, which a pool on a surface "
+                                        "has not: equal areas hold equal water and every walker counts alike; state none")
+    elif _req(seed, "weights", "seeding") not in WEIGHT_RULES:
         raise SpecError(f"seeding.weights must be one of {WEIGHT_RULES}")
+    for p in pools:
+        if p.get("on_surface") is not None:
+            _surface_pool(p, d)
+    seeded_surface = [pools[i]["name"] for i in sp if pools[i].get("on_surface") is not None]
+    if (seed["rule"] == SURFACE_SEEDING_RULE or seeded_surface) and not (
+            seed["rule"] == SURFACE_SEEDING_RULE and seeded_surface and len(sp) == 1):
+        _surface_refusal("seeding", f"a pool on a wall's surface is seeded alone by {SURFACE_SEEDING_RULE!r}, and that rule seeds "
+                                    f"no other pool; seeding states pools {[pools[i]['name'] for i in sp]} by {seed['rule']!r}, "
+                                    f"on a surface {seeded_surface}")
     for i in sp:
-        if pools[i]["water_fraction"] == 0.0:
+        if pools[i].get("on_surface") is None and pools[i]["water_fraction"] == 0.0:
             raise SpecError(f"seeding: pool {pools[i]['name']!r} is seeded but has water_fraction 0")
     val = d["validity"]
     sf = _req(val, "smallest_feature", "validity")
