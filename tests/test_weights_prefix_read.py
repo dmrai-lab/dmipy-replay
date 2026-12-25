@@ -359,6 +359,32 @@ def test_a_header_lacking_coin_bits_is_refused_by_its_name():
         wc.check_header(h)
 
 
+RUNG_32, RUNG_64 = "rung_float32_kappa_factor_x_length_over_D/1", "rung_float64_kappa_over_D_x_radius_x_factor/1"
+
+
+@pytest.mark.parametrize("bits, rule", [(32, None), (53, None), (32, RUNG_32), (64, RUNG_64)])
+def test_a_header_with_the_rung_rule_of_its_coin_is_read(bits, rule):
+    h = dict(_header(), coin_bits=bits)
+    if rule is not None:
+        h["rung_rule"] = rule
+    wc.check_header(h)
+
+
+@pytest.mark.parametrize("bits, rule, refusal", [
+    (64, None, "weights_header_field_missing: .*rung_rule"),
+    (64, RUNG_32, "weights_header_field_invalid: .*rung_rule .*coin_bits = 64"),
+    (32, RUNG_64, "weights_header_field_invalid: .*rung_rule .*coin_bits = 32"),
+    (53, RUNG_64, "weights_header_field_invalid: .*rung_rule .*coin_bits = 53"),
+    (64, "", "weights_header_field_invalid: .*rung_rule"),
+])
+def test_a_header_without_the_rung_rule_of_its_coin_is_refused_by_name(bits, rule, refusal):
+    h = dict(_header(), coin_bits=bits)
+    if rule is not None:
+        h["rung_rule"] = rule
+    with pytest.raises(wc.CodecRefusal, match="^" + refusal):
+        wc.check_header(h)
+
+
 def test_the_old_header_level_seed_is_refused_by_its_name():
     h = _header()
     h["seed"] = 5

@@ -98,7 +98,10 @@ HEADER_FIELDS = ("n_walkers", "n_objects", "band_edges", "bands_per_segment", "n
                  "levels", "sealed_objects", "reference")
 #: the header's optional fields: ``requires``, the features a reader must implement (absent or ``[]``: none;
 #: :func:`~dmipy_replay.replay.features.refuse_unsupported_features`)
-HEADER_OPTIONAL = (features.REQUIRES,)
+#: and ``rung_rule``, the name of the rule the writer formed the rung table by (:data:`RUNG_RULES`; required at 64 bits)
+HEADER_OPTIONAL = (features.REQUIRES, "rung_rule")
+#: per ``coin_bits`` the one rule a writer forms the rung table by. The read takes the stored table, never the rule
+RUNG_RULES = {32: "rung_float32_kappa_factor_x_length_over_D/1", 64: "rung_float64_kappa_over_D_x_radius_x_factor/1"}
 LEVEL_FIELDS = ("steps", "rho")
 DESIGN_FIELDS = ("walkers", "kind", "rungs", "fractions")
 #: a design's keys beside :data:`DESIGN_FIELDS`: the keyed hash rule's ``seed`` (required for K > 1) and the writer's ``rule``
@@ -245,6 +248,11 @@ def check_header(h):
             raise CodecRefusal("weights_header_field_invalid", f"{f} = {h[f]!r}: a positive number")
     if not _is_int(h["coin_bits"]) or not 32 <= h["coin_bits"] <= 64:
         raise CodecRefusal("weights_header_field_invalid", f"coin_bits = {h['coin_bits']!r}: an integer from 32 to 64")
+    if h["coin_bits"] == 64 and "rung_rule" not in h:
+        raise CodecRefusal("weights_header_field_missing", "rung_rule")
+    if "rung_rule" in h and (h["coin_bits"] not in RUNG_RULES or h["rung_rule"] != RUNG_RULES[h["coin_bits"]]):
+        raise CodecRefusal("weights_header_field_invalid",
+                           f"rung_rule = {h['rung_rule']!r}: not the rule of coin_bits = {h['coin_bits']}")
     if not _is_number(h["p_rel_error"]) or not 0 < h["p_rel_error"] < 1:
         raise CodecRefusal("weights_header_field_invalid", f"p_rel_error = {h['p_rel_error']!r}: a number in (0, 1)")
     sr = h["stochastic_rounding"]
