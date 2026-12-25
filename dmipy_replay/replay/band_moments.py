@@ -209,7 +209,12 @@ def band_moments(pack, t1, t2, *, direction=None, compartment=None, max_a_over_s
             D = float(stated[0])
     D = float(D)
 
-    coeffs = _compression.read_position_coeffs(arrays, dtype=np.float64)[mask]          # (n, K + 2, 3)
+    keep, weights = _integrals.counted_weights(pack, mask)                              # weight zero does not count
+
+    def mean(x):
+        return np.mean(x, axis=0) if weights is None else np.average(x, axis=0, weights=weights)
+
+    coeffs = _compression.read_position_coeffs(arrays, dtype=np.float64)[mask][keep]   # (n, K + 2, 3)
     if direction is None:
         dirs = [np.eye(3)[i] for i in range(3)]
         u_report = None
@@ -220,13 +225,13 @@ def band_moments(pack, t1, t2, *, direction=None, compartment=None, max_a_over_s
         u_report = u_report / np.linalg.norm(u_report)
         dirs = [u_report]
 
-    n = int(mask.sum())
+    n = int(keep.sum())
     S, tau = _compression.bridge_basis([ta, tb], K, T)                                   # (K, 2), (2,)
     q2, q4, per = [], [], []
     for u in dirs:
         c = coeffs @ u                                                                   # (n, K + 2)
-        rounding = _rounding_variance(arrays, n_w, u, container)[mask]
-        a_fit, a_se, _ = level_fit(np.mean(c[:, 2:] ** 2, axis=0), rounding.mean(axis=0), K, T, D)
+        rounding = _rounding_variance(arrays, n_w, u, container)[mask][keep]
+        a_fit, a_se, _ = level_fit(mean(c[:, 2:] ** 2), mean(rounding), K, T, D)
         a_wall, kind, reason = wall_a(spec, pool, u, D, T) if pool is not None else (None, None, "no pool label")
         a_use = a_wall if a_wall is not None else max(a_fit, 0.0)
         worst = max(a_fit, a_wall if a_wall is not None else 0.0)
@@ -241,10 +246,10 @@ def band_moments(pack, t1, t2, *, direction=None, compartment=None, max_a_over_s
         q4.append(d ** 4 + 6.0 * d ** 2 * v + 3.0 * v ** 2)
         per.append({"a": float(a_use), "a_fit": a_fit, "a_fit_se": a_se, "a_wall": a_wall, "wall_kind": kind,
                     "a_over_sqrt_k": float(a_use / np.sqrt(K)), "added_msd": float(v), "added_msd_se": float(v_se),
-                    "stored_msd": float(np.mean(d ** 2)),
+                    "stored_msd": float(mean(d ** 2)),
                     "a_gap": None if a_wall is None or a_wall == 0 else float(abs(a_fit - a_wall) / a_wall),
                     "a_source": "wall" if a_wall is not None else "fit", "wall_note": reason})
-    result = summarise_moments(q2, q4, tb - ta)
+    result = summarise_moments(q2, q4, tb - ta, weights)
     added = float(np.mean([p["added_msd"] for p in per]))
     if added / result["msd"] > KURTOSIS_SHARE_LIMIT:
         if kurtosis:
@@ -258,7 +263,7 @@ def band_moments(pack, t1, t2, *, direction=None, compartment=None, max_a_over_s
         "msd_stored": float(np.mean([p["stored_msd"] for p in per])), "added_msd": added,
         "added_msd_se": float(np.mean([p["added_msd_se"] for p in per])), "added_share": added / result["msd"],
         "bands": int(K), "a_over_sqrt_k_limit": float(max_a_over_sqrt_k), "per_direction": per,
-        "pool": pool,
+        "pool": pool, "weighted": weights is not None,
     })
     return result
 

@@ -132,13 +132,13 @@ def msd_sphere(R, D, t, modes=120):
 LONG_TIME_KURTOSIS = {"sphere": -3.0 / 7.0, "cylinder": -0.5, "slab": -0.6}
 
 
-def fake_pack(C, T, D, spec=None, labels=None):
+def fake_pack(C, T, D, spec=None, labels=None, weights=None):
     """The pack-shaped object the band read needs, of coefficients ``C`` held in the float container."""
     n = C.shape[0]
     arrays = {"pos_x": C[:, :, 0], "pos_y": C[:, :, 1], "pos_z": C[:, :, 2],
               "comp_static": np.ones(n, np.int8) if labels is None else labels}
     return SimpleNamespace(arrays=arrays, n_windows=1, windows_present=None, diffusivity=D, T_window=T,
-                           substrate=spec)
+                           substrate=spec, spin_weights=np.ones(n) if weights is None else weights)
 
 
 def spec_of(kind, size, pools=(0, 1)):

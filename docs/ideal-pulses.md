@@ -166,6 +166,10 @@ before); `band_moments_kurtosis_term` where the term is above 6 % of `<dx^2>` (a
 `K_se` are then `None`); `band_moments_compartment` (the walkers read must hold one pool), `band_moments_windows` (one window),
 `band_moments_bands` (at least 8 bands), `band_moments_time`, `band_moments_axes`, `band_moments_diffusivity`.
 
+A pack whose walkers weigh unequally (`spin_weights`) is read with the weights, on both routes: weighted means, the errors by
+the weighted walker estimate (the residual of the ratio on each walker), and a walker of weight zero does not count. Walkers
+that weigh alike read as the plain means and counts.
+
 ## Water outside packed objects
 
 A pack may declare water outside packed objects — the record's `exterior_pools` lists the

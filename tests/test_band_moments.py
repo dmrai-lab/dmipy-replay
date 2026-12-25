@@ -279,3 +279,97 @@ def test_kurtosis_with_the_term_matches_the_long_time_limit(walks, kind):
         assert m["added_share"] <= bm.KURTOSIS_SHARE_LIMIT
         assert abs(z_of(m["K"], LONG_TIME_KURTOSIS[kind], m["K_se"])) < 3, (kind, t)
     assert served >= 1
+
+
+# ---------------------------------------------------------------- walkers of unequal weight
+
+def weighted_pack(pack, weights):
+    return type(pack)(dict(pack.arrays, spin_weights=np.asarray(weights, np.float32)), pack.meta, source=pack.source)
+
+
+def uneven(n):
+    w = np.linspace(0.2, 4.0, n)
+    w[::3] = 0.0
+    return w.astype(np.float32).astype(np.float64)
+
+
+def formed_directly(d, v, w, dt):
+    """The weighted moments of the per-walker displacements ``d`` (one direction) plus an independent Gaussian ``v``, by the
+    rule of the weighted walker estimate: mean ``sum(w x) / sum(w)``, error ``sqrt(sum(w (x - mean))^2 n / (n - 1)) / sum(w)``."""
+    keep = w > 0
+    d, w = d[keep], w[keep]
+    n, total = len(w), w.sum()
+    q2, q4 = d ** 2 + v, d ** 4 + 6 * d ** 2 * v + 3 * v ** 2
+    m2, m4 = (w * q2).sum() / total, (w * q4).sum() / total
+    se = lambda x: np.sqrt(np.sum((w * x) ** 2) * n / (n - 1)) / total          # noqa: E731
+    infl = (q4 - m4) / m2 ** 2 - 2 * m4 * (q2 - m2) / m2 ** 3
+    return {"msd": m2, "msd_se": se(q2 - m2), "K": m4 / m2 ** 2 - 3, "K_se": se(infl), "n_walkers": n,
+            "D": m2 / (2 * dt)}
+
+
+def test_column_moments_count_the_pack_s_weights():
+    from dmipy_replay.replay import position_integrals as pi
+    plain = opened("ideal_pulses/free.rpk")
+    w = uneven(plain.n_walkers)
+    pack = weighted_pack(plain, w)
+    record = pi._record_of(pack)
+    entries = pi._entries(record)
+    idx, _ = pi._anchor_index(record, entries)
+    d = (pi._decode(pack, record, pi._instant_entry(entries, idx, pi._time("7/100", "t")))
+         - pi._decode(pack, record, pi._instant_entry(entries, idx, pi._time("3/100", "t"))))[:, 0]
+    got = pack.displacement_moments("3/100", "7/100", direction=[1, 0, 0])
+    want = formed_directly(d, 0.0, w, 0.04)
+    assert got["n_walkers"] == want["n_walkers"] < plain.n_walkers
+    for key in ("msd", "msd_se", "D", "K", "K_se"):
+        assert got[key] == pytest.approx(want[key], rel=1e-12), key
+    assert got["msd"] != pytest.approx(plain.displacement_moments("3/100", "7/100", direction=[1, 0, 0])["msd"], rel=1e-9)
+
+
+def test_band_moments_count_the_pack_s_weights():
+    plain = opened("cylinder.rpk")
+    w = uneven(plain.n_walkers)
+    pack = weighted_pack(plain, w)
+    got = pack.displacement_moments("0", "1/100", direction=[0, 0, 1], kurtosis=False)
+    C = bm._compression.read_position_coeffs(plain.arrays, dtype=np.float64)
+    K, T = C.shape[1] - 2, plain.T_window
+    S, tau = bridge_basis([0.0, 0.01], K, T)
+    d = C[:, 1, 2] * (tau[1] - tau[0]) + C[:, 2:, 2] @ (S[:, 1] - S[:, 0])
+    want = formed_directly(d, got["added_msd"], w, 0.01)
+    assert got["weighted"] and got["n_walkers"] == want["n_walkers"]
+    for key in ("msd", "msd_se", "D"):
+        assert got[key] == pytest.approx(want[key], rel=1e-12), key
+    # a compartment mask counts only the weighted walkers of that water as well
+    both = pack.displacement_moments("0", "1/100", direction=[0, 0, 1], compartment=1, kurtosis=False)
+    assert both["n_walkers"] == want["n_walkers"]
+
+
+def test_a_pack_with_equal_weights_gives_what_it_gave_before_bit_for_bit():
+    plain = opened("ideal_pulses/free.rpk")
+    d = plain.displacement_moments("3/100", "7/100", direction=[1, 0, 0])
+    from dmipy_replay.replay import position_integrals as pi
+    record = pi._record_of(plain)
+    entries = pi._entries(record)
+    idx, _ = pi._anchor_index(record, entries)
+    x = (pi._decode(plain, record, pi._instant_entry(entries, idx, pi._time("7/100", "t")))
+         - pi._decode(plain, record, pi._instant_entry(entries, idx, pi._time("3/100", "t"))))[:, 0]
+    n = len(x)
+    # the plain means and counts, formed as the read always formed them
+    assert d["msd"] == np.mean(x ** 2)
+    assert d["msd_se"] == np.std(x ** 2 - np.mean(x ** 2), ddof=1) / np.sqrt(n)
+    assert d["n_walkers"] == n
+    for scale in (3.0, 0.25):
+        same = weighted_pack(plain, np.full(n, scale)).displacement_moments("3/100", "7/100", direction=[1, 0, 0])
+        assert same == d
+    cyl = opened("cylinder.rpk")
+    base = cyl.displacement_moments("0", "1/100", direction=[1, 0, 0], kurtosis=False)
+    again = weighted_pack(cyl, np.full(cyl.n_walkers, 2.0)).displacement_moments("0", "1/100", direction=[1, 0, 0],
+                                                                                   kurtosis=False)
+    assert {k: v for k, v in again.items() if k != "weighted"} == {k: v for k, v in base.items() if k != "weighted"}
+
+
+def test_weights_that_cannot_count_are_refused_by_name():
+    plain = opened("ideal_pulses/free.rpk")
+    with pytest.raises(ValueError, match="position_integrals_weights: no walker of the read has a positive weight"):
+        weighted_pack(plain, np.zeros(plain.n_walkers)).displacement_moments("3/100", "7/100")
+    with pytest.raises(ValueError, match="position_integrals_weights: .* not negative"):
+        weighted_pack(plain, -np.ones(plain.n_walkers)).displacement_moments("3/100", "7/100")
