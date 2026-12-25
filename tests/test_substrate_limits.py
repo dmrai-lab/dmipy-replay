@@ -7,6 +7,7 @@ limits and a limit without the physics it limits is refused by name; and
 :func:`~dmipy_replay.replay.envelope.envelope_part_of` gives the part of an envelope that follows from the spec,
 which a read beyond is refused by."""
 import dataclasses
+import hashlib
 import json
 from pathlib import Path
 
@@ -16,8 +17,9 @@ import pytest
 import dmipy_replay as dr
 from dmipy_replay.replay.container import loads_header, parse_header
 from dmipy_replay.replay.envelope import EnvelopePart, envelope_part_of
-from dmipy_replay.spec.substrate import (Domain, Limits, PoolSpec, Seeding, Sided, SpecError, SubstrateSpec,
-                                         Susceptibility, Surface, Validity, Wall, load_spec, validate)
+from dmipy_replay.spec.substrate import (Directional, Domain, Limits, PermeabilityTable, PoolSpec, Seeding,
+                                         Sided, SpecError, SubstrateSpec, Susceptibility, Surface, Validity, Wall,
+                                         load_spec, validate)
 
 DATA = Path(__file__).parent / "data"
 
@@ -45,9 +47,10 @@ def _two_wall_spec(limits):
 
 
 def _collect_specs(node, prefix, out):
-    """Every dict carrying a ``substrate_spec_version`` under ``node``, keyed by its path from ``prefix``."""
+    """Every substrate spec under ``node``, keyed by its path from ``prefix``."""
     if isinstance(node, dict):
-        if "substrate_spec_version" in node:
+        # A writer identity record carries cited hashes in place of the spec's provenance.
+        if "substrate_spec_version" in node and "cited_sha256" not in node:
             out[prefix] = node
         for k, v in node.items():
             _collect_specs(v, f"{prefix}.{k}", out)
@@ -58,7 +61,7 @@ def _collect_specs(node, prefix, out):
 
 def _embedded_specs():
     """Every substrate spec embedded in the test data: the ``substrate`` block of each pack header and each spec a
-    manifest carries."""
+    JSON fixture carries."""
     specs = {}
     for p in sorted(DATA.rglob("*.rpk")):
         with open(p, "rb") as fh:
@@ -68,8 +71,10 @@ def _embedded_specs():
             meta = loads_header(meta)
         if isinstance(meta, dict) and isinstance(meta.get("substrate"), dict):
             specs[str(p.relative_to(DATA))] = meta["substrate"]
-    for p in sorted(DATA.rglob("manifest.json")):
-        _collect_specs(loads_header(p.read_text()), str(p.relative_to(DATA)), specs)
+    for p in sorted(DATA.rglob("*.json")):
+        content = p.read_text()
+        if '"substrate_spec_version"' in content:
+            _collect_specs(loads_header(content), str(p.relative_to(DATA)), specs)
     return specs
 
 
@@ -92,6 +97,8 @@ def test_the_block_round_trips_through_the_file(tmp_path):
 def test_a_spec_without_the_block_serialises_byte_for_byte_as_before():
     specs = _embedded_specs()
     assert specs, "the test data holds no embedded spec: the test has no teeth"
+    payload = b"\n".join(SubstrateSpec.from_dict(d).to_json().encode() for d in specs.values())
+    assert hashlib.sha256(payload).hexdigest() == "033181b1308aef991b53a654fb356e707d234b79c7528081e60915bdd098a6b9"
     for name, d in specs.items():
         assert "limits" not in d, name
         out = SubstrateSpec.from_dict(d).to_dict()
@@ -100,6 +107,126 @@ def test_a_spec_without_the_block_serialises_byte_for_byte_as_before():
         assert SubstrateSpec.from_json(SubstrateSpec.from_dict(d).to_json()) == SubstrateSpec.from_dict(d), name
     plain = _spec().validate()
     assert "limits" not in plain.to_dict() and "limits" not in json.loads(plain.to_json())
+
+
+def _exchange_spec(pair, *, radii=None, table=None):
+    spec = _spec(Limits(wall_exchange_time_s=pair))
+    wall = spec.wall("membrane")
+    if radii is not None:
+        wall = dataclasses.replace(wall, surface=dataclasses.replace(wall.surface, instances={"radii": radii}))
+    wall = dataclasses.replace(wall, permeability=Directional(1e-5, 2e-5), permeability_table=table)
+    return dataclasses.replace(spec, walls=[wall], validity=Validity(0.8e-6, ["gradient", "surface", "field", "exchange"]))
+
+
+@pytest.mark.parametrize("pair", [[0.05, 0.05], {"membrane": [0.05, 0.05]}])
+def test_exchange_time_round_trips_at_inclusive_bounds(pair, tmp_path):
+    spec = _exchange_spec(pair).validate()
+    path = spec.save(tmp_path / "exchange.sub.json")
+    assert load_spec(path) == spec
+    assert spec.to_dict()["limits"]["wall_exchange_time_s"] == pair
+
+
+@pytest.mark.parametrize("pair", [1.0, [0.05], [0.05, 0.05, 0.05], [0.0, 0.05], [0.05, -1.0],
+                                  [True, 0.05], [0.05, float("inf")], [float("nan"), 0.05]])
+def test_exchange_time_requires_two_positive_finite_numbers(pair):
+    with pytest.raises(SpecError, match=r"limits\.wall_exchange_time_s"):
+        _exchange_spec(pair).validate()
+
+
+def test_exchange_time_refuses_null_in_a_spec_file(tmp_path):
+    d = _spec(Limits(max_field_T=7.0)).to_dict()
+    d["limits"]["wall_exchange_time_s"] = None
+    path = tmp_path / "exchange.sub.json"
+    path.write_text(json.dumps(d))
+    with pytest.raises(SpecError, match=r"limits\.wall_exchange_time_s"):
+        load_spec(path)
+
+
+def test_exchange_time_refuses_reversed_bounds():
+    with pytest.raises(SpecError, match=r"limits\.wall_exchange_time_s.*shortest"):
+        _exchange_spec([0.06, 0.04]).validate()
+
+
+def test_exchange_time_refuses_a_named_closed_wall():
+    pair = {"membrane": [0.04, 0.06], "closed": [0.04, 0.06]}
+    spec = _exchange_spec(pair)
+    closed = dataclasses.replace(spec.wall("membrane"), name="closed", permeability=Directional())
+    with pytest.raises(SpecError, match=r"limits\.wall_exchange_time_s.*closed"):
+        dataclasses.replace(spec, walls=spec.walls + [closed]).validate()
+    dataclasses.replace(spec, walls=spec.walls + [closed],
+                        limits=Limits(wall_exchange_time_s=[0.04, 0.06])).validate()
+
+
+def test_exchange_time_requires_a_permeable_wall():
+    with pytest.raises(SpecError, match=r"limits\.wall_exchange_time_s.*needs a permeable wall"):
+        _spec(Limits(wall_exchange_time_s=[0.04, 0.06])).validate()
+
+
+def test_exchange_time_map_names_all_and_only_permeable_walls():
+    with pytest.raises(SpecError, match=r"limits\.wall_exchange_time_s.*unknown"):
+        _exchange_spec({"unknown": [0.04, 0.06]}).validate()
+    spec = _exchange_spec({"membrane": [0.04, 0.06]})
+    sphere = Wall("sphere", Surface("sphere", center=[0.0] * 3, radius=3e-6), 1, 0,
+                  permeability=Directional(1e-5, 2e-5))
+    spec = dataclasses.replace(spec, walls=spec.walls + [sphere])
+    with pytest.raises(SpecError, match=r"limits\.wall_exchange_time_s.*does not name.*sphere"):
+        spec.validate()
+    dataclasses.replace(spec, limits=Limits(
+        wall_exchange_time_s={"membrane": [0.05, 0.05], "sphere": [0.1, 0.1]})).validate()
+
+
+def test_the_walls_of_a_spec_may_lie_outside_the_range_it_promises():
+    radii = [1e-6, 2e-6]
+    _exchange_spec([5.0, 6.0], radii=radii).validate()                       # walked faster than it is read
+    table = PermeabilityTable([0.1], [[0.0, 1e-5], [1e-5, 5e-6]], [[2e-5, 2e-5], [2e-5, 2e-5]])
+    _exchange_spec([5.0, 6.0], radii=radii, table=table).validate()          # one object closed for a while
+
+
+def test_exchange_time_requires_a_shape_with_a_known_size():
+    spec = _exchange_spec([0.04, 0.06])
+    mesh = dataclasses.replace(spec.wall("membrane"), surface=Surface("mesh", file="mesh.ply", format="ply"))
+    with pytest.raises(SpecError, match=r"limits\.wall_exchange_time_s.*mesh"):
+        dataclasses.replace(spec, walls=[mesh]).validate()
+
+
+@pytest.mark.parametrize("per_wall", [False, True])
+@pytest.mark.parametrize("column_only", [False, True])
+def test_exchange_time_range_scales_with_the_embedded_spec(per_wall, column_only):
+    pair = [0.05, 0.2]
+    table = PermeabilityTable([0.1], [[1e-5, 1e-5], [1e-5, 5e-6]], [[2e-5, 2e-5], [2e-5, 2e-5]])
+    spec = _exchange_spec({"membrane": pair} if per_wall else pair, radii=[1e-6, 2e-6], table=table).validate()
+    if column_only:
+        root = DATA / "ideal_pulses"
+        checksums = {name: sha for sha, name in (line.split() for line in (root / "SHA256SUMS").read_text().splitlines())}
+        path = root / "free.rpk"
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == checksums[path.name]
+        original = dr.ReplayPack.load(path)
+        pack = dr.ReplayPack(original.arrays, {**original.meta, "substrate": spec.to_dict()})
+    else:
+        pack = dr.ReplayPack({}, {"substrate": spec.to_dict(),
+                                  "walk_params": {"diffusivity": 2e-9, "block": {"h": 0.01}, "T_max": 0.2}})
+
+    longer = pack.at_length_scale(1.7)
+    faster = longer.at_diffusivity(2.5 * longer.diffusivity)
+    for view, clock, rate in ((longer, 1.0, 1.7), (faster, 0.4, 1.7 * 2.5)):
+        moved = view.substrate.validate()
+        wall = moved.wall("membrane")
+        bounds = moved.limits.wall_exchange_time_s
+        if per_wall:
+            bounds = bounds["membrane"]
+        assert wall.permeability.in_to_out == pytest.approx(1e-5 * rate)
+        assert wall.permeability_table.breakpoints == pytest.approx([0.1 * clock])
+        assert bounds == pytest.approx([t * clock for t in pair])
+        times = [r / (2 * kappa) for row in wall.permeability_table.in_to_out
+                 for r, kappa in zip(wall.surface.instances["radii"], row)]
+        assert [min(times), max(times)] == pytest.approx(bounds)
+        # a stated range is a promise about the reads: the walls of a view are the same with and without it
+        silent = dr.ReplayPack(pack.arrays, {**pack.meta, "substrate": dataclasses.replace(spec, limits=None).to_dict()})
+        silent = silent.at_length_scale(1.7)
+        if view is faster:
+            silent = silent.at_diffusivity(2.5 * silent.diffusivity)
+        assert silent.substrate.walls == moved.walls
+    assert pack.substrate == spec
 
 
 # ----------------------------------------------------------------------------- refused by name
