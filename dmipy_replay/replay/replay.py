@@ -1181,13 +1181,21 @@ class ReplayPack:
     @property
     def instants(self):
         """The stored instants as exact text in seconds, ready to state as a pulse's ``time_s`` or in
-        :meth:`displacement_moments`. A view at another diffusivity gives its moved times."""
+        :meth:`displacements` and :meth:`displacement_moments`. A view at another diffusivity gives its moved times."""
         return _integrals.stored_times(self)[0]
 
     @property
     def stretches(self):
         """The stored stretches as pairs of exact text in seconds, ready to state as a lobe's interval."""
         return _integrals.stored_times(self)[1]
+
+    def displacements(self, t1, t2, *, compartment=None):
+        """Every walker's displacement between two stored instants, ``(n, 3)`` in metres in the pack's own frame.
+
+        One row per walker, or per walker of ``compartment``. The array's ``plan`` states the two times and, where the
+        read contains water outside packed objects, the pack's step error of it (see
+        :func:`dmipy_replay.replay.position_integrals.displacements`). A pack without the column is refused by name."""
+        return _integrals.displacements(self, t1, t2, compartment=compartment)
 
     def displacement_moments(self, t1, t2, *, direction=None, compartment=None):
         """MSD, D(t) and K(t) between two stored instants, with a standard error for each.
