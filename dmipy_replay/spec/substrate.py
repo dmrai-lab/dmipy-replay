@@ -768,7 +768,7 @@ def _scale_permeability_for_diffusivity(spec, factor):
                     walked = float(value)
                     perm[side] = walked * factor
                     changes[f"wall_{i}.{side}"] = {"walked": walked, "replayed": perm[side]}
-        if exchange is not None and wall.get("permeability_table") is not None:
+        if isinstance(wall, dict) and wall.get("permeability_table") is not None:
             table = wall["permeability_table"]
             if "breakpoints" in table:
                 table["breakpoints"] = [t / factor for t in table["breakpoints"]]

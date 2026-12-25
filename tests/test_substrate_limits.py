@@ -237,6 +237,12 @@ def test_exchange_time_range_scales_with_the_embedded_spec(per_wall, column_only
         times = [r / (2 * kappa) for row in wall.permeability_table.in_to_out
                  for r, kappa in zip(wall.surface.instances["radii"], row)]
         assert [min(times), max(times)] == pytest.approx(bounds)
+        # a stated range is a promise about the reads: the walls of a view are the same with and without it
+        silent = dr.ReplayPack(pack.arrays, {**pack.meta, "substrate": dataclasses.replace(spec, limits=None).to_dict()})
+        silent = silent.at_length_scale(1.7)
+        if view is faster:
+            silent = silent.at_diffusivity(2.5 * silent.diffusivity)
+        assert silent.substrate.walls == moved.walls
     assert pack.substrate == spec
 
 
