@@ -546,6 +546,32 @@ def stored_times(pack):
             tuple((_text(e["left"]), _text(e["right"])) for e in entries if e["kind"] == "stretch"))
 
 
+def summarise_moments(q2, q4, dt):
+    """The moments dictionary of :func:`displacement_moments` from each direction's per-walker squared and fourth-power
+    displacements (``q2``, ``q4``: lists over the directions of ``(n,)`` arrays) and the separation ``dt`` in seconds:
+    the mean squared displacement and D(t) with their errors, K and its error by the delta method on the ratio of
+    means (the influence value of each walker, averaged over the directions)."""
+    n = q2[0].shape[0]
+    m2 = np.array([np.mean(x) for x in q2])
+    m4 = np.array([np.mean(x) for x in q4])
+    if np.any(m2 <= 0):
+        raise ValueError("position_integrals_moments_degenerate: the mean squared displacement is zero, "
+                         "so D(t) and K(t) are undefined")
+    msd = float(m2.mean())
+    kurt = float((m4 / m2 ** 2 - 3.0).mean())
+    if n >= 2:
+        msd_infl = np.mean(q2, axis=0) - msd
+        msd_se = float(np.std(msd_infl, ddof=1) / np.sqrt(n))
+        k_infl = np.mean([(q4[i] - m4[i]) / m2[i] ** 2 - 2 * m4[i] * (q2[i] - m2[i]) / m2[i] ** 3
+                          for i in range(len(q2))], axis=0)
+        k_se = float(np.std(k_infl, ddof=1) / np.sqrt(n))
+    else:
+        msd_se = k_se = float("nan")
+    dt = float(dt)
+    return {"msd": msd, "msd_se": msd_se, "D": msd / (2.0 * abs(dt)), "D_se": msd_se / (2.0 * abs(dt)),
+            "K": kurt, "K_se": k_se, "dt_s": dt}
+
+
 def displacement_moments(pack, t1, t2, *, direction=None, compartment=None):
     """MSD, D(t) and K(t) between two stored instants, with a standard error for each.
 
@@ -592,30 +618,9 @@ def displacement_moments(pack, t1, t2, *, direction=None, compartment=None):
         axes = [delta @ u]
     else:
         axes = [delta[:, i] for i in range(3)]
-    m2 = np.array([np.mean(x ** 2) for x in axes])
-    m4 = np.array([np.mean(x ** 4) for x in axes])
-    if np.any(m2 <= 0):
-        raise ValueError("position_integrals_moments_degenerate: the mean squared displacement is zero, "
-                         "so D(t) and K(t) are undefined")
-    msd = float(m2.mean())
-    dt = float(b - a)
-    kurt = float((m4 / m2 ** 2 - 3.0).mean())
-    if n >= 2:
-        msd_infl = np.mean([x ** 2 for x in axes], axis=0) - msd
-        msd_se = float(np.std(msd_infl, ddof=1) / np.sqrt(n))
-        k_infl = np.mean([(x ** 4 - m4[i]) / m2[i] ** 2 - 2 * m4[i] * (x ** 2 - m2[i]) / m2[i] ** 3
-                          for i, x in enumerate(axes)], axis=0)
-        k_se = float(np.std(k_infl, ddof=1) / np.sqrt(n))
-    else:
-        msd_se = k_se = float("nan")
-    result = {
-        "msd": msd, "msd_se": msd_se,
-        "D": msd / (2.0 * abs(dt)), "D_se": msd_se / (2.0 * abs(dt)),
-        "K": kurt, "K_se": k_se,
-        "dt_s": dt, "n_walkers": int(n),
-        "t1_s": _text(a), "t2_s": _text(b),
-        "direction": None if u is None else [float(x) for x in u],
-    }
+    result = summarise_moments([x ** 2 for x in axes], [x ** 4 for x in axes], float(b - a))
+    result.update({"n_walkers": int(n), "t1_s": _text(a), "t2_s": _text(b),
+                   "direction": None if u is None else [float(x) for x in u], "source": "column"})
     carried = exterior_step_error(pack, compartment)
     if carried is not None:
         result["exterior_step_error"] = carried

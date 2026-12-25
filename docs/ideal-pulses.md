@@ -130,6 +130,42 @@ walker's influence value `(d⁴ - <d⁴>)/<d²>² - 2<d⁴>(d² - <d²>)/<d²>³
 two times are never treated as independent. On free water K answers 0; in a sphere at long
 times it answers -3/7.
 
+## D(t) and K(t) from the stored bands
+
+A pack that stores no column of exact positions, or not the instants asked for, answers `displacement_moments` from its
+position bands (`m["source"] == "bands"`; where the column holds both instants it is read as it is, adds no term and says
+`"column"`). Times are seconds from the start of the window, exact text or numbers, and any two inside the window serve:
+
+```python
+m = pack.displacement_moments("0", "1/100", direction=[1, 0, 0])
+m["msd"], m["msd_se"], m["D"], m["K"], m["K_se"]
+m["added_msd"], m["added_share"]       # the term the bands above K add, in m^2, and its share of the msd
+m["per_direction"]                     # per direction: a, a_fit, a_fit_se, a_wall, a_gap, a_source, a_over_sqrt_k
+```
+
+The position read from `K` bands lacks the bands above them, so `<dx^2>` is low (a few per cent at 1 ms and a fifth at 0.2 ms in
+pores of 5 to 20 um, about a quarter in a 2 um cylinder). Band `k` has the variance `L_k 2 D T^2 / (k pi)^2`; free water has
+`L = 1` and a wall lowers it by `a / sqrt(k)`. `a` is read two ways: from the wall where the spec declares it, `a = (S / n V)
+sqrt(D T / 2 pi)` with `S / n V` equal to `1 / R` for a direction across a cylinder (scaled by the share of the direction across
+the axis) and for a sphere; and fitted on the stored bands `K/2 .. K` after the rounding of the stored numbers (`s^2 / 12`)
+is taken out. The wall's `a` is used where there is one and the fit is the check (`a_gap`); elsewhere (no spec, the pool outside
+its wall, several instances, a permeable wall, a plane, whose side the spec does not state) the fit is used. The variance of
+the bands above `K` is added to the difference of the two positions as an independent Gaussian term `v`: `<dx^2>` gains `v`
+and `<dx^4>` gains `6 <dx^2> v + 3 v^2`. The error of a difference between two times counts each walker once, as for the column.
+
+Measured against the closed forms on walks made small (4000 walkers, reflecting walls, 64 stored bands cut to 16, 32 and 64):
+the mean squared displacement with the term is within three standard errors at every time from 0.025 to 0.75 of the window for the
+sphere (factor 3), the cylinder across (factor 2) and the slab (planes, factor 1), where the bands alone are 4 to 30 standard errors
+low early on. The fourth moment with the term reaches the long-time kurtosis (-3/7, -1/2, -3/5) within three standard errors
+while the term is at most about 6 % of `<dx^2>`; at 11 % of it the sphere's kurtosis is 3.3 standard errors high, as the
+missing bands are not independent of the position near a wall.
+
+Refusals by name: `band_moments_wall_near` where `a / sqrt(K)` (the wall's or the fitted, the larger) is above `max_a_over_sqrt_k`
+(0.3: it costs up to 1.3 % of `<dx^2>` from 1 ms there, and at 0.54 the read is up to 3 % low from 1 ms on and up to 10 % off
+before); `band_moments_kurtosis_term` where the term is above 6 % of `<dx^2>` (ask `kurtosis=False` for D(t) alone: `K` and
+`K_se` are then `None`); `band_moments_compartment` (the walkers read must hold one pool), `band_moments_windows` (one window),
+`band_moments_bands` (at least 8 bands), `band_moments_time`, `band_moments_axes`, `band_moments_diffusivity`.
+
 ## Water outside packed objects
 
 A pack may declare water outside packed objects — the record's `exterior_pools` lists the
