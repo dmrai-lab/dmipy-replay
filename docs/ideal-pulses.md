@@ -51,6 +51,7 @@ wave = {
 }
 S = pack.replay(wave)                     # magnitude; complex_signal=True keeps the phase
 S.plan["position_source"]                 # "position_integrals"
+S.se                                     # one complex-signal standard error
 ```
 
 Any number of pulses may stand in one sequence while their moments sum to zero. A
@@ -60,6 +61,12 @@ without either it is refused by name. A finite lobe reads the stretches its inte
 covers instead: declare `"pulse_shape": "square"` with `intervals_s` and
 `gradients_t_per_m`, and the two kinds may stand in one dict. On free water the pair
 above answers `exp(-b D)` with `b = q² Δt`.
+
+Pass a list of waveform dicts to read a curve. The signal and `S.se` have one entry
+per dict, in input order, and `S.plan` holds the corresponding plans. The standard
+error combines variation in the real and imaginary signals, even for a magnitude read.
+It uses the same walker weights and pool selection as the signal. Select a pool by
+its name or id with `compartment`. An unknown pool reports the available pools.
 
 ## Plan one walk
 
