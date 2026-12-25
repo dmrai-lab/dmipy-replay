@@ -108,7 +108,15 @@ A replay chooses the fewest position bands and field modes whose estimated trunc
 target of `tol` (0.25 by default) times the pack's Monte-Carlo floor. Before decoding any band, `pack.plan(seq)`
 reports the counts, the error estimate, the variance sources and the bytes to read. A replay result carries that plan
 as `S.plan`. Pass `K=` or `modes=` to read a stated depth. For comparisons with exact solutions, use `tol=None`
-without explicit count limits to read every stored band and mode. A prefix read is bit for bit the full decode cut at
+without explicit count limits to read every stored band and mode.
+
+**For weak gradients, or when you estimate a diffusivity, pass `tol=None`.** The planning target is a fraction of the
+pack's Monte-Carlo floor and does not know how precise your read is. With a weak gradient the walkers' signals hardly
+differ, so the read can be more precise than the target. Leaving bands out removes motion, so the signal then comes
+out slightly too high, always in the same direction. On a pack of 122,880 walkers at b = 0.04 ms/µm² it was 0.0001 to
+0.0007 too high, which makes a diffusivity taken from it about 0.3 to 1.1 % too low.
+
+A prefix read is bit for bit the full decode cut at
 the same depth, and each tensor selection is decoded once per pack and held
 (`pack.decode_budget`, `pack.release_decoded()`).
 
