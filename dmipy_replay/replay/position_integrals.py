@@ -622,6 +622,45 @@ def _summarise_weighted(q2, q4, dt, w):
             "K": kurt, "K_se": k_se, "dt_s": dt}
 
 
+def displacements(pack, t1, t2, *, compartment=None):
+    """Every walker's displacement from the stored instant ``t1`` to ``t2``: ``(n, 3)`` float64 metres, in the pack's own frame.
+
+    One row per walker in the pack's order, or per walker of ``compartment`` (one water by pool id or name, or a
+    boolean walker mask). The rows are not weighted: a histogram of them counts each walker by ``pack.spin_weights``
+    (the same mask applied) where a pack weighs its walkers unequally. :func:`displacement_moments` averages these rows.
+
+    The array carries :attr:`plan`: ``t1_s`` and ``t2_s`` as exact text, ``dt_s`` and ``n_walkers``, and
+    ``exterior_step_error``, the pack's stated step error of the water outside packed objects, where the read contains it.
+    """
+    from .planning import Planned
+
+    if FEATURE not in pack.meta.get("requires", []):
+        raise ValueError("position_integrals_missing: displacements read the stored instants; this pack has no such column")
+    record = _record_of(pack)
+    entries = _entries(record)
+    anchor_index, _ = _anchor_index(record, entries)
+    a = _time(t1, "t1")
+    b = _time(t2, "t2")
+    if a == b:
+        raise ValueError("position_integrals_moments: the two instants must differ")
+    ea = _instant_entry(entries, anchor_index, a)
+    eb = _instant_entry(entries, anchor_index, b)
+    d_a = _decode(pack, record, ea)
+    d_b = _decode(pack, record, eb)
+    delta = d_b - d_a
+    if compartment is not None:
+        mask = _compartment_mask(pack, record, compartment)
+        if not mask.any():
+            raise ValueError("position_integrals: the requested compartment has no walkers")
+        delta = delta[mask]
+    result = delta.view(Planned)
+    result.plan = {"t1_s": _text(a), "t2_s": _text(b), "dt_s": float(b - a), "n_walkers": int(delta.shape[0])}
+    carried = exterior_step_error(pack, compartment)
+    if carried is not None:
+        result.plan["exterior_step_error"] = carried
+    return result
+
+
 def displacement_moments(pack, t1, t2, *, direction=None, compartment=None):
     """MSD, D(t) and K(t) between two stored instants, with a standard error for each.
 
@@ -642,27 +681,9 @@ def displacement_moments(pack, t1, t2, *, direction=None, compartment=None):
     the weighted walker estimate, and a walker of weight zero does not count (``n_walkers`` counts the others). Walkers
     that weigh alike read exactly as the plain means and counts.
     """
-    if FEATURE not in pack.meta.get("requires", []):
-        raise ValueError("position_integrals_missing: displacement moments read the stored instants; "
-                         "this pack has no such column")
-    record = _record_of(pack)
-    entries = _entries(record)
-    anchor_index, _ = _anchor_index(record, entries)
-    a = _time(t1, "t1")
-    b = _time(t2, "t2")
-    if a == b:
-        raise ValueError("position_integrals_moments: the two instants must differ")
-    ea = _instant_entry(entries, anchor_index, a)
-    eb = _instant_entry(entries, anchor_index, b)
-    d_a = _decode(pack, record, ea)
-    d_b = _decode(pack, record, eb)
-    delta = d_b - d_a
-    if compartment is not None:
-        mask = _compartment_mask(pack, record, compartment)
-        if not mask.any():
-            raise ValueError("position_integrals: the requested compartment has no walkers")
-        delta = delta[mask]
-    keep, weights = counted_weights(pack, mask if compartment is not None else None)
+    read = displacements(pack, t1, t2, compartment=compartment)
+    delta, plan = np.asarray(read), read.plan
+    keep, weights = counted_weights(pack, None if compartment is None else _compartment_mask(pack, _record_of(pack), compartment))
     delta = delta[keep]
     n = delta.shape[0]
     u = None
@@ -674,12 +695,11 @@ def displacement_moments(pack, t1, t2, *, direction=None, compartment=None):
         axes = [delta @ u]
     else:
         axes = [delta[:, i] for i in range(3)]
-    result = summarise_moments([x ** 2 for x in axes], [x ** 4 for x in axes], float(b - a), weights)
-    result.update({"n_walkers": int(n), "t1_s": _text(a), "t2_s": _text(b),
+    result = summarise_moments([x ** 2 for x in axes], [x ** 4 for x in axes], plan["dt_s"], weights)
+    result.update({"n_walkers": int(n), "t1_s": plan["t1_s"], "t2_s": plan["t2_s"],
                    "direction": None if u is None else [float(x) for x in u], "source": "column"})
-    carried = exterior_step_error(pack, compartment)
-    if carried is not None:
-        result["exterior_step_error"] = carried
+    if "exterior_step_error" in plan:
+        result["exterior_step_error"] = plan["exterior_step_error"]
     return result
 
 
