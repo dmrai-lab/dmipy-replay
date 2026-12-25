@@ -301,13 +301,23 @@ def start_positions(pack):
 
 
 def _compartment_mask(pack, record, compartment):
-    """The walker mask of one water: a pool id against the label column, or a boolean mask."""
+    """The walker mask of one water, selected by pool id or name, or a boolean mask."""
     labels = np.asarray(pack.arrays[record["pool_at_start"]])
     if isinstance(compartment, np.ndarray) and compartment.dtype == bool:
         if compartment.shape != labels.shape:
             raise ValueError("position_integrals: a compartment mask must hold one bool per walker")
         return compartment
-    return labels == compartment
+    substrate = pack.meta.get("substrate") or {}
+    pools = substrate.get("pools")
+    if pools is None:
+        # Older packs without a pool table can still select the ids in their label column.
+        pools = [{"id": int(label)} for label in np.unique(labels)]
+    if np.isscalar(compartment):
+        for pool in pools:
+            if compartment == pool["id"] or compartment == pool.get("name"):
+                return labels == pool["id"]
+    available = ", ".join(f"{p['name']!r} ({p['id']})" if "name" in p else str(p["id"]) for p in pools)
+    raise ValueError(f"position_integrals: unknown compartment {compartment!r}; available pools: [{available}]")
 
 
 def exterior_step_error(pack, compartment):
@@ -501,9 +511,9 @@ def walker_signals(pack, waveform, *, orientation, compartment):
                              + " and ".join(missing) + " to recover the absolute anchor position")
         x_anchor = start - _decode(pack, record, zero_entry)
         phase += x_anchor @ moment
-    w = np.ones(n_w, dtype=np.float64)
+    w = np.asarray(pack.spin_weights, dtype=np.float64)
     if compartment is not None:
-        w *= _compartment_mask(pack, record, compartment)
+        w = np.where(_compartment_mask(pack, record, compartment), w, 0.0)
     return w, w, np.exp(1j * phase[:, None])
 
 
@@ -552,7 +562,7 @@ def displacement_moments(pack, t1, t2, *, direction=None, compartment=None):
     The difference is formed **per walker, before averaging**, so each standard error counts
     each walker once. ``direction`` projects the per-walker difference onto a unit vector of the pack's own frame;
     with no direction the three axes are read as three directions and their moments
-    averaged. ``compartment`` restricts the read to one water (the record's label column).
+    averaged. ``compartment`` selects one water by pool id or name, or takes a boolean walker mask.
 
     K is a ratio, ``<d^4> / <d^2>^2 - 3``; its standard error is formed by the delta method
     on the ratio of means, from each walker's influence value
@@ -770,7 +780,7 @@ def walker_prefix(pack, start, stop):
     coded = {name for e in entries for name in (e["raw"]["stream"], e["raw"]["chunks"]) if name is not None}
     if only(pack.meta):
         arrays = {}
-        columns = {record["pool_at_start"], record["pool_at_instants"], record.get("start_position")}
+        columns = {record["pool_at_start"], record["pool_at_instants"], record.get("start_position"), "spin_weights"}
         for name, value in pack.arrays.items():
             if name.split("/")[-1] in columns:
                 arrays[name] = np.asarray(value)[start:stop]

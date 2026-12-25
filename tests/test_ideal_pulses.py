@@ -125,6 +125,123 @@ def entry_index(meta, kind, left, right=None):
 
 # ---------------------------------------------------------------- signal, closed forms
 
+def test_position_integral_se_uses_only_the_selected_walkers():
+    pack = opened("free")
+    wave = pair("3/100", "7/100", [2e5, 0.0, 0.0])
+    d1 = decode_entry(pack, entry_index(pack.meta, "instant", "3/100"))
+    d2 = decode_entry(pack, entry_index(pack.meta, "instant", "7/100"))
+    phase = d1 @ np.array([2e5, 0.0, 0.0])
+    phase += d2 @ np.array([-2e5, 0.0, 0.0])
+    rows = np.exp(1j * phase[:, None])
+    labels = pack.arrays["comp_static"]
+    for compartment, mask in ((1, labels == 1), (None, np.ones_like(labels, dtype=bool)),
+                              (labels == 0, labels == 0)):
+        read = pack.replay(wave, compartment=compartment, complex_signal=True)
+        expected = (mask[:, None] * rows).sum(axis=0) / mask.sum()
+        assert read.tobytes() == expected.tobytes()
+        np.testing.assert_allclose(read.se, rows[mask].std(axis=0, ddof=1) / np.sqrt(mask.sum()), rtol=2e-15)
+
+
+def test_position_integral_se_tracks_200_free_walks():
+    module = maker()
+    template = opened("free")
+    meta = copy.deepcopy(template.meta)
+    record = meta["walk_params"]["position_integrals"]
+    anchor, end = "1/50", "3/100"
+    anchor_entry = next(item for item in record["entries"] if item["zero"])
+    declared = module._declare([("instant", Fraction(anchor), None), ("instant", Fraction(end), None)])
+    n, repetitions = 4096, 200
+    meta["walk_params"]["n_walkers"] = n
+    record["start_position"] = None
+    wave = pair(anchor, end, [3e5, 0.0, 0.0])
+    rng = np.random.default_rng(20261)
+    sigma = np.sqrt(2 * D0 * float(Fraction(end) - Fraction(anchor)))
+    signals, errors, real_errors = [], [], []
+    for seed in range(repetitions):
+        # A free walk between two instants is exactly one 3D Gaussian increment.
+        delta = rng.normal(0.0, sigma, size=(n, 3))
+        item, arrays = module._entry_meta(declared[1], delta, anchor, seed)
+        record["entries"] = [anchor_entry, item]
+        meta["compression"]["channels"]["position_integrals"] = copy.deepcopy(record)
+        arrays["comp_static"] = np.zeros(n, dtype=np.int8)
+        pack = ReplayPack(arrays, meta)
+        read = pack.replay(wave, complex_signal=True)
+        _, _, rows = pack.walker_signals(wave)
+        real_se = rows.real.std(ddof=1) / np.sqrt(n)
+        imag_se = rows.imag.std(ddof=1) / np.sqrt(n)
+        assert read.se[0] == pytest.approx(np.hypot(real_se, imag_se), rel=2e-15)
+        signals.append(read[0])
+        errors.append(read.se[0])
+        real_errors.append(real_se)
+    assert np.std(signals, ddof=1) == pytest.approx(np.mean(errors), rel=0.1)
+    assert np.std(np.real(signals), ddof=1) == pytest.approx(np.mean(real_errors), rel=0.1)
+
+
+@pytest.mark.parametrize("complex_signal", [False, True])
+def test_position_integral_batch_matches_single_reads(complex_signal):
+    pack = opened("free")
+    waves = [
+        pair("3/100", "7/100", [5e4, 0.0, 0.0]),
+        lobes([[0.03, 0.05], [0.05, 0.07]], [[0.02, 0, 0], [-0.02, 0, 0]]),
+        pair("1/100", "3/100", [0.0, 0.0, 9e4]),
+    ]
+    opts = dict(compartment=1, complex_signal=complex_signal)
+    singles = [pack.replay(wave, **opts) for wave in waves]
+    batch = pack.replay(waves, **opts)
+    assert batch.tobytes() == np.concatenate(singles).tobytes()
+    assert batch.se.tobytes() == np.concatenate([r.se for r in singles]).tobytes()
+    assert batch.plan == tuple(r.plan for r in singles)
+    empty = pack.replay([], **opts)
+    assert empty.shape == empty.se.shape == (0,)
+    assert empty.dtype == batch.dtype
+
+
+def test_position_integral_pool_selection_by_name_or_id():
+    pack = opened("free")
+    wave = pair("3/100", "7/100", [5e4, 0.0, 0.0])
+    named = pack.replay(wave, compartment="intra", complex_signal=True)
+    numbered = pack.replay(wave, compartment=1, complex_signal=True)
+    assert named.tobytes() == numbered.tobytes()
+    assert named.se.tobytes() == numbered.se.tobytes()
+    assert (pack.displacement_moments("3/100", "7/100", compartment="intra")
+            == pack.displacement_moments("3/100", "7/100", compartment=1))
+    empty = pack.walkers(0, 1)
+    for compartment in ("intra", 1):
+        with pytest.raises(ValueError, match="no walkers"):
+            empty.replay(wave, compartment=compartment)
+    assert np.isnan(empty.replay(wave, compartment="extra").se[0])
+
+
+@pytest.mark.parametrize("compartment", ["axon", 7])
+def test_position_integral_unknown_pool_lists_available_pools(compartment):
+    pack = opened("free")
+    wave = pair("3/100", "7/100", [5e4, 0.0, 0.0])
+    with pytest.raises(ValueError, match=rf"unknown compartment {compartment!r}.*extra.*0.*intra.*1"):
+        pack.replay(wave, compartment=compartment)
+
+
+@pytest.mark.parametrize("compartment", [None, 1])
+def test_position_integral_se_respects_spin_weights(compartment):
+    plain = opened("free")
+    wave = pair("3/100", "7/100", [2e5, 0.0, 0.0])
+    weights = np.linspace(0.2, 4.0, plain.n_walkers, dtype=np.float32)
+    weights[::3] = 0.0
+    weighted = ReplayPack(dict(plain.arrays, spin_weights=weights), plain.meta)
+    start, stop = 5, plain.n_walkers - 7
+    for pack, expected_weights in ((weighted, weights), (weighted.walkers(start, stop), weights[start:stop])):
+        keep = expected_weights > 0
+        if compartment is not None:
+            keep &= pack.arrays["comp_static"] == compartment
+        _, _, rows = pack.walker_signals(wave)
+        weights_read = expected_weights[keep].astype(np.float64)
+        factors = rows[keep, 0]
+        mean = np.average(factors, weights=weights_read)
+        residual = weights_read * (factors - mean)
+        expected_se = residual.std(ddof=1) * np.sqrt(keep.sum()) / weights_read.sum()
+        read = pack.replay(wave, compartment=compartment, complex_signal=True)
+        assert read[0] == pytest.approx(mean, abs=1e-15)
+        assert read.se[0] == pytest.approx(expected_se, rel=2e-15)
+
 def test_free_signal_matches_exp_minus_bD():
     pack = opened("free")
     for t1, t2 in (("1/100", "3/100"), ("3/100", "7/100"), ("1/50", "1/20")):
@@ -792,7 +909,9 @@ def test_both_pack_square_lobes_read_from_the_column():
                          ([0.03, 0.0, 0.0], [-0.03, 0.0, 0.0])):
         phase += GAMMA * (decode_entry(pack, entry_index(pack.meta, "stretch", a, b))
                           @ np.asarray(g, np.float64))
-    np.testing.assert_allclose(S[0], np.exp(1j * phase).mean(), rtol=0, atol=1e-12)
+    rows = np.exp(1j * phase)
+    np.testing.assert_allclose(S[0], rows.mean(), rtol=0, atol=1e-12)
+    assert S.se[0] == pytest.approx(rows.std(ddof=1) / np.sqrt(pack.n_walkers), rel=2e-15)
 
 
 def test_both_pack_finite_pair_read_from_the_bands():

@@ -1359,6 +1359,8 @@ class ReplayPack:
         returning a plausible number.
 
         ``compartment`` restricts the ensemble mean to one pool id (or a boolean walker mask).
+        For stored position integrals it also accepts a pool name. A list of idealised
+        waveform dicts returns one signal and its complex standard error per dict.
 
         **The bound pool.** A pack that carries the C1 ``bound`` occupancy column (RPK.md 5.3) is read with the joint
         occupancy ``f_bound = b``, ``f_g = (1 - b) [comp = g]``: the rate of a walker is ``R(t) = sum_c f_c(t) R_c``, exact
@@ -1379,7 +1381,17 @@ class ReplayPack:
             raise ValueError("axial_diffusion='free' refuses the bound-pool arguments T2_b, T1_b and delta_omega_b: "
                              "bound water does not move along the fibre, and how long it stays bound depends on "
                              "the walk across it")
+        if isinstance(waveform, list) and all(isinstance(wave, dict) for wave in waveform):
+            parts = [self.replay(wave, tissue=tissue, scanner=scanner, orientation=orientation,
+                                 compartment=compartment, complex_signal=complex_signal, tol=tol, K=K, modes=modes,
+                                 T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b, estimator=estimator,
+                                 axial_diffusion=axial_diffusion) for wave in waveform]
+            dtype = np.complex128 if complex_signal else np.float64
+            return planned(np.asarray([p[0] for p in parts], dtype=dtype), tuple(p.plan for p in parts),
+                           se=np.asarray([p.se[0] for p in parts]))
         if isinstance(waveform, dict) and "pulse_shape" in waveform:
+            from .orbit import walker_estimate
+
             if estimator not in ("auto", "naive") or axial_diffusion:
                 raise ValueError(f"position_integral_estimator: an idealised sequence is read walker by walker along the "
                                  f"stated directions; estimator={estimator!r} with axial_diffusion={axial_diffusion!r} "
@@ -1396,7 +1408,8 @@ class ReplayPack:
             carried = _integrals.exterior_step_error(self, compartment)
             if carried is not None:
                 source_plan["exterior_step_error"] = carried
-            return planned(signal if complex_signal else np.abs(signal), source_plan)
+            se = walker_estimate(w, ew, rows).se
+            return planned(signal if complex_signal else np.abs(signal), source_plan, se=se)
         if _integrals.only(self.meta):
             raise ValueError("position_integral_lobe_shape: allowed shape is square; this pack stores no sine bands")
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
