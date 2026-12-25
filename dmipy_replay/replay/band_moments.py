@@ -17,6 +17,10 @@ declares the wall, ``a`` is the wall's and the fit is the check; the gap between
 of the bands above ``K`` is then added to the difference of the two positions, as an independent Gaussian term of
 variance ``v``: ``<dx^2>`` gains ``v`` and ``<dx^4>`` gains ``6 <dx^2> v + 3 v^2``.
 
+That term adds nothing to the fourth cumulant. Near a wall the missing bands are neither Gaussian nor independent, so K
+with the term is too weak and K of the stored part alone is too strong. K is the middle of the two and ``K_model_error``
+half their distance; ``K_se`` is the scatter of the walkers alone.
+
 The law holds when ``a / sqrt(K)`` is small. Above :data:`A_OVER_SQRT_K_LIMIT` (by the wall's ``a`` or the fitted one) the
 read is refused by name (``band_moments_wall_near``): neither value is then trustworthy. An exact position, a pack that
 stores the asked instants in its column, is read as it is and adds no term (:mod:`dmipy_replay.replay.position_integrals`).
@@ -31,10 +35,8 @@ from dmipy_replay.replay.position_integrals import _text, _time, summarise_momen
 #: The largest ``a / sqrt(K)`` at which the law is served: by the measured cylinders it costs up to 1.3 % of ``<dx^2>`` from
 #: 1 ms at 0.3, and at 0.54 the read is up to 3 % low from 1 ms on and up to 10 % off before.
 A_OVER_SQRT_K_LIMIT = 0.3
-#: The largest share of ``<dx^2>`` that the added term may be where K(t) is served with it. Measured against the closed
-#: long-time kurtosis of reflecting walks (sphere, cylinder, slab) the Gaussian, independent addition is within three standard
-#: errors up to a share of about 6 % and is not at 11 % (K up by 0.1, 3.3 standard errors): the missing bands are not independent
-#: of the position near a wall. Above the limit the read is refused by name (``band_moments_kurtosis_term``) unless ``kurtosis=False``.
+#: The largest share of ``<dx^2>`` that the added term may be where K(t) is served: ``K_model_error`` is then about 0.06 of
+#: ``K``. Above the limit the read is refused by name (``band_moments_kurtosis_term``) unless ``kurtosis=False``.
 KURTOSIS_SHARE_LIMIT = 0.06
 #: The fit is over the stored bands ``K/2 .. K``.
 FIT_FROM = 0.5
@@ -144,7 +146,8 @@ def band_moments(pack, t1, t2, *, direction=None, compartment=None, max_a_over_s
 
     Same result as :func:`dmipy_replay.replay.position_integrals.displacement_moments` (``source`` is ``"bands"``), with
     ``msd_stored`` and ``added_msd`` (the variance added to ``<dx^2>``, in m^2, averaged over the directions read) and
-    ``added_share`` (``added_msd / msd``), ``added_msd_se`` (from the fit of ``a``; zero where ``a`` is the wall's),
+    ``added_share`` (``added_msd / msd``), ``K_model_error`` (half the distance between K with and without the term;
+    K is their middle), ``added_msd_se`` (from the fit of ``a``; zero where ``a`` is the wall's),
     and ``a``, ``a_fit``, ``a_fit_se``, ``a_wall`` (``None`` where the spec does not declare the wall), ``a_gap`` (relative
     gap between the fit and the wall), ``a_over_sqrt_k`` and ``a_source`` per direction read (a list). ``direction``
     is a unit vector of the pack's frame; none reads the three axes and averages their moments. ``compartment`` is a pool
@@ -226,7 +229,7 @@ def band_moments(pack, t1, t2, *, direction=None, compartment=None, max_a_over_s
 
     n = int(keep.sum())
     S, tau = _compression.bridge_basis([ta, tb], K, T)                                   # (K, 2), (2,)
-    q2, q4, per = [], [], []
+    q2, q4, stored2, stored4, per = [], [], [], [], []
     for u in dirs:
         c = coeffs @ u                                                                   # (n, K + 2)
         rounding = _rounding_variance(arrays, n_w, u, container)[mask][keep]
@@ -241,6 +244,8 @@ def band_moments(pack, t1, t2, *, direction=None, compartment=None, max_a_over_s
         v = missing_variance(a_use, K, T, D, ta, tb)
         v_se = 0.0 if a_wall is not None else abs(missing_variance(a_use + a_se, K, T, D, ta, tb) - v)
         d = (c[:, 1] * (tau[1] - tau[0])) + (c[:, 2:] @ (S[:, 1] - S[:, 0]))             # the stored part of x(t2) - x(t1)
+        stored2.append(d ** 2)
+        stored4.append(d ** 4)
         q2.append(d ** 2 + v)
         q4.append(d ** 4 + 6.0 * d ** 2 * v + 3.0 * v ** 2)
         per.append({"a": float(a_use), "a_fit": a_fit, "a_fit_se": a_se, "a_wall": a_wall, "wall_kind": kind,
@@ -253,9 +258,13 @@ def band_moments(pack, t1, t2, *, direction=None, compartment=None, max_a_over_s
     if added / result["msd"] > KURTOSIS_SHARE_LIMIT:
         if kurtosis:
             _refuse("band_moments_kurtosis_term", f"the added term is {added / result['msd']:.1%} of <dx^2>, above "
-                    f"{KURTOSIS_SHARE_LIMIT:.0%}: K with an independent Gaussian term is not shown to hold there; ask "
+                    f"{KURTOSIS_SHARE_LIMIT:.0%}: K with and without the term lie too far apart there; ask "
                     f"kurtosis=False for D(t) alone, or read later times")
-        result["K"] = result["K_se"] = None
+        result["K"] = result["K_se"] = result["K_model_error"] = None
+    else:
+        stored = summarise_moments(stored2, stored4, tb - ta, weights)
+        result.update(K=(result["K"] + stored["K"]) / 2, K_se=(result["K_se"] + stored["K_se"]) / 2,
+                      K_model_error=abs(stored["K"] - result["K"]) / 2)
     result.update({
         "n_walkers": n, "t1_s": _text(a_t), "t2_s": _text(b_t),
         "direction": None if u_report is None else [float(x) for x in u_report], "source": "bands",

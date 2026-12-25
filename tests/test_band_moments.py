@@ -169,7 +169,7 @@ def test_kurtosis_is_refused_where_the_term_is_large_and_can_be_left_out():
     with pytest.raises(ValueError, match=r"band_moments_kurtosis_term: the added term is [0-9.]+% of <dx\^2>"):
         pack.displacement_moments("0", "1/1000", direction=[1, 0, 0])
     m = pack.displacement_moments("0", "1/1000", direction=[1, 0, 0], kurtosis=False)
-    assert m["K"] is None and m["K_se"] is None and m["msd"] > 0
+    assert m["K"] is None and m["K_se"] is None and m["K_model_error"] is None and m["msd"] > 0
 
 
 def test_times_pools_windows_and_few_bands_are_refused_by_name():
@@ -284,8 +284,48 @@ def test_kurtosis_with_the_term_matches_the_long_time_limit(walks, kind):
             continue
         served += 1
         assert m["added_share"] <= bm.KURTOSIS_SHARE_LIMIT
-        assert abs(z_of(m["K"], LONG_TIME_KURTOSIS[kind], m["K_se"])) < 3, (kind, t)
+        assert abs(m["K"] - LONG_TIME_KURTOSIS[kind]) < 3 * m["K_se"] + m["K_model_error"], (kind, t)
     assert served >= 1
+
+
+def kurtosis_parts(x):
+    """K of the displacements ``x`` ``(n,)`` and each walker's influence on it."""
+    q2, q4 = x ** 2, x ** 4
+    m2, m4 = q2.mean(), q4.mean()
+    return m4 / m2 ** 2 - 3, (q4 - m4) / m2 ** 2 - 2 * m4 * (q2 - m2) / m2 ** 3
+
+
+@pytest.mark.parametrize("kind, axes", [("sphere", 3), ("cylinder", 2)])
+def test_the_true_kurtosis_lies_between_its_values_with_and_without_the_term(kind, axes):
+    T, D, n = WALK["T"], WALK["D"], 40_000
+    C, middle = walk_bands(kind, 1.0, D, T, n, 48, steps=1000, seed=41, chunk=100, at=500)
+    pack = fake_pack(C, T, D, spec_of(kind, 1.0))
+    S, tau = bridge_basis([0.0, 1.0], 48, T)
+    below, above, read = [], [], []
+    for i in range(axes):
+        m = bm.band_moments(pack, "0", "1", direction=np.eye(3)[i], max_a_over_sqrt_k=1.0)
+        shrink = (1 - m["added_share"]) ** 2
+        without, u = kurtosis_parts(C[:, 1, i] * tau[1] + C[:, 2:, i] @ S[:, 1])
+        true, w = kurtosis_parts(middle[:, i] - C[:, 0, i])
+        assert m["K"] == pytest.approx(without * (1 + shrink) / 2)
+        assert m["K_model_error"] == pytest.approx(-without * (1 - shrink) / 2)
+        assert abs(m["K"] - LONG_TIME_KURTOSIS[kind]) < 3 * m["K_se"] + m["K_model_error"]
+        below.append((without - true, u - w))
+        above.append((without * shrink - true, shrink * u - w))
+        read.append((m["K"] - true, m["K_model_error"]))
+
+    def z(side):                       # the same walkers on both sides: the error is that of the difference
+        return np.mean([gap for gap, _ in side]) / (np.mean([x for _, x in side], axis=0).std() / np.sqrt(n))
+
+    assert z(below) < -2 and z(above) > 2                            # either side alone misses (seeds give 2.5 to 7)
+    assert abs(np.mean([gap for gap, _ in read])) < np.mean([e for _, e in read])
+
+
+def test_the_two_sides_meet_where_nothing_is_missing():
+    end = opened("cylinder.rpk").displacement_moments("0", "1/25", direction=[1, 0, 0])
+    assert end["source"] == "bands" and end["K_model_error"] < 1e-12
+    column = opened("ideal_pulses/free.rpk").displacement_moments("3/100", "7/100")
+    assert column["source"] == "column" and column["K_model_error"] == 0.0
 
 
 # ---------------------------------------------------------------- walkers of unequal weight

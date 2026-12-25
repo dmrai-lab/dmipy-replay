@@ -577,7 +577,8 @@ def summarise_moments(q2, q4, dt, weights=None):
     """The moments dictionary of :func:`displacement_moments` from each direction's per-walker squared and fourth-power
     displacements (``q2``, ``q4``: lists over the directions of ``(n,)`` arrays) and the separation ``dt`` in seconds:
     the mean squared displacement and D(t) with their errors, K and its error by the delta method on the ratio of
-    means (the influence value of each walker, averaged over the directions). ``weights`` (``(n,)``, positive) makes every
+    means (the influence value of each walker, averaged over the directions). ``K_model_error`` is zero: the
+    displacements are taken as given. ``weights`` (``(n,)``, positive) makes every
     mean a weighted mean and every error the weighted walker estimate of :func:`dmipy_replay.replay.orbit.walker_estimate`
     (the residual of the ratio on each walker); ``None`` counts every walker once."""
     if weights is not None:
@@ -600,7 +601,7 @@ def summarise_moments(q2, q4, dt, weights=None):
         msd_se = k_se = float("nan")
     dt = float(dt)
     return {"msd": msd, "msd_se": msd_se, "D": msd / (2.0 * abs(dt)), "D_se": msd_se / (2.0 * abs(dt)),
-            "K": kurt, "K_se": k_se, "dt_s": dt}
+            "K": kurt, "K_se": k_se, "K_model_error": 0.0, "dt_s": dt}
 
 
 def _summarise_weighted(q2, q4, dt, w):
@@ -619,7 +620,7 @@ def _summarise_weighted(q2, q4, dt, w):
     k_se = float(walker_estimate(w, w, k_infl).se)
     dt = float(dt)
     return {"msd": msd, "msd_se": msd_se, "D": msd / (2.0 * abs(dt)), "D_se": msd_se / (2.0 * abs(dt)),
-            "K": kurt, "K_se": k_se, "dt_s": dt}
+            "K": kurt, "K_se": k_se, "K_model_error": 0.0, "dt_s": dt}
 
 
 def displacements(pack, t1, t2, *, compartment=None):
