@@ -192,6 +192,13 @@ def test_times_pools_windows_and_few_bands_are_refused_by_name():
         opened("sphere.rpk").displacement_moments("0", "1/100", compartment=0)
 
 
+def test_a_pool_is_named_by_its_name_or_its_id():
+    pack = opened("sphere.rpk")
+    assert pack.displacement_moments("0", "1/100", compartment="intra") == pack.displacement_moments("0", "1/100", compartment=1)
+    with pytest.raises(ValueError, match="band_moments_compartment: .*unknown compartment 'axon'.*'intra' \\(1\\)"):
+        pack.displacement_moments("0", "1/100", compartment="axon")
+
+
 def test_a_plane_and_an_outside_pool_state_no_wall_and_are_read_by_the_fit():
     spec = spec_of("sphere", 5e-6)
     assert bm.wall_a(spec, 0, [1, 0, 0], 2e-9, 0.04)[0] is None            # the pool outside a wall

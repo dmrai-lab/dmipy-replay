@@ -148,7 +148,7 @@ def band_moments(pack, t1, t2, *, direction=None, compartment=None, max_a_over_s
     and ``a``, ``a_fit``, ``a_fit_se``, ``a_wall`` (``None`` where the spec does not declare the wall), ``a_gap`` (relative
     gap between the fit and the wall), ``a_over_sqrt_k`` and ``a_source`` per direction read (a list). ``direction``
     is a unit vector of the pack's frame; none reads the three axes and averages their moments. ``compartment`` is a pool
-    id or a boolean mask over the walkers and must pick one pool. The times are exact text or numbers in seconds from
+    id or name, or a boolean mask over the walkers, and must pick one pool. The times are exact text or numbers in seconds from
     the start of the window. Refused by name where ``a / sqrt(K)`` is above ``max_a_over_sqrt_k``
     (``band_moments_wall_near``), and for a pack of several windows, of too few bands, or of a compartment that mixes pools."""
     arrays = pack.arrays
@@ -189,12 +189,11 @@ def band_moments(pack, t1, t2, *, direction=None, compartment=None, max_a_over_s
         labels = np.asarray(labels)
         if compartment is None:
             mask = np.ones(n_w, dtype=bool)
-        elif isinstance(compartment, np.ndarray) and compartment.dtype == bool:
-            if compartment.shape != labels.shape:
-                _refuse("band_moments_compartment", "a compartment mask must hold one bool per walker")
-            mask = compartment
         else:
-            mask = labels == compartment
+            try:
+                mask = _integrals._compartment_mask(pack, {"pool_at_start": "comp_static"}, compartment)
+            except ValueError as exc:
+                _refuse("band_moments_compartment", str(exc))
         if not mask.any():
             _refuse("band_moments_compartment", "the requested compartment has no walkers")
         pools = np.unique(labels[mask])
