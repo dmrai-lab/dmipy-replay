@@ -218,12 +218,12 @@ class Limits:
     ``[shortest, longest]`` in seconds for every permeable wall, or a pair per permeable wall by name.
     The exchange time of a wall for each object inside it is ``V / (S * kappa)``, with volume ``V``,
     surface area ``S`` and inside-to-outside permeability ``kappa``: ``r / (2 * kappa)`` for a cylinder,
-    ``r / (3 * kappa)`` for a sphere. Every instance and every interval of a permeability table must
-    fit the range. Zero inside-to-outside permeability gives no finite exchange time.
+    ``r / (3 * kappa)`` for a sphere. The range says which tissue may be read. The walls of the spec may state
+    another permeability, for a pack may be walked at one and read at another.
 
     Under a length scale ``s``, both ``V / S`` and ``kappa`` scale by ``s``, so the pair stays fixed.
     At ``a`` times the diffusivity at fixed size, ``kappa`` scales by ``a`` and the pair divides by ``a``.
-    An omitted pair makes no statement. The spec's own values must lie within its limits, and a
+    An omitted pair makes no statement. The spec's own field and relaxivity must lie within their limits, and a
     limit without the physics it limits is refused by name (:func:`validate`). The limits are not part of the
     walk's identity -- the same tissue with another limit has the same walkers at the same seeds; they change what
     is recorded and certified (:func:`~dmipy_replay.replay.envelope.envelope_part_of`)."""
@@ -704,7 +704,7 @@ def _exchange_time_pair(pair, where):
 
 
 def _exchange_time_limits(value, walls):
-    """Check the exchange time of every object and time interval against its wall's range."""
+    """Check the range itself and the walls it belongs to; the walls may state a permeability outside it."""
     where = "limits.wall_exchange_time_s"
     permeable = [w for w in walls if any(w["permeability"][side] > 0 for side in ("in_to_out", "out_to_in"))]
     if not permeable:
@@ -716,42 +716,14 @@ def _exchange_time_limits(value, walls):
                 raise SpecError(f"{where}[{name!r}] names a closed or unknown wall")
         for name in sorted(names - value.keys()):
             raise SpecError(f"{where} does not name permeable wall {name!r}")
-    shared = None if isinstance(value, dict) else _exchange_time_pair(value, where)
-
+    else:
+        _exchange_time_pair(value, where)
     for wall in permeable:
-        name = wall["name"]
-        pair = value[name] if isinstance(value, dict) else value
-        location = f"{where}[{name!r}]" if isinstance(value, dict) else f"{where} for wall {name!r}"
-        shortest, longest = _exchange_time_pair(pair, location) if shared is None else shared
-        surface = wall["surface"]
-        kind = surface["kind"]
+        name, kind = wall["name"], wall["surface"]["kind"]
+        if isinstance(value, dict):
+            _exchange_time_pair(value[name], f"{where}[{name!r}]")
         if kind not in ("cylinder", "sphere"):
-            raise SpecError(f"{location}: volume over surface area cannot be read from a {kind!r} surface")
-        instances = surface.get("instances") or {}
-        radii = instances.get("radii")
-        if radii is None:
-            count = len(next(iter(instances.values()))) if instances else 1
-            radii = [surface.get("radius")] * count
-        if not radii:
-            raise SpecError(f"{location}: the surface has no object radius")
-        volume_over_area = []
-        for i, radius in enumerate(radii):
-            _positive_finite(radius, f"{location}: radius of instance {i}")
-            volume_over_area.append(radius / (2 if kind == "cylinder" else 3))
-
-        table = wall.get("permeability_table")
-        rows = table["in_to_out"] if table is not None else [[wall["permeability"]["in_to_out"]] * len(radii)]
-        for j, row in enumerate(rows):
-            for i, (ratio, kappa) in enumerate(zip(volume_over_area, row)):
-                obj = f"{location}: instance {i}, interval {j}"
-                _positive_finite(kappa, f"{obj} inside-to-outside permeability")
-                time = ratio / kappa
-                # The similarities rescale the radius, permeability and bounds separately in floating point.
-                if not math.isfinite(time) or not (
-                    (shortest <= time or math.isclose(shortest, time, rel_tol=1e-15))
-                    and (time <= longest or math.isclose(time, longest, rel_tol=1e-15))
-                ):
-                    raise SpecError(f"{obj} has exchange time {time!r} s outside {pair!r} s")
+            raise SpecError(f"{where} for wall {name!r}: volume over surface area cannot be read from a {kind!r} surface")
 
 
 def _scale_permeability_for_diffusivity(spec, factor):

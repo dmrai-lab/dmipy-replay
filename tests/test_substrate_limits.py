@@ -175,35 +175,18 @@ def test_exchange_time_map_names_all_and_only_permeable_walls():
         wall_exchange_time_s={"membrane": [0.05, 0.05], "sphere": [0.1, 0.1]})).validate()
 
 
-def test_exchange_time_checks_every_object():
+def test_the_walls_of_a_spec_may_lie_outside_the_range_it_promises():
     radii = [1e-6, 2e-6]
-    _exchange_spec([0.05, 0.1], radii=radii).validate()
-    with pytest.raises(SpecError, match=r"limits\.wall_exchange_time_s.*instance 1.*outside"):
-        _exchange_spec([0.04, 0.06], radii=radii).validate()
-    with pytest.raises(SpecError, match=r"limits\.wall_exchange_time_s.*instance 0.*outside"):
-        _exchange_spec([0.06, 0.12], radii=radii).validate()
+    _exchange_spec([5.0, 6.0], radii=radii).validate()                       # walked faster than it is read
+    table = PermeabilityTable([0.1], [[0.0, 1e-5], [1e-5, 5e-6]], [[2e-5, 2e-5], [2e-5, 2e-5]])
+    _exchange_spec([5.0, 6.0], radii=radii, table=table).validate()          # one object closed for a while
 
 
-def test_exchange_time_uses_each_instances_permeability_in_each_interval():
-    radii = [1e-6, 2e-6]
-    table = PermeabilityTable([0.1], [[1e-5, 1e-5], [1e-5, 5e-6]], [[2e-5, 2e-5], [2e-5, 2e-5]])
-    _exchange_spec([0.05, 0.2], radii=radii, table=table).validate()
-    with pytest.raises(SpecError, match=r"limits\.wall_exchange_time_s.*instance 1, interval 1.*outside"):
-        _exchange_spec([0.05, 0.1], radii=radii, table=table).validate()
-    closed_interval = dataclasses.replace(table, in_to_out=[[1e-5, 1e-5], [0.0, 5e-6]])
-    with pytest.raises(SpecError, match=r"limits\.wall_exchange_time_s.*interval 1.*inside-to-outside permeability"):
-        _exchange_spec([0.05, 0.2], radii=radii, table=closed_interval).validate()
-
-
-def test_exchange_time_requires_geometry_and_inside_to_outside_permeability():
+def test_exchange_time_requires_a_shape_with_a_known_size():
     spec = _exchange_spec([0.04, 0.06])
-    wall = spec.wall("membrane")
-    mesh = dataclasses.replace(wall, surface=Surface("mesh", file="mesh.ply", format="ply"))
+    mesh = dataclasses.replace(spec.wall("membrane"), surface=Surface("mesh", file="mesh.ply", format="ply"))
     with pytest.raises(SpecError, match=r"limits\.wall_exchange_time_s.*mesh"):
         dataclasses.replace(spec, walls=[mesh]).validate()
-    reverse_only = dataclasses.replace(wall, permeability=Directional(0.0, 2e-5))
-    with pytest.raises(SpecError, match=r"limits\.wall_exchange_time_s.*inside-to-outside permeability"):
-        dataclasses.replace(spec, walls=[reverse_only]).validate()
 
 
 @pytest.mark.parametrize("per_wall", [False, True])
