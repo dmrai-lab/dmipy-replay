@@ -107,8 +107,7 @@
     "required": [
      "id",
      "name",
-     "D",
-     "water_fraction"
+     "D"
     ],
     "additionalProperties": false,
     "properties": {
@@ -188,8 +187,61 @@
         }
        }
       ]
+     },
+     "on_surface": {
+      "type": "object",
+      "description": "The pool lives on a wall's surface instead of in a volume: the wall by name, and one of its instances by index or 'all'. It holds no volume and states no water_fraction; it states its own D; it is seeded alone by 'uniform_by_area'.",
+      "required": [
+       "wall",
+       "instance"
+      ],
+      "additionalProperties": false,
+      "properties": {
+       "wall": {
+        "type": "string",
+        "minLength": 1
+       },
+       "instance": {
+        "oneOf": [
+         {
+          "type": "integer",
+          "minimum": 0
+         },
+         {
+          "const": "all"
+         }
+        ]
+       }
+      }
      }
-    }
+    },
+    "allOf": [
+     {
+      "if": {
+       "required": [
+        "on_surface"
+       ]
+      },
+      "then": {
+       "not": {
+        "required": [
+         "water_fraction"
+        ]
+       },
+       "properties": {
+        "D": {
+         "type": "number",
+         "exclusiveMinimum": 0
+        }
+       }
+      },
+      "else": {
+       "required": [
+        "water_fraction"
+       ]
+      }
+     }
+    ]
    }
   },
   "walls": {
@@ -422,8 +474,7 @@
    "type": "object",
    "required": [
     "pools",
-    "rule",
-    "weights"
+    "rule"
    ],
    "additionalProperties": false,
    "properties": {
@@ -439,7 +490,8 @@
      "type": "string",
      "enum": [
       "uniform_by_volume",
-      "explicit"
+      "explicit",
+      "uniform_by_area"
      ]
     },
     "weights": {
@@ -490,7 +542,30 @@
       }
      }
     }
-   }
+   },
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "rule": {
+        "const": "uniform_by_area"
+       }
+      }
+     },
+     "then": {
+      "not": {
+       "required": [
+        "weights"
+       ]
+      }
+     },
+     "else": {
+      "required": [
+       "weights"
+      ]
+     }
+    }
+   ]
   },
   "request": {
    "type": [
