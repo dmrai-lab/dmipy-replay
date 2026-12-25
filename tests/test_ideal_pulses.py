@@ -557,8 +557,12 @@ def test_idealised_sequence_on_bands_pack_refused():
     bands = ReplayPack.load(Path(__file__).parent / "data" / "sphere.rpk")
     with pytest.raises(ValueError, match="position_integrals_missing"):
         bands.replay(pair("1/100", "1/50", [5e4, 0.0, 0.0]), complex_signal=True)
+    # the moments are read from the stored bands, with the term they lack (tests/test_band_moments.py)
+    assert bands.displacement_moments("1/100", "1/50", kurtosis=False)["source"] == "bands"
+    neither = type(bands)({k: v for k, v in bands.arrays.items() if not k.startswith("pos_")}, bands.meta,
+                          source=bands.source)
     with pytest.raises(ValueError, match="position_integrals_missing"):
-        bands.displacement_moments("1/100", "1/50")
+        neither.displacement_moments("1/100", "1/50")
     with pytest.raises(ValueError, match="position_integrals_missing"):
         bands.prefix(0.05)
 

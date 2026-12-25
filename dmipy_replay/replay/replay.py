@@ -45,6 +45,7 @@ import numpy as np
 
 from .compression import c2_bands_K as _cx_bands_K
 from .decoded import PackArrays
+import dmipy_replay.replay.band_moments as _band_moments
 import dmipy_replay.replay.position_integrals as _integrals
 import dmipy_replay.replay.host_dither as _host_dither
 from .planning import CONTINUOUS_BAND_CAP, PLAN_TOL, ReadPlan, planned, waveform_band_need
@@ -1197,16 +1198,26 @@ class ReplayPack:
         :func:`dmipy_replay.replay.position_integrals.displacements`). A pack without the column is refused by name."""
         return _integrals.displacements(self, t1, t2, compartment=compartment)
 
-    def displacement_moments(self, t1, t2, *, direction=None, compartment=None):
-        """MSD, D(t) and K(t) between two stored instants, with a standard error for each.
+    def displacement_moments(self, t1, t2, *, direction=None, compartment=None,
+                             max_a_over_sqrt_k=_band_moments.A_OVER_SQRT_K_LIMIT, kurtosis=True):
+        """MSD, D(t) and K(t) between two instants, with a standard error for each, the added term and its share.
 
         The difference is formed per walker, before averaging, so each error counts each walker once.
         ``direction`` projects onto a unit vector of the pack's own frame; with no direction the three axes are read as three directions
         and their moments averaged. ``compartment`` restricts the read to one water. K is a ratio; its error is
         formed by the delta method on the ratio of means (see
-        :func:`dmipy_replay.replay.position_integrals.displacement_moments`). A pack without the column is
-        refused by name."""
-        return _integrals.displacement_moments(self, t1, t2, direction=direction, compartment=compartment)
+        :func:`dmipy_replay.replay.position_integrals.displacement_moments`).
+
+        Where the pack stores both instants in its column of exact positions they are read as they are and add no
+        term (``source`` ``"column"``). Otherwise the stored position bands answer (``source`` ``"bands"``): the position
+        lacks the bands above ``K``, whose variance is read off the pack (``1 - a / sqrt(k)`` of the free value, ``a`` from
+        the spec's wall where it declares one and from the stored bands otherwise) and added; the result carries the
+        term ``added_msd``, its ``added_share`` and the two values of ``a`` (:mod:`dmipy_replay.replay.band_moments`).
+        A read whose ``a / sqrt(K)`` is above ``max_a_over_sqrt_k`` is refused by name (``band_moments_wall_near``). K with the term is served only where the term is at most 6 % of the mean squared
+        displacement, else refused by name (``band_moments_kurtosis_term``) or, with ``kurtosis=False``, left out. A pack
+        with neither the column nor the bands is refused by name."""
+        return _band_moments.displacement_moments(self, t1, t2, direction=direction, compartment=compartment,
+                                                  max_a_over_sqrt_k=max_a_over_sqrt_k, kurtosis=kurtosis)
 
     def _check_envelope(self, waveform, field):
         """The one check every replay route applies to a waveform against the pack's stated envelope

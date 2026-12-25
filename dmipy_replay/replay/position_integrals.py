@@ -556,6 +556,72 @@ def stored_times(pack):
             tuple((_text(e["left"]), _text(e["right"])) for e in entries if e["kind"] == "stretch"))
 
 
+def counted_weights(pack, mask=None):
+    """``(keep, w)``: which of the selected walkers count and their weights. ``mask`` (bool, one per walker) selects the
+    water read; ``keep`` is then over the selected walkers and drops those of weight zero, which do not count. ``w`` is
+    ``None`` where the counted walkers weigh alike (the plain means and counts, as before) and their ``spin_weights``
+    where they do not. A negative or non-finite weight is refused by name."""
+    w = np.asarray(pack.spin_weights, dtype=np.float64)
+    if mask is not None:
+        w = w[mask]
+    if not np.isfinite(w).all() or (w < 0).any():
+        raise ValueError("position_integrals_weights: the pack's spin weights must be finite and not negative")
+    keep = w > 0
+    if not keep.any():
+        raise ValueError("position_integrals_weights: no walker of the read has a positive weight")
+    w = w[keep]
+    return keep, (None if bool(np.all(w == w[0])) else w)
+
+
+def summarise_moments(q2, q4, dt, weights=None):
+    """The moments dictionary of :func:`displacement_moments` from each direction's per-walker squared and fourth-power
+    displacements (``q2``, ``q4``: lists over the directions of ``(n,)`` arrays) and the separation ``dt`` in seconds:
+    the mean squared displacement and D(t) with their errors, K and its error by the delta method on the ratio of
+    means (the influence value of each walker, averaged over the directions). ``weights`` (``(n,)``, positive) makes every
+    mean a weighted mean and every error the weighted walker estimate of :func:`dmipy_replay.replay.orbit.walker_estimate`
+    (the residual of the ratio on each walker); ``None`` counts every walker once."""
+    if weights is not None:
+        return _summarise_weighted(q2, q4, dt, np.asarray(weights, dtype=np.float64))
+    n = q2[0].shape[0]
+    m2 = np.array([np.mean(x) for x in q2])
+    m4 = np.array([np.mean(x) for x in q4])
+    if np.any(m2 <= 0):
+        raise ValueError("position_integrals_moments_degenerate: the mean squared displacement is zero, "
+                         "so D(t) and K(t) are undefined")
+    msd = float(m2.mean())
+    kurt = float((m4 / m2 ** 2 - 3.0).mean())
+    if n >= 2:
+        msd_infl = np.mean(q2, axis=0) - msd
+        msd_se = float(np.std(msd_infl, ddof=1) / np.sqrt(n))
+        k_infl = np.mean([(q4[i] - m4[i]) / m2[i] ** 2 - 2 * m4[i] * (q2[i] - m2[i]) / m2[i] ** 3
+                          for i in range(len(q2))], axis=0)
+        k_se = float(np.std(k_infl, ddof=1) / np.sqrt(n))
+    else:
+        msd_se = k_se = float("nan")
+    dt = float(dt)
+    return {"msd": msd, "msd_se": msd_se, "D": msd / (2.0 * abs(dt)), "D_se": msd_se / (2.0 * abs(dt)),
+            "K": kurt, "K_se": k_se, "dt_s": dt}
+
+
+def _summarise_weighted(q2, q4, dt, w):
+    from .orbit import walker_estimate
+    mean = lambda x: float(walker_estimate(w, w, x).value)          # noqa: E731
+    m2 = np.array([mean(x) for x in q2])
+    m4 = np.array([mean(x) for x in q4])
+    if np.any(m2 <= 0):
+        raise ValueError("position_integrals_moments_degenerate: the mean squared displacement is zero, "
+                         "so D(t) and K(t) are undefined")
+    msd = float(m2.mean())
+    kurt = float((m4 / m2 ** 2 - 3.0).mean())
+    msd_se = float(walker_estimate(w, w, np.mean(q2, axis=0) - msd).se)
+    k_infl = np.mean([(q4[i] - m4[i]) / m2[i] ** 2 - 2 * m4[i] * (q2[i] - m2[i]) / m2[i] ** 3
+                      for i in range(len(q2))], axis=0)
+    k_se = float(walker_estimate(w, w, k_infl).se)
+    dt = float(dt)
+    return {"msd": msd, "msd_se": msd_se, "D": msd / (2.0 * abs(dt)), "D_se": msd_se / (2.0 * abs(dt)),
+            "K": kurt, "K_se": k_se, "dt_s": dt}
+
+
 def displacements(pack, t1, t2, *, compartment=None):
     """Every walker's displacement from the stored instant ``t1`` to ``t2``: ``(n, 3)`` float64 metres, in the pack's own frame.
 
@@ -610,9 +676,15 @@ def displacement_moments(pack, t1, t2, *, direction=None, compartment=None):
     independent. The errors are undefined (NaN) for fewer than two walkers. When the read
     contains water outside packed objects (the record's ``exterior_pools``), the result also
     carries the pack's stated ``exterior_step_error``; a read of the inside alone does not.
+
+    A pack that stores unequal walker weights (``spin_weights``) is read with them: the means are weighted means, the errors
+    the weighted walker estimate, and a walker of weight zero does not count (``n_walkers`` counts the others). Walkers
+    that weigh alike read exactly as the plain means and counts.
     """
     read = displacements(pack, t1, t2, compartment=compartment)
     delta, plan = np.asarray(read), read.plan
+    keep, weights = counted_weights(pack, None if compartment is None else _compartment_mask(pack, _record_of(pack), compartment))
+    delta = delta[keep]
     n = delta.shape[0]
     u = None
     if direction is not None:
@@ -623,30 +695,9 @@ def displacement_moments(pack, t1, t2, *, direction=None, compartment=None):
         axes = [delta @ u]
     else:
         axes = [delta[:, i] for i in range(3)]
-    m2 = np.array([np.mean(x ** 2) for x in axes])
-    m4 = np.array([np.mean(x ** 4) for x in axes])
-    if np.any(m2 <= 0):
-        raise ValueError("position_integrals_moments_degenerate: the mean squared displacement is zero, "
-                         "so D(t) and K(t) are undefined")
-    msd = float(m2.mean())
-    dt = plan["dt_s"]
-    kurt = float((m4 / m2 ** 2 - 3.0).mean())
-    if n >= 2:
-        msd_infl = np.mean([x ** 2 for x in axes], axis=0) - msd
-        msd_se = float(np.std(msd_infl, ddof=1) / np.sqrt(n))
-        k_infl = np.mean([(x ** 4 - m4[i]) / m2[i] ** 2 - 2 * m4[i] * (x ** 2 - m2[i]) / m2[i] ** 3
-                          for i, x in enumerate(axes)], axis=0)
-        k_se = float(np.std(k_infl, ddof=1) / np.sqrt(n))
-    else:
-        msd_se = k_se = float("nan")
-    result = {
-        "msd": msd, "msd_se": msd_se,
-        "D": msd / (2.0 * abs(dt)), "D_se": msd_se / (2.0 * abs(dt)),
-        "K": kurt, "K_se": k_se,
-        "dt_s": dt, "n_walkers": int(n),
-        "t1_s": plan["t1_s"], "t2_s": plan["t2_s"],
-        "direction": None if u is None else [float(x) for x in u],
-    }
+    result = summarise_moments([x ** 2 for x in axes], [x ** 4 for x in axes], plan["dt_s"], weights)
+    result.update({"n_walkers": int(n), "t1_s": plan["t1_s"], "t2_s": plan["t2_s"],
+                   "direction": None if u is None else [float(x) for x in u], "source": "column"})
     if "exterior_step_error" in plan:
         result["exterior_step_error"] = plan["exterior_step_error"]
     return result
