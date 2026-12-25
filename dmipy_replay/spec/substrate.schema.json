@@ -652,6 +652,21 @@
      ],
      "exclusiveMinimum": 0,
      "description": "The largest surface relaxivity (m/s) to be read on any wall: one number, or one per wall by the wall's name (an object mapping wall name to a positive number)."
+    },
+    "wall_exchange_time_s": {
+     "description": "The inclusive range in seconds for the exchange time of a wall: one pair for all permeable walls, or a pair per permeable wall by name.",
+     "oneOf": [
+      {
+       "$ref": "#/$defs/exchange_time_range"
+      },
+      {
+       "type": "object",
+       "minProperties": 1,
+       "additionalProperties": {
+        "$ref": "#/$defs/exchange_time_range"
+       }
+      }
+     ]
     }
    }
   },
@@ -663,6 +678,15 @@
   }
  },
  "$defs": {
+  "exchange_time_range": {
+   "type": "array",
+   "minItems": 2,
+   "maxItems": 2,
+   "items": {
+    "type": "number",
+    "exclusiveMinimum": 0
+   }
+  },
   "vec3": {
    "type": "array",
    "minItems": 3,

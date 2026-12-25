@@ -6,7 +6,7 @@ module is the type schema; :func:`validate` checks the schema's constraints (wit
 pool, walls between existing pools, void outside a wall implying an impermeable wall, seeded pools
 that exist, a box with positive extent, tiers consistent with the content, the susceptibility field's
 equivalence (:func:`susceptibility_field_of`: some pool magnetic <=> ``"field"`` in ``validity.tiers``), and the
-optional ``limits`` block (:class:`Limits`): every limit a positive finite number, the spec's own values within
+optional ``limits`` block (:class:`Limits`): every bound a positive finite number, the spec's own values within
 their limits, and every limit attached to the physics it limits.
 """
 from __future__ import annotations
@@ -214,12 +214,22 @@ class Limits:
     supported. ``max_field_T`` (T) is the largest field at which the substrate's susceptibility is to be read -- it
     has a meaning only where a pool states a ``susceptibility``, and the largest susceptibility is read from the
     pools themselves. ``max_surface_relaxivity_m_per_s`` (m/s) is the largest surface relaxivity to be read on any
-    wall: one number, or one per wall by the wall's name. The spec's own values may not exceed its limits, and a
+    wall: one number, or one per wall by the wall's name. ``wall_exchange_time_s`` is the inclusive pair
+    ``[shortest, longest]`` in seconds for every permeable wall, or a pair per permeable wall by name.
+    The exchange time of a wall for each object inside it is ``V / (S * kappa)``, with volume ``V``,
+    surface area ``S`` and inside-to-outside permeability ``kappa``: ``r / (2 * kappa)`` for a cylinder,
+    ``r / (3 * kappa)`` for a sphere. Every instance and every interval of a permeability table must
+    fit the range. Zero inside-to-outside permeability gives no finite exchange time.
+
+    Under a length scale ``s``, both ``V / S`` and ``kappa`` scale by ``s``, so the pair stays fixed.
+    At ``a`` times the diffusivity at fixed size, ``kappa`` scales by ``a`` and the pair divides by ``a``.
+    An omitted pair makes no statement. The spec's own values must lie within its limits, and a
     limit without the physics it limits is refused by name (:func:`validate`). The limits are not part of the
     walk's identity -- the same tissue with another limit has the same walkers at the same seeds; they change what
     is recorded and certified (:func:`~dmipy_replay.replay.envelope.envelope_part_of`)."""
     max_field_T: Optional[float] = None
     max_surface_relaxivity_m_per_s: Optional[Union[float, dict]] = None   # a number (m/s), or {wall name: number}
+    wall_exchange_time_s: Optional[Union[list[float], dict[str, list[float]]]] = None
 
 
 @dataclass(frozen=True)
@@ -309,7 +319,7 @@ class SubstrateSpec:
         by ``s^2`` and every rate on a wall (permeability, the values of a permeability table, surface relaxivity, MT
         reactivity, the domain's surface relaxivity, the relaxivity limit of ``limits``; m/s) by ``s``; the field
         limit ``limits.max_field_T`` (T) stays -- a dipole field depends on shape, not size. A permeability table's
-        breakpoints and the MT dwell are times and stay as they are.
+        breakpoints, the MT dwell and the exchange-time range stay as they are (see :class:`Limits`).
 
         Those are the scalings under which diffusion is similar (dmipy-replay#542): the dimensionless walk --
         ``sqrt(D dt) / L``, ``kappa L / D``, ``rho L / D``, ``D T / L^2`` -- is the original's, so a walk of the
@@ -427,6 +437,8 @@ def _build(cls, d):
     unknown = set(d) - names
     if unknown:
         raise SpecError(f"{cls.__name__}: unknown keys {sorted(unknown)}")
+    if cls is Limits and "wall_exchange_time_s" in d and d["wall_exchange_time_s"] is None:
+        raise SpecError("limits.wall_exchange_time_s must be [shortest, longest] or a pair per permeable wall")
     for f in fields(cls):
         if f.name not in d:
             continue
@@ -457,7 +469,7 @@ def _strip(x):
                                             "normal", "centerline", "file", "format", "scale", "sha256", "instances",
                                             "column", "cell_type", "voxel_size", "origin", "labels", "crop",
                                             "permeability_table", "mt_dwell", "limits", "max_field_T",
-                                            "max_surface_relaxivity_m_per_s")))}
+                                            "max_surface_relaxivity_m_per_s", "wall_exchange_time_s")))}
     if isinstance(x, list):
         return [_strip(v) for v in x]
     return x
@@ -680,18 +692,107 @@ def _surface_pool(p, d):
                                            f"axis {a} (boundary {dom['boundary'][a]!r})")
 
 
+def _exchange_time_pair(pair, where):
+    if not isinstance(pair, list) or len(pair) != 2:
+        raise SpecError(f"{where} must be [shortest, longest] in seconds, got {pair!r}")
+    shortest, longest = pair
+    _positive_finite(shortest, f"{where}[0]")
+    _positive_finite(longest, f"{where}[1]")
+    if shortest > longest:
+        raise SpecError(f"{where}: shortest must be at most longest, got {pair!r}")
+    return shortest, longest
+
+
+def _exchange_time_limits(value, walls):
+    """Check the exchange time of every object and time interval against its wall's range."""
+    where = "limits.wall_exchange_time_s"
+    permeable = [w for w in walls if any(w["permeability"][side] > 0 for side in ("in_to_out", "out_to_in"))]
+    if not permeable:
+        raise SpecError(f"{where} needs a permeable wall")
+    if isinstance(value, dict):
+        names = {w["name"] for w in permeable}
+        for name in value:
+            if name not in names:
+                raise SpecError(f"{where}[{name!r}] names a closed or unknown wall")
+        for name in sorted(names - value.keys()):
+            raise SpecError(f"{where} does not name permeable wall {name!r}")
+    shared = None if isinstance(value, dict) else _exchange_time_pair(value, where)
+
+    for wall in permeable:
+        name = wall["name"]
+        pair = value[name] if isinstance(value, dict) else value
+        location = f"{where}[{name!r}]" if isinstance(value, dict) else f"{where} for wall {name!r}"
+        shortest, longest = _exchange_time_pair(pair, location) if shared is None else shared
+        surface = wall["surface"]
+        kind = surface["kind"]
+        if kind not in ("cylinder", "sphere"):
+            raise SpecError(f"{location}: volume over surface area cannot be read from a {kind!r} surface")
+        instances = surface.get("instances") or {}
+        radii = instances.get("radii")
+        if radii is None:
+            count = len(next(iter(instances.values()))) if instances else 1
+            radii = [surface.get("radius")] * count
+        if not radii:
+            raise SpecError(f"{location}: the surface has no object radius")
+        volume_over_area = []
+        for i, radius in enumerate(radii):
+            _positive_finite(radius, f"{location}: radius of instance {i}")
+            volume_over_area.append(radius / (2 if kind == "cylinder" else 3))
+
+        table = wall.get("permeability_table")
+        rows = table["in_to_out"] if table is not None else [[wall["permeability"]["in_to_out"]] * len(radii)]
+        for j, row in enumerate(rows):
+            for i, (ratio, kappa) in enumerate(zip(volume_over_area, row)):
+                obj = f"{location}: instance {i}, interval {j}"
+                _positive_finite(kappa, f"{obj} inside-to-outside permeability")
+                time = ratio / kappa
+                # The similarities rescale the radius, permeability and bounds separately in floating point.
+                if not math.isfinite(time) or not (
+                    (shortest <= time or math.isclose(shortest, time, rel_tol=1e-15))
+                    and (time <= longest or math.isclose(time, longest, rel_tol=1e-15))
+                ):
+                    raise SpecError(f"{obj} has exchange time {time!r} s outside {pair!r} s")
+
+
+def _scale_permeability_for_diffusivity(spec, factor):
+    """Move the embedded spec's wall permeability and exchange-time bounds to the new clock, in place."""
+    limits = spec.get("limits") or {}
+    exchange = limits.get("wall_exchange_time_s")
+    changes = {}
+    for i, wall in enumerate(spec.get("walls") or []):
+        perm = wall.get("permeability") if isinstance(wall, dict) else None
+        if isinstance(perm, dict):
+            for side in ("in_to_out", "out_to_in"):
+                value = perm.get(side)
+                if value:
+                    walked = float(value)
+                    perm[side] = walked * factor
+                    changes[f"wall_{i}.{side}"] = {"walked": walked, "replayed": perm[side]}
+        if exchange is not None and wall.get("permeability_table") is not None:
+            table = wall["permeability_table"]
+            if "breakpoints" in table:
+                table["breakpoints"] = [t / factor for t in table["breakpoints"]]
+            for side in ("in_to_out", "out_to_in"):
+                table[side] = [[v * factor for v in row] for row in table[side]]
+    if isinstance(exchange, dict):
+        limits["wall_exchange_time_s"] = {name: [t / factor for t in pair] for name, pair in exchange.items()}
+    elif exchange is not None:
+        limits["wall_exchange_time_s"] = [t / factor for t in exchange]
+    return changes
+
+
 def _limits(lim, d, pools, walls, dom):
     """Validate a spec's ``limits`` block against the spec's own physics (:class:`Limits`): every value a positive
     finite number, the spec's own values within their limits, and every limit attached to the physics it limits --
     each disagreement refused by name."""
+    keys = ("max_field_T", "max_surface_relaxivity_m_per_s", "wall_exchange_time_s")
     if not isinstance(lim, dict):
-        raise SpecError(f"limits must be an object with max_field_T and max_surface_relaxivity_m_per_s, got {lim!r}")
-    unknown = sorted(set(lim) - {"max_field_T", "max_surface_relaxivity_m_per_s"})
+        raise SpecError(f"limits must be an object with keys from {keys}, got {lim!r}")
+    unknown = sorted(set(lim) - set(keys))
     if unknown:
-        raise SpecError(f"limits: unknown keys {unknown}; the block knows max_field_T and "
-                        "max_surface_relaxivity_m_per_s")
+        raise SpecError(f"limits: unknown keys {unknown}; the block knows {keys}")
     if not lim:
-        raise SpecError("limits states no limit: give max_field_T, max_surface_relaxivity_m_per_s or both")
+        raise SpecError(f"limits states no limit: give at least one of {keys}")
     B0 = lim.get("max_field_T")
     if B0 is not None:
         _positive_finite(B0, "limits.max_field_T")
@@ -704,6 +805,8 @@ def _limits(lim, d, pools, walls, dom):
         if nom is not None and not float(nom) <= float(B0):
             raise SpecError(f"nominal_field_T {nom!r} is above limits.max_field_T {B0!r}: the spec's own field may "
                             "not exceed its limit")
+    if "wall_exchange_time_s" in lim:
+        _exchange_time_limits(lim["wall_exchange_time_s"], walls)
     rho = lim.get("max_surface_relaxivity_m_per_s")
     if rho is None:
         return

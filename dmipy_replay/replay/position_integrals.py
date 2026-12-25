@@ -696,8 +696,9 @@ def scaled_view(pack, *, length, clock, diffusivity):
     """The pack read as the walk at ``length`` times the size and ``clock`` times the clock.
 
     Every pool's diffusivity scales by the same ratio (the similarity scales all of them
-    together); ``substrate.scaled`` has already applied the ``length`` squared factor. The
-    stored streams stay byte-identical.
+    together); ``substrate.scaled`` has already applied the ``length`` squared factor. Where the
+    spec states an exchange-time range, its permeabilities and bounds move with the clock.
+    The stored streams stay byte-identical.
     """
     wp = pack.meta["walk_params"]
     block = {**wp["block"], "h": wp["block"]["h"] * clock}
@@ -708,9 +709,13 @@ def scaled_view(pack, *, length, clock, diffusivity):
     if ratio != 1.0:
         spec = spec.replace(D={pool.name: None if pool.D is None else float(pool.D) * ratio
                                for pool in spec.pools})
+    substrate = spec.to_dict()
+    if ratio != 1.0 and spec.limits is not None and spec.limits.wall_exchange_time_s is not None:
+        from ..spec.substrate import _scale_permeability_for_diffusivity
+        _scale_permeability_for_diffusivity(substrate, ratio)
     record = scale_record(wp[SOURCE], length=length, clock=clock)
     new_wp = dict(new_wp, **{SOURCE: record})
-    meta = {**pack.meta, "walk_params": new_wp, "substrate": spec.to_dict(),
+    meta = {**pack.meta, "walk_params": new_wp, "substrate": substrate,
             "compression": {**pack.meta["compression"],
                             "channels": {**pack.meta["compression"]["channels"], SOURCE: record}}}
     return type(pack)(pack.arrays, meta, source=pack.source)

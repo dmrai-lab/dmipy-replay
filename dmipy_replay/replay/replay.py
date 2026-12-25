@@ -964,6 +964,8 @@ class ReplayPack:
         divides by the new ``D``), the field's gate. This is what a change of the substrate's temperature does,
         about 2.5 per cent per kelvin for water. The same path is the walk at ``(a D0, a kappa)`` across a
         permeable wall and at no other pair, and the pair is recorded in ``provenance.diffusivity_scaled``.
+        An embedded spec's exchange-time range divides by ``a`` with the exchange time of a wall
+        (:class:`~dmipy_replay.spec.substrate.Limits`).
 
         THE ENVELOPE MOVES WITH THE CLOCK. With ``t' = a t`` the walk's clock, a waveform ``G(t)`` on the view is the
         waveform ``G(t' / a) / a`` on the walk, a field scale ``B0 chi`` on the view the walk's ``B0 chi / a``, and a
@@ -1028,14 +1030,8 @@ class ReplayPack:
         kappa = {}
         sd = meta.get("substrate")
         if isinstance(sd, dict):
-            for i, w in enumerate(sd.get("walls") or []):
-                perm = w.get("permeability") if isinstance(w, dict) else None
-                if isinstance(perm, dict):
-                    for side in ("in_to_out", "out_to_in"):
-                        v = perm.get(side)
-                        if v:
-                            kappa[f"wall_{i}.{side}"] = {"walked": float(v), "replayed": float(v) * a}
-                            perm[side] = float(v) * a
+            from ..spec.substrate import _scale_permeability_for_diffusivity
+            kappa = _scale_permeability_for_diffusivity(sd, a)
             for pool in sd.get("pools") or []:
                 if isinstance(pool, dict):
                     for key in ("diffusivity", "D"):
