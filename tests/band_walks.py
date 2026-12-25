@@ -38,10 +38,10 @@ def _uniform_start(kind, size, n, rng):
     return x * size * rng.uniform(size=(n, 1)) ** (1.0 / m)
 
 
-def walk_bands(kind, size, D, T, n_walkers, K, *, steps, seed, chunk=500):
+def walk_bands(kind, size, D, T, n_walkers, K, *, steps, seed, chunk=500, at=None):
     """``(C, positions)``: the stored form of the walk, ``C`` ``(n_walkers, K + 2, 3)`` float64 (start, displacement, ``K``
-    bands per axis; the axes a wall does not restrict walk freely), and the true positions at the ends of ``steps``
-    equal steps ``(n_walkers, 3)`` for a check of the bands against the path."""
+    bands per axis; the axes a wall does not restrict walk freely), and the true positions ``(n_walkers, 3)`` after
+    step ``at`` (default the last) of ``steps`` equal steps, for a check of the bands against the path."""
     rng = np.random.default_rng(seed)
     dt = T / steps
     sigma = np.sqrt(2.0 * D * dt)
@@ -60,11 +60,13 @@ def walk_bands(kind, size, D, T, n_walkers, K, *, steps, seed, chunk=500):
             new[:, :m] = _reflect(new[:, :m], kind, size)
             inc[:, j] = new - x
             x = new
+            if s0 + j + 1 == at:
+                seen = x.copy()
         for axis in range(3):
             c[:, :, axis] += inc[:, :, axis] @ cos
     bands = c * cosine_band_scale(K, T)[None, :, None]
     C = np.concatenate([start[:, None], (x - start)[:, None], bands], axis=1)
-    return C, x
+    return C, x if at is None else seen
 
 
 def _j01(x, n=512):
