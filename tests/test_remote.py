@@ -75,10 +75,10 @@ def test_a_remote_pack_plans_from_its_header_and_fetches_only_the_planned_ranges
         remote = RemotePack("hf://owner/plan/cylinder.rpk", url=url, revision="rev0", allow_uncertified=True)
         header = remote.bytes_fetched
         assert header < 0.05 * len(data)
-        plan = remote.plan(seq)
-        assert plan == whole.plan(seq) and remote.bytes_fetched == header         # no tensor moved to plan
-        S = remote.replay(seq)
-        np.testing.assert_array_equal(np.asarray(S), np.asarray(whole.replay(seq)))
+        plan = remote.plan(seq, tol=0.25)
+        assert plan == whole.plan(seq, tol=0.25) and remote.bytes_fetched == header         # no tensor moved to plan
+        S = remote.replay(seq, tol=0.25)
+        np.testing.assert_array_equal(np.asarray(S), np.asarray(whole.replay(seq, tol=0.25)))
         assert S.plan == plan
         spans = _spans(data)
         starts = [int(r["bands"][0]) for r in whole.meta["compression"]["container"]]
@@ -97,17 +97,17 @@ def test_a_remote_pack_plans_from_its_header_and_fetches_only_the_planned_ranges
         assert 0 < remote.bytes_fetched < 0.6 * len(data)
         tissue = dr.Tissue(rho2=1e-6)
         before = remote.bytes_fetched
-        S2 = remote.replay(seq, tissue=tissue)                                     # the contact tensors are added
-        np.testing.assert_array_equal(np.asarray(S2), np.asarray(whole.replay(seq, tissue=tissue)))
+        S2 = remote.replay(seq, tissue=tissue, tol=0.25)                                     # the contact tensors are added
+        np.testing.assert_array_equal(np.asarray(S2), np.asarray(whole.replay(seq, tissue=tissue, tol=0.25)))
         assert remote.bytes_fetched > before
         again = remote.bytes_fetched
-        remote.replay(seq, tissue=tissue)
+        remote.replay(seq, tissue=tissue, tol=0.25)
         assert remote.bytes_fetched == again                                       # held: a repeat moves nothing
         ogse = dr.ogse([[1, 0, 0]], 250.0, 0.008, bvalues=[1e8], slew_rate=np.inf)   # plans more bands than the PGSE
-        K_ogse = remote.plan(ogse).K
+        K_ogse = remote.plan(ogse, tol=0.25).K
         assert K_ogse > plan.K
         held, before = list(handler.asked), remote.bytes_fetched
-        np.testing.assert_array_equal(np.asarray(remote.replay(ogse)), np.asarray(whole.replay(ogse)))
+        np.testing.assert_array_equal(np.asarray(remote.replay(ogse, tol=0.25)), np.asarray(whole.replay(ogse, tol=0.25)))
         assert remote.bytes_fetched > before                                       # a higher band adds its ranges ...
         new = handler.asked[len(held):]
         assert not any(a <= d and c <= b for a, b in held for c, d in new)         # ... never one already held ...
@@ -121,7 +121,7 @@ def test_a_remote_pack_with_field_modes_replays_as_the_whole_file():
     seq = dr.gre(0.006)
     with _serve(data) as (url, _):
         remote = RemotePack("hf://owner/plan/field.rpk", url=url, revision="rev0", allow_uncertified=True)
-        assert remote.plan(seq, tissue=tissue, scanner=7.0) == whole.plan(seq, tissue=tissue, scanner=7.0)
+        assert remote.plan(seq, tissue=tissue, scanner=7.0, tol=0.25) == whole.plan(seq, tissue=tissue, scanner=7.0, tol=0.25)
         np.testing.assert_array_equal(np.asarray(remote.replay(seq, tissue=tissue, scanner=7.0)),
                                       np.asarray(whole.replay(seq, tissue=tissue, scanner=7.0)))
         np.testing.assert_array_equal(np.asarray(remote.replay(seq)), np.asarray(whole.replay(seq)))

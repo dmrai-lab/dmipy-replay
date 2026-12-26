@@ -210,6 +210,7 @@ def test_the_same_pack_with_the_field_inactive_matches_every_direction():
 def test_a_refocused_read_has_no_field_term_and_is_served():
     """A spin echo refocuses the field: the term vanishes, ``phase_vectors`` serves it, and ``n . M`` holds."""
     pack, read = _field_read()
+    read = dict(read, tol=0.25)                    # the plan of 0.25 drops this echo's residual; the default read keeps every mode
     short = lambda d, b: dr.pgse(d, 0.0005, 0.002, bvalues=b, n_t=200)     # inside the field pack's 7 ms window
     assert not pack.field_term_active(short(np.eye(3), np.full(3, 1e5)), **read)
     n = np.array([[0.6, 0.0, 0.8]])
@@ -541,9 +542,9 @@ def test_axial_z_adaptive_mixed_read_keeps_the_whole_gradient_band_count(axial_p
     band contraction -- while the stated error and the bytes stay transverse-only. Its value is pinned against
     that earlier read on the same waveform."""
     wf = _lobed_gradient()
-    ordinary = axial_pack.plan(wf)
+    ordinary = axial_pack.plan(wf, tol=0.25)
     assert ordinary.K == 1                                            # the waveform's own plan
-    w, ew, actual = axial_pack.walker_signals(wf, axial_diffusion=True)
+    w, ew, actual = axial_pack.walker_signals(wf, axial_diffusion=True, tol=0.25)
     _, _, at_count = axial_pack.walker_signals(wf, axial_diffusion=True, K=ordinary.K)
     assert actual.plan.K == ordinary.K
     np.testing.assert_allclose(actual, at_count, atol=2e-14, rtol=0)   # the same bands, bit for bit

@@ -237,7 +237,7 @@ def g05_composition(api):
     scalar = {"estimator": "naive"} if "estimator" in inspect.signature(pk.replay).parameters else {}
     out = {"watson": pk.replay(seq, orientation=D.watson(8.0)), "uniform": pk.replay(seq, orientation=D.uniform()),
            "pose_distribution": pk.replay(seq, orientation=D.pose(R1)),
-           "pose_matrix": pk.replay(seq, orientation=R1, **scalar),
+           "pose_matrix": pk.replay(seq, orientation=R1, tol=0.25, **scalar),      # the reference's own default
            "fod": pk.replay(seq, orientation=api.FOD.watson(6.0, (0.0, 0.6, 0.8)), **scalar)}
     r = pk.pose_response(seq, backend=api.DEFAULTS["pose"])
     out["compose/watson"] = r.compose(D.watson(8.0))
@@ -428,7 +428,7 @@ def g09_study(api):
         tissue = pk.nominal if name == "field" else api.Tissue(T2={p["name"]: 0.07 for p in pk.meta["substrate"]["pools"]})
         scanner = 3.0 if name == "field" else None
         acq = api.Acquisition(seq)
-        prim = pk.walker_primitives(acq)
+        prim = pk.walker_primitives(acq, tol=0.25)      # the reference's own default
         w, ew, E = prim.signals(tissue, scanner)
         out[f"{name}/primitives/w"], out[f"{name}/primitives/ew"], out[f"{name}/primitives/E"] = w, ew, E
         st = api.Study(api.StudyProtocol([acq, api.Acquisition(_pgse(api, pk.T_window, b=5e8))]),

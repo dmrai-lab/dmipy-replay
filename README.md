@@ -104,13 +104,13 @@ axial_diffusion=True)` to get the individual factors.
 
 ## Plan before read
 
-A replay chooses the fewest position bands and field modes whose estimated truncation error meets the planning
-target of `tol` (0.25 by default) times the pack's Monte-Carlo floor. Before decoding any band, `pack.plan(seq)`
+A replay reads every stored position band and field mode unless you state `tol=`. It then chooses the fewest whose estimated
+truncation error meets the planning target of `tol` (`PLAN_TOL`, 0.25, is the usual one) times the pack's Monte-Carlo floor. Before decoding any band, `pack.plan(seq)`
 reports the counts, the error estimate, the variance sources and the bytes to read. A replay result carries that plan
-as `S.plan`. Pass `K=` or `modes=` to read a stated depth. For comparisons with exact solutions, use `tol=None`
-without explicit count limits to read every stored band and mode.
+as `S.plan`. Pass `K=` or `modes=` to read a stated depth. For comparisons with exact solutions, read with the default
+(`tol=None`) and no explicit count limits: every stored band and mode.
 
-**For weak gradients, or when you estimate a diffusivity, pass `tol=None`.** The planning target is a fraction of the
+**A weak gradient, or a diffusivity estimate, needs the full read, which is the default; pass `tol=` only to save bytes on a strong gradient.** The planning target is a fraction of the
 pack's Monte-Carlo floor and does not know how precise your read is. With a weak gradient the walkers' signals hardly
 differ, so the read can be more precise than the target. Leaving bands out removes motion, so the signal then comes
 out slightly too high, always in the same direction. On a pack of 122,880 walkers at b = 0.04 ms/µm² it was 0.0001 to

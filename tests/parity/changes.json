@@ -534,6 +534,27 @@
    "reason": "The refocusing pulse splits its time step. Removing the leftover static-field phase changes the pose coefficients in this encoding’s echo.",
    "version": "unreleased",
    "atol": 7.4e-06
+  },
+  {
+   "group": "g08_phantom",
+   "key": "partition/replay",
+   "reason": "The default reads every stored band; the reference left out the bands within a quarter of the pack's floor, and this call takes no tolerance.",
+   "version": "unreleased",
+   "atol": 0.0026
+  },
+  {
+   "group": "g09_study",
+   "key": "cylinder/study",
+   "reason": "The default reads every stored band; the reference left out the bands within a quarter of the pack's floor, and this call takes no tolerance.",
+   "version": "unreleased",
+   "atol": 0.00045
+  },
+  {
+   "group": "g09_study",
+   "key": "field/study",
+   "reason": "The default reads every stored band; the reference left out the bands within a quarter of the pack's floor, and this call takes no tolerance.",
+   "version": "unreleased",
+   "atol": 0.0014
   }
  ]
 }

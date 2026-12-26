@@ -23,7 +23,7 @@ from typing import Optional
 
 import numpy as np
 
-from dmipy_replay.replay.planning import PLAN_TOL, planned
+from dmipy_replay.replay.planning import planned
 from dmipy_replay.replay.primitives import Primitives
 
 
@@ -119,10 +119,10 @@ class Study:
 
 
 
-def walker_primitives(pack, acquisition, *, tol=PLAN_TOL, K=None, modes=None, _band_checked=False):
+def walker_primitives(pack, acquisition, *, tol=None, K=None, modes=None, _band_checked=False):
     """The :class:`Primitives` of ``pack`` under ``acquisition``: the bands contracted once, the path channel
     contracted once under the pose's field direction, the exposures and the contact read once -- each a sum over
-    the windows the walk is stored in (RPK.md 4.3). The bands and modes read are the plan's (``tol=``, ``K=``, ``modes=`` as in
+    the windows the walk is stored in (RPK.md 4.3). By default every stored band and mode is read; a stated ``tol=``, ``K=`` or ``modes=`` gives the plan's (as in
     :meth:`~dmipy_replay.replay.replay.ReplayPack.replay`); the tissue and the scanner are not known here, and the field modes are planned at the pack's certified
     field scale (``field_envelope``: the largest ``B0`` and ``chi``) for every replay depth, so they are the modes
     :meth:`~dmipy_replay.replay.replay.ReplayPack.replay` reads; every mode when the pack states no envelope."""

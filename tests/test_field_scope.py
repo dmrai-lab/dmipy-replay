@@ -1027,7 +1027,7 @@ def test_default_collinear_fod_read_agrees_with_funk_hecke():
 def test_cutoff_error_on_field_free_and_field_active_reference_cases(filename, build, shells, read):
     pack = pack_of(filename)
     seq = build(np.tile([1, 0, 0], (len(shells), 1)), shells)
-    adaptive = pack.replay(seq, **read)
+    adaptive = pack.replay(seq, tol=0.25, **read)
     full = pack.replay(seq, tol=None, **read)
 
     assert adaptive.plan.K < pack.K

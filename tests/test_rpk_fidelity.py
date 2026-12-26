@@ -227,7 +227,7 @@ def _assert_plan_advisory(plan):
 def test_a_local_open_labels_plans_results_and_derived_pack_views(floorless):
     pack = read_rpk(floorless, allow_uncertified=True)
     seq = _pgse()
-    plan = pack.plan(seq)
+    plan = pack.plan(seq, tol=0.25)
     assert (plan.floor_source, plan.floor) == (FLOOR_CERTIFICATE, 0.0873872)
     _assert_plan_advisory(plan)
     full = pack.plan(seq, tol=None)
@@ -244,7 +244,7 @@ def test_a_local_open_labels_plans_results_and_derived_pack_views(floorless):
 
 def test_the_fallback_floor_keeps_the_advisory(floorless, tmp_path):
     path = _with_header(floorless, tmp_path / "no-floor-max.rpk", lambda m: m["fidelity"].pop("floor_max"))
-    plan = read_rpk(path, allow_uncertified=True).plan(_pgse())
+    plan = read_rpk(path, allow_uncertified=True).plan(_pgse(), tol=0.25)
     assert (plan.floor_source, plan.floor) == (FLOOR_N_WALKERS, 1 / np.sqrt(600))
     _assert_plan_advisory(plan)
 

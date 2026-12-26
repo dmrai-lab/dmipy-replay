@@ -33,9 +33,9 @@ that varies with the walker's orientation about the axis is correlated with its 
 the diffusion phase breaks that correlation. So the scope is declared per compartment, decided by the reader from the pack's declared field structure (:func:`field_scopes`):
 
 * ``"off"`` — the pack declares no susceptibility field (no magnetic pool), or the read carries no field term: the
-  plan the read RESOLVES to reads no field mode. A spin echo is not field-free by itself: whether the default plan
-  (``tol=``) drops its residual depends on the read. It dropped all 16 field modes of the committed short spin echo
-  (``tol=None`` keeps a residual of 0.00633306 rad there), but kept 9 of 128 modes, peak residual 0.29 rad, for a PGSE of
+  plan the read RESOLVES to reads no field mode. A spin echo is not field-free by itself: whether a stated plan
+  (``tol=0.25``, say) drops its residual depends on the read; the default read (``tol=None``) keeps every one. It dropped all 16 field modes of the committed short spin echo
+  (the default, ``tol=None``, keeps a residual of 0.00633306 rad there), but kept 9 of 128 modes, peak residual 0.29 rad, for a PGSE of
   0.5 ms pulses 4 ms apart at b = 1e5 s/m^2, 3 T and chi_iso = -1e-6; a read that keeps any mode is field-active, refused
   wherever a compartment is not declared uniform. The field is absent when the plan drops every mode, the chi is zero,
   or there is no B0. The field is then absent from
@@ -653,7 +653,7 @@ def field_scopes(pack):
       guessed valid).
 
     A read whose resolved plan carries no field term (a zero chi, no B0, or a refocused sequence whose residual the
-    plan drops: it depends on the read, and the default plan can keep modes; ``tol=None`` keeps every residual, and a read
+    plan drops: it depends on the read, and a stated plan can keep modes; the default, ``tol=None``, keeps every residual, and a read
     that keeps one is field-active) is field-free whatever the pack
     declares; :func:`check_field_scope` answers that case before consulting this declaration. A pack without an
     embedded substrate spec is refused by :attr:`ReplayPack.susceptibility_field`, as every replay route refuses
@@ -883,7 +883,7 @@ def check_field_scope(pack, waveform, *, compartment=None, what="this read", _pr
         f"orientation average would rotate only the diffusion phase, decouple it from each walker's own field phase "
         f"and drop the gradient x field cross-term: the read is biased, not noisy. Read walker_phases per direction, "
         f"use a read whose resolved plan carries no field term (field_term_active is False for it; a spin echo "
-        f"has none only when its plan drops every field mode, which the default tol= does for some reads and not "
+        f"has none only when its plan drops every field mode, which a stated tol= does for some reads and not "
         f"others, and tol=None never does) or leaves the field inactive, or replay a compartment declared "
         f"uniform")
 
@@ -1205,7 +1205,7 @@ def phase_split(pack, build, bvalues, **read):
     chi zeroed (the bands the plan reads depend on the gradient alone, so the gradient part is bit for bit the same
     contraction); ``Phi`` is that difference, the same for every coordinate direction up to roundoff. A read whose
     resolved plan carries no field term (a field-free pack, a zero chi, no B0, or a refocusing sequence whose plan drops
-    every field mode: the default ``tol=`` does so for some reads, not all, and ``tol=None`` keeps the residual) is served as before and
+    every field mode: a stated ``tol=`` does so for some reads, not all, and the default ``tol=None`` keeps the residual) is served as before and
     returns ``Phi = None``.
 
     ``read`` is passed to :meth:`ReplayPack.walker_phases` (``tol=``, ``K=``, ``tissue=``, ``compartment=`` ...);
@@ -1329,7 +1329,7 @@ def phase_vectors(pack, build, bvalues, **read):
             "vector M assembled from the x, y, z phases would carry it sum(n) times instead of once and n . M would not be "
             "the phase of a gradient along n; read walker_phases / walker_signals per direction, use a read that "
             "carries no field term (field_term_active is False for it; a spin echo has none only when its plan "
-            "drops every field mode, which the default tol= does for some reads and not others, and tol=None "
+            "drops every field mode, which a stated tol= does for some reads and not others, and tol=None "
             "never does) or leaves the field inactive, or use phase_split, which separates the field "
             "phase where the compartments are declared uniform")
     w, ew, phi = pack.walker_phases(wf, **read)
