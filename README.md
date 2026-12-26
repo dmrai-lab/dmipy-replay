@@ -187,7 +187,7 @@ pack.pinned.uri        # 'hf://owner/name@3f9c...(40 hex digits)/path.rpk': reop
 
 `pinned` is the same on every route (`None` for a local file). A whole pack is downloaded once into the cache
 (`$DMIPY_REPLAY_CACHE`, else `~/.cache/dmipy-replay`) **keyed by the commit sha**, and its sha256 is checked against the
-manifest's row at the same commit; a mismatch is refused. A full sha that is cached needs no network. A pack read by byte
+manifest's row at the same commit; a mismatch is refused. A file the Hub states a sha256 for is kept once by that digest, however many revisions carry it, and checked against it on arrival; set `DMIPY_REPLAY_CACHE_MAX_BYTES` to limit the cache, and see it or empty it with `python -m dmipy_replay.replay.hub_cache info` / `clear`. A full sha that is cached needs no network. A pack read by byte
 range or by `windows=range(k)` (a pack's leading storage windows) is not downloaded whole.
 
 Three refusals, each naming the address: an unknown revision (`UnknownRevision`), a file the revision does not have
