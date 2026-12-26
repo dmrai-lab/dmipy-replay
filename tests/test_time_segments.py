@@ -109,6 +109,7 @@ def test_a_hub_layout_opens_from_the_files_its_partitions_need(tmp_path, monkeyp
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         shutil.copy(DATA / "time_segments" / rel, dest)
     monkeypatch.setattr(hub, "_download", download)
+    monkeypatch.setattr(hub, "_digests", lambda repo, sha: {})        # no digests: kept by revision, as before
     lay = TimeSegmentLayout.open("hf://owner/name/time_segments", partitions=["box"])
     assert asked[0] == "manifest.json" and not any(a.startswith("p_") and a != "p_box.npy" for a in asked)
     S, _ = lay.image(ACQ["box"][1])

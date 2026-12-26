@@ -322,6 +322,7 @@ def test_a_time_segment_layout_listing_an_unimplemented_feature_is_refused(tmp_p
         shutil.copy(root / rel, dest)
 
     monkeypatch.setattr(hub, "_download", download)
+    monkeypatch.setattr(hub, "_digests", lambda repo, sha: {})        # no digests: kept by revision, as before
     uri = "hf://owner/name/time_segments"
     with pytest.raises(FeatureRefusal, match=MISSING_WATER) as exc:
         TimeSegmentLayout.open(uri)

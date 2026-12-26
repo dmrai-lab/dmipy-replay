@@ -234,7 +234,8 @@ def test_an_answer_from_another_commit_than_the_pinned_one_is_refused(world):
 
 # ----------------------------------------------------------------------------------- the cache
 def _cache_files(world):
-    return [str(p) for p in world.cache.rglob("*") if p.is_file()]
+    """The files held, not the per-revision table of digests (bookkeeping that holds no file's content)."""
+    return [str(p) for p in world.cache.rglob("*") if p.is_file() and p.name != hub.DIGESTS]
 
 
 def test_the_cache_is_keyed_by_the_commit_and_a_cached_sha_needs_no_network(world):

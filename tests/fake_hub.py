@@ -5,6 +5,7 @@ for both), 404 with ``X-Error-Code`` for an unknown revision and for a missing f
 Every request is logged. Nothing of the reader is replaced: the reader is pointed at it through ``hub.ENDPOINT``."""
 import contextlib
 import hashlib
+import json
 import http.server
 import threading
 import urllib.parse
@@ -26,6 +27,7 @@ class FakeHub:
         self.redirect_self = False     # resolve answers 302 to this host's /blob/ (the Hub's own redirect)
         self.on_request = None         # called with the log entry before the answer is sent
         self.commit_header = None      # a commit to state in X-Repo-Commit instead of the true one
+        self.no_digest = set()         # paths the Hub lists without a sha256 (as for small text files)
         self.url = None
         self._srv = None
 
@@ -41,6 +43,17 @@ class FakeHub:
 
     def move(self, repo, ref, sha):
         self.repos[repo]["refs"][ref] = sha
+
+    def siblings(self, repo, sha):
+        """The files of a commit as the Hub lists them with ``?blobs=true``: a file that is not small text carries its
+        sha256 under ``lfs``; ``self.no_digest`` is a set of paths that never do."""
+        out = []
+        for path, data in sorted(self.repos[repo]["commits"][sha].items()):
+            row = {"rfilename": path, "size": len(data)}
+            if not path.endswith((".json", ".md")) and path not in self.no_digest:
+                row["lfs"] = {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+            out.append(row)
+        return out
 
     def requests(self, kind=None):
         return [e for e in self.log if kind is None or e["kind"] == kind]
@@ -94,7 +107,12 @@ class FakeHub:
                         hub.on_request(entry)
                     if answer[0] != 200:
                         return self.refuse(*answer, head)
-                    return self.reply(200, ('{"sha": "%s"}' % answer[1]).encode(), {"Content-Type": "application/json"}, head)
+                    if self.blobs_asked():
+                        entry["kind"] = "digests"
+                        body = {"sha": answer[1], "siblings": hub.siblings(repo, answer[1])}
+                    else:
+                        body = {"sha": answer[1]}
+                    return self.reply(200, json.dumps(body).encode(), {"Content-Type": "application/json"}, head)
                 if segs[:1] == ["datasets"] and len(segs) >= 6 and segs[3] == "resolve":
                     entry["kind"] = "resolve"
                     repo = f"{segs[1]}/{segs[2]}"
@@ -122,6 +140,9 @@ class FakeHub:
                         return self.refuse(404, "EntryNotFound", head)
                     return self.send_file(data, head, {})
                 self.reply(404, b"", {}, head)
+
+            def blobs_asked(self):
+                return "blobs=true" in urllib.parse.urlsplit(self.path).query.split("&")
 
             def lookup(self, repo, name):
                 r = hub.repos[repo]

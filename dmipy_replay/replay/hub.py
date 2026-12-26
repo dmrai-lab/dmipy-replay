@@ -10,7 +10,12 @@ one, is checked against it). The pinned address, ``hf://owner/name@<sha>/path``,
 A dataset holds its packs and a ``manifest.json`` (``{"schema": "substratecommons/1", "packs": [row, ...]}``, one row
 per pack: its path, sha256, bytes, licence, band, floor). The cache is keyed by the commit sha: a whole pack is
 downloaded once and its sha256 checked against its row, and a pack whose sha is cached needs no network;
-:func:`fetch_windows` reads only a pack's leading storage windows (RPK.md 4.3) by HTTP byte range. A token is read
+:func:`fetch_windows` reads only a pack's leading storage windows (RPK.md 4.3) by HTTP byte range. A file is kept
+by its CONTENT where the Hub states a sha256 for it (every large file): one copy under that digest, linked from each
+revision's folder, checked against the digest once when it arrives and refused by name when it differs; the digests
+of a revision are one small request, kept beside the cache. Files the Hub states no sha256 for (small text files, the
+manifest) are kept by revision, as before. See :mod:`dmipy_replay.replay.hub_cache` for the limit and the commands.
+A token is read
 from ``HF_TOKEN``, then the Hub client's own token file, when present, and is sent only to the Hub's own host (never
 across a redirect to another); public datasets need none.
 """
@@ -20,6 +25,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -27,6 +33,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from . import hub_cache
 from .container import loads_header, parse_header, tensor_of, read_safetensors, write_safetensors
 
 ENDPOINT = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
@@ -330,18 +337,26 @@ def pin(uri, revision=None):
     return Pinned(repo, _resolved(repo, _reconcile(uri, stated, revision), path), path)
 
 
-def _download(url, dest, *, where=None):
+def _download(url, dest, *, where=None, sha256=None):
+    """``url`` into ``dest``, written beside it and renamed into place. With ``sha256`` the digest is computed on the way
+    and checked before the rename: a file that differs is refused by name and not kept."""
     os.makedirs(os.path.dirname(dest), exist_ok=True)
-    tmp = tempfile.NamedTemporaryFile(dir=os.path.dirname(dest), delete=False)
+    tmp = tempfile.NamedTemporaryFile(dir=os.path.dirname(dest), prefix=hub_cache.TMP, delete=False)
     try:
+        h = hashlib.sha256()
         try:
             with _open(url, commit=where.sha if where else None) as r:
-                shutil.copyfileobj(r, tmp, 1 << 24)
+                for chunk in iter(lambda: r.read(1 << 24), b""):
+                    h.update(chunk)
+                    tmp.write(chunk)
         except urllib.error.HTTPError as e:
             if where is None:
                 raise
             raise _refused(e, where.repo, where.sha, where.path, "file") from None
         tmp.close()
+        if sha256 is not None and h.hexdigest() != sha256:
+            raise ValueError(f"{where.uri if where else url}: the file's sha256 is {h.hexdigest()}, the Hub states "
+                             f"{sha256}; refusing to load it (nothing was kept)")
         os.replace(tmp.name, dest)
     finally:
         tmp.close()
@@ -365,12 +380,85 @@ def _cached(repo, revision, path, suffix=""):
     return os.path.join(cache_dir(), f"datasets--{owner}--{name}", revision, path.replace("/", "__") + suffix)
 
 
+# ------------------------------- the content store -------------------------------
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+DIGESTS = ".digests.json"
+
+
+def _digests(repo, sha):
+    """``{path: sha256}`` of the files the Hub states a sha256 for at commit ``sha`` (the files it keeps as LFS objects;
+    a small text file has none and is absent). One request per revision, kept in the revision's folder: a revision
+    whose table is there needs no network."""
+    local = _cached(repo, sha, DIGESTS)
+    if os.path.isfile(local):
+        with open(local) as f:
+            return json.load(f)
+    try:
+        with _open(f"{ENDPOINT}/api/datasets/{repo}/revision/{urllib.parse.quote(sha, safe='')}?blobs=true", commit=sha) as r:
+            body = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        raise _refused(e, repo, sha, None, "revision") from None
+    if body.get("sha") != sha:
+        raise HubError(_address(repo, sha), f"the Hub answered for commit {body.get('sha')!r}, not for {sha}")
+    table = {}
+    for f in body.get("siblings") or []:
+        d = ((f.get("lfs") or {}).get("sha256") or "").lower()
+        if _DIGEST.fullmatch(d):
+            table[f["rfilename"]] = d
+    os.makedirs(os.path.dirname(local), exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile("w", dir=os.path.dirname(local), prefix=hub_cache.TMP, delete=False)
+    with tmp:
+        json.dump(table, tmp)
+    os.replace(tmp.name, local)
+    return table
+
+
+def _link(blob, local):
+    """``local`` -> ``blob``, made beside and renamed into place (a symbolic link, else a hard link, else a copy)."""
+    os.makedirs(os.path.dirname(local), exist_ok=True)
+    tmp = os.path.join(os.path.dirname(local), f"{hub_cache.TMP}{os.getpid()}-{threading.get_ident()}-{os.path.basename(local)}")
+    for make in (os.symlink, os.link, shutil.copyfile):
+        try:
+            if os.path.lexists(tmp):
+                os.unlink(tmp)
+            make(os.path.abspath(blob), tmp)
+            break
+        except OSError:
+            continue
+    else:
+        raise HubError(local, "could not link or copy the stored file into place")
+    os.replace(tmp, local)
+
+
+def _obtain(where, local):
+    """Put the file ``where`` names at ``local``. Found there (a link, or a file an older version wrote): nothing to do
+    and no network. Else, a file the Hub states a sha256 for is looked up in the content store by it and downloaded only
+    when absent, checked on arrival; one it states none for is downloaded to ``local`` by revision. Returns the sha256
+    the file was checked against, or ``None`` for a file kept by revision; ``False`` when nothing had to be fetched."""
+    if os.path.isfile(local):
+        if os.path.islink(local):               # a link into the store: read now, and held by this process
+            hub_cache.use(os.path.realpath(local))
+        return False
+    digest = _digests(where.repo, where.sha).get(where.path)
+    if digest is None:
+        _download(_resolve_url(where.repo, where.path, where.sha), local, where=where)
+        return None
+    root = cache_dir()
+    blob = hub_cache.blob_path(root, digest)
+    if not os.path.isfile(blob):
+        _download(_resolve_url(where.repo, where.path, where.sha), blob, where=where, sha256=digest)
+    _link(blob, local)
+    hub_cache.use(blob)
+    hub_cache.prune(root=root)
+    return digest
+
+
 # ------------------------------- the manifest -------------------------------
 def _manifest_at(repo, sha):
     local = _cached(repo, sha, MANIFEST)
     if not os.path.isfile(local):
         try:
-            _download(_resolve_url(repo, MANIFEST, sha), local, where=Pinned(repo, sha, MANIFEST))
+            _obtain(Pinned(repo, sha, MANIFEST), local)
         except NoSuchFile:
             return None
     with open(local) as f:
@@ -398,15 +486,17 @@ def _refuse_non_pack(uri, path):
 
 
 def fetch_pinned(pinned):
-    """The local cache path of a :class:`Pinned` pack, downloaded once under its commit and its sha256 checked against
-    the manifest row of that commit when it has one (a mismatch raises). A pack already cached needs no network."""
+    """The local cache path of a :class:`Pinned` pack: found by its content when the Hub states a sha256 for it (downloaded
+    only when no revision brought it before, checked against that digest on arrival), else downloaded once under its
+    commit; when downloaded, also checked against the manifest row of that commit when it has one (a mismatch raises).
+    A pack already cached needs no network."""
     local = _cached(pinned.repo, pinned.sha, pinned.path)
-    if not os.path.isfile(local):
-        _download(_resolve_url(pinned.repo, pinned.path, pinned.sha), local, where=pinned)
+    got = _obtain(pinned, local)
+    if got is not False:                        # fetched just now: the manifest's row is checked as well
         m = _manifest_at(pinned.repo, pinned.sha) or {}
         rows = [r for r in m.get("packs") or [] if r.get("path") == pinned.path]
         if rows and rows[0].get("sha256"):
-            got = sha256_of(local)
+            got = got or sha256_of(local)
             if got != rows[0]["sha256"]:
                 os.unlink(local)
                 raise ValueError(f"{pinned.uri}: the file's sha256 is {got}, the manifest says {rows[0]['sha256']}; "
@@ -426,11 +516,11 @@ def _fetch_tree(repo, sha, paths, workers=8):
     from concurrent.futures import ThreadPoolExecutor
     owner, name = repo.split("/", 1)
     root = os.path.join(cache_dir(), f"datasets--{owner}--{name}", sha, "tree")
+    _digests(repo, sha)                        # once, before the workers: they would each ask for it
 
     def one(path):
         local = os.path.join(root, *path.split("/"))
-        if not os.path.isfile(local):
-            _download(_resolve_url(repo, path, sha), local, where=Pinned(repo, sha, path))
+        _obtain(Pinned(repo, sha, path), local)
     with ThreadPoolExecutor(max_workers=max(1, int(workers))) as ex:
         list(ex.map(one, list(paths)))
     return root
