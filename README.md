@@ -104,7 +104,7 @@ axial_diffusion=True)` to get the individual factors.
 
 ## Plan before read
 
-A replay reads every stored position band and field mode unless you state `tol=`: it then chooses the fewest whose estimated
+A replay reads every stored position band and field mode unless you state `tol=`. It then chooses the fewest whose estimated
 truncation error meets the planning target of `tol` (`PLAN_TOL`, 0.25, is the usual one) times the pack's Monte-Carlo floor. Before decoding any band, `pack.plan(seq)`
 reports the counts, the error estimate, the variance sources and the bytes to read. A replay result carries that plan
 as `S.plan`. Pass `K=` or `modes=` to read a stated depth. For comparisons with exact solutions, read with the default
