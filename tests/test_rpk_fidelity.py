@@ -266,8 +266,9 @@ def test_remote_plans_views_results_and_whole_load_inherit_admission(floorless_h
     before = len(floorless_hub.requests)
     whole = remote.load()
     assert whole.meta["uncertified"] == LABEL and whole.source == URI
-    assert floorless_hub.requests[before] == (floorless_hub.pack_url, None)    # the open's own commit: no second lookup
-    assert (floorless_hub.pack_url, None) in floorless_hub.requests[before:]
+    digests = "https://huggingface.co/api/datasets/fixture/local/revision/fixture-revision?blobs=true"
+    # the digests and the file, both at the open's own commit: no second lookup of a revision
+    assert floorless_hub.requests[before:before + 2] == [(digests, None), (floorless_hub.pack_url, None)]
     _assert_plan_advisory(whole.plan(seq))
 
 

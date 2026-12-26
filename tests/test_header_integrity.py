@@ -97,6 +97,7 @@ def test_loads_header_is_json_loads_for_unique_keys():
 NON_METADATA_JSON = {            # file::function: how many raw parsers it holds, and what they read
     "acquisition/scanner_constants.py::<module>": (1, "bundled scanner constants"),
     "acquisition/scanner_constants.py::conformance_problems": (1, "bundled scanner schema"),
+    "replay/hub.py::_digests": (2, "Hub API response listing a revision's file digests, that table as kept in the cache"),
     "replay/hub.py::revision_of": (1, "Hub API response resolving a dataset revision"),
     "replay/weights/finish.py::_load_stored_tables": (2, "finish-table cache key, finish-table cache scalars"),
     "replay/weights/finish.py::_StoredHorizon.__init__": (1, "finish checkpoint inputs and statistics"),
