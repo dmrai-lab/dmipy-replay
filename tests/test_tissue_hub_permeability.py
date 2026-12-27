@@ -11,6 +11,7 @@ and its column declares that one permeability alone (a single rung); a wider dec
 import dataclasses
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -290,3 +291,33 @@ def test_a_remote_weighted_read_judges_the_target_by_the_range_of_its_weights(pa
             weighted(remote, seq, leak(0.6 * KAPPA_REF))
         with pytest.raises(ValueError, match=r"^walls\[0\] 'membrane'\.permeability: .*not the walked pair"):
             remote.replay(seq, tissue=leak(0.6 * KAPPA_REF))
+
+
+# ----- sealed objects beside leaking ones -----------------------------------------------------------------------------------
+class _Column:
+    """What the two functions ask of a column: 4 objects, two of them sealed, and two designs of 3 rungs."""
+    n_objects, n_bands, length_m = 4, 2, 1e-6
+    header = {"sealed_objects": [0, 2], "reference": {"designs": [
+        {"rungs": [[0, 0.01, 0, 0.02], [0, 0.03, 0, 0.05], [0, 0.04, 0, 0.07]]},
+        {"rungs": [[0, 0.02, 0, 0.02], [0, 0.03, 0, 0.05], [0, 0.06, 0, 0.06]]}]}}
+
+    def to_column_units(self, kappa, D):
+        return np.asarray(kappa, np.float64) * self.length_m / D
+
+
+def test_the_declared_range_is_that_of_the_leaking_objects_alone():
+    pack = SimpleNamespace(weights=_Column(), diffusivity=2e-9)
+    assert weights_read.declared_permeability(pack) == pytest.approx((0.02 * 2e-3, 0.06 * 2e-3))
+
+
+def test_one_number_is_the_permeability_of_the_leaking_objects_and_leaves_the_sealed_ones_closed():
+    for kappa in (4e-5, 1.2e-4):                       # both ends of the declared range
+        table = weights_read._weighted_target(_Column(), Tissue(kappa_target=kappa), 2e-9)
+        by_hand = weights_read._weighted_target(_Column(), Tissue(kappa_target=np.array([0, kappa, 0, kappa])), 2e-9)
+        assert np.array_equal(table, by_hand) and np.all(table[:, [0, 2]] == 0) and np.all(table[:, [1, 3]] > 0)
+
+
+def test_a_pack_whose_every_object_is_sealed_holds_no_range():
+    column = _Column()
+    column.header = dict(column.header, sealed_objects=[0, 1, 2, 3])
+    assert "sealed" in weights_read.declared_permeability(SimpleNamespace(weights=column, diffusivity=2e-9))
