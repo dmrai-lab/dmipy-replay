@@ -1,0 +1,6 @@
+{
+  "surface_relaxivity": 4.886e-06,
+  "susceptibility": {"chi_iso": -1e-07, "chi_aniso": -1e-07},
+  "nominal_field_T": 3.0,
+  "pools": {"intra": {"T2": 0.08}}
+}

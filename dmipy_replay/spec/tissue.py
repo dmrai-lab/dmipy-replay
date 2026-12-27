@@ -5,6 +5,7 @@ for them, explicitly. The scanner's field is not tissue and is the replay's ``sc
 is the pose's (``orientation=``).
 """
 import dataclasses
+import functools
 from dataclasses import dataclass
 from typing import Optional
 
@@ -204,3 +205,176 @@ def _by_pool_id(spec, values, what):
                          f"embedded spec {names} (float('inf') for no decay in a pool). A pool the walk never "
                          f"seeds still takes one, since the mapping is judged on the spec, not on the walkers")
     return [values[n] for n in names]
+
+
+# ---- the solver's tissue dictionary: one tissue for the walk and for a solver (dmipy_analytic.substrate) ---------------------
+_DICT_KEYS = {"D", "T1", "T2", "susceptibility", "surface_relaxivity", "nominal_field_T", "pools", "walls"}
+_OWN_KEYS = {"pools": {"D", "T1", "T2", "susceptibility"}, "walls": {"surface_relaxivity"}}
+_SIDES = ("inside", "outside")
+
+
+def _refuse(key, reason):
+    raise ValueError(f"{key}: {reason}")
+
+
+def _number(x, key, *, positive=False, nonnegative=False):
+    """The solver's own checks and texts, so one tissue is refused by one sentence on both sides."""
+    if isinstance(x, bool) or not isinstance(x, (int, float, np.integer, np.floating)) or not np.isfinite(x):
+        _refuse(key, f"a finite number is wanted, not {x!r}")
+    if positive and not x > 0:
+        _refuse(key, f"a positive number is wanted, not {x!r}")
+    if nonnegative and not x >= 0:
+        _refuse(key, f"a non-negative number is wanted, not {x!r}")
+    return float(x)
+
+
+def _only(d, allowed, key, what):
+    if not isinstance(d, dict):
+        _refuse(key, f"an object is wanted, not {type(d).__name__}")
+    unknown = sorted(set(d) - allowed)
+    if unknown:
+        _refuse(f"{key}.{unknown[0]}", f"a key this reader does not know ({what}; known: {sorted(allowed)})")
+
+
+def _values(d, key):
+    """One level of the dictionary as validated numbers (a relaxivity as ``{"inside", "outside"}``)."""
+    out = {}
+    for name, v in d.items():
+        if name in ("D", "T1", "T2"):
+            out[name] = _number(v, f"{key}.{name}", positive=True)
+        elif name == "susceptibility":
+            _only(v, {"chi_iso", "chi_aniso"}, f"{key}.{name}", "susceptibility of tissue")
+            out[name] = {n: _number(x, f"{key}.{name}.{n}") for n, x in v.items()}
+        elif name == "surface_relaxivity":
+            if isinstance(v, dict):
+                _only(v, set(_SIDES), f"{key}.{name}", "sided values")
+                for s in _SIDES:
+                    if s not in v:
+                        _refuse(f"{key}.{name}.{s}", "the file leaves out a value that is required")
+                out[name] = {s: _number(v[s], f"{key}.{name}.{s}", nonnegative=True) for s in _SIDES}
+            else:
+                r = _number(v, f"{key}.{name}", nonnegative=True)
+                out[name] = {s: r for s in _SIDES}
+    return out
+
+
+def tissue_from_dictionary(spec, doc, *, scanner=None, walk_D=None):
+    """The solver's tissue dictionary (``dmipy_analytic.substrate``: ``D``, ``T1``, ``T2``, ``surface_relaxivity``,
+    ``susceptibility``, ``nominal_field_T``, ``pools``, ``walls``, the file's own names) translated into this reader's
+    settings, against the pack's substrate ``spec``: ``(tissue, scanner, overrides)``.
+
+    The spec's nominal values (:meth:`Tissue.from_spec`) are the file's; the dictionary overrides them as it does in the
+    solver, and ``overrides`` lists what it replaced, in the solver's form and order (``Substrate.overrides``). No value is
+    computed: ``T1`` / ``T2`` go to the pools, a relaxivity to ``rho2``, ``chi`` to the field source, ``nominal_field_T`` to the
+    scanner's field (its direction stays the scanner's). What the walk fixed -- ``D`` -- is refused unless equal to the
+    pool's own (``walk_D`` for a pool whose spec leaves it open). The contact channel carries ONE relaxivity for every wall
+    face, so unequal faces are refused. A name the spec lacks, an unknown key, a value beyond ``spec.limits``, and a field
+    given by both ``nominal_field_T`` and ``scanner`` (unless equal) are refused, by the solver's key."""
+    _only(doc, _DICT_KEYS, "tissue", "tissue")
+    top = _values({k: v for k, v in doc.items() if k not in ("pools", "walls", "nominal_field_T")}, "tissue")
+    own = {"pools": {}, "walls": {}}
+    for group, known in (("pools", {p.name for p in spec.pools}), ("walls", {w.name for w in spec.walls})):
+        if group in doc and not isinstance(doc[group], dict):
+            _refuse(f"tissue.{group}", "an object by name is wanted")
+        for name, d in doc.get(group, {}).items():
+            _only(d, _OWN_KEYS[group], f"tissue.{group}.{name}", "tissue")
+            own[group][name] = _values(d, f"tissue.{group}.{name}")
+            if name not in known:
+                _refuse(f"tissue.{group}.{name}", f"the pack's substrate has no {group[:-1]} of this name")
+    sources = [p for p in spec.pools if p.susceptibility is not None]
+    if any("susceptibility" in d for d in (top, *own["pools"].values())) and not sources:
+        _refuse("tissue.susceptibility", "the pack's substrate has no pool that is a field source")
+    for name, d in own["pools"].items():
+        if "susceptibility" in d and spec.pool(name).susceptibility is None:
+            _refuse(f"tissue.pools.{name}.susceptibility", "this pool is not a field source")
+    base, overrides, times, chi = Tissue.from_spec(spec), [], {"T1": {}, "T2": {}}, {}
+
+    def resolve(key, name, file_value, layers):
+        for source, d in layers:
+            if name in d:
+                overrides.append({"key": key, "file": file_value, "tissue": dict(d[name]) if isinstance(d[name], dict) else d[name], "from": source})
+                return d[name]
+        return None
+    for p in spec.pools:
+        mine = (f"tissue.pools.{p.name}", own["pools"].get(p.name, {}))
+        layers = [mine] + ([("tissue", top)] if p.water_fraction is not None else [])      # the top level: pools with a volume
+        for n in ("D", "T1", "T2"):
+            v = resolve(f"pools[{p.id}] {p.name!r}.{n}", n, getattr(p, n), layers)
+            if v is None:
+                continue
+            if n == "D":
+                fixed = walk_D if p.D is None else p.D
+                if fixed is None or float(v) != float(fixed):
+                    where = "tissue.D" if n not in mine[1] else f"{mine[0]}.D"
+                    _refuse(where, f"the walk fixed the diffusivity of pool {p.name!r} at {fixed!r} m^2/s, not {v!r}")
+            else:
+                times[n][p.name] = v
+        if p.susceptibility is not None:
+            kept = {}
+            for n in ("chi_iso", "chi_aniso"):
+                kept[n] = getattr(p.susceptibility, n)
+                v = resolve(f"pools[{p.id}] {p.name!r}.susceptibility.{n}", n, kept[n],
+                            [(s, {n: d["susceptibility"][n]}) for s, d in (mine, ("tissue", top)) if n in d.get("susceptibility", {})])
+                kept[n] = kept[n] if v is None else v
+            chi[p.name] = kept
+    faces = []
+    for i, w in enumerate(spec.walls):
+        mine = own["walls"].get(w.name, {})
+        file_rho = {s: float(getattr(w.surface_relaxivity, s)) for s in _SIDES}
+        v = resolve(f"walls[{i}] {w.name!r}.surface_relaxivity", "surface_relaxivity", dict(file_rho),
+                    [(f"tissue.walls.{w.name}", mine), ("tissue", top)])
+        rho = file_rho if v is None else dict(v)
+        faces += [(f"walls[{i}] {w.name!r}.surface_relaxivity.{s}", rho[s]) for s in _SIDES]
+        cap = None if spec.limits is None else spec.limits.max_surface_relaxivity_m_per_s
+        if cap is not None and max(rho.values()) > 0:
+            own_cap = cap if not isinstance(cap, dict) else cap.get(w.name)
+            if own_cap is None:
+                _refuse(f"walls[{i}] {w.name!r}.surface_relaxivity", "limits.max_surface_relaxivity_m_per_s has no entry for this wall")
+            if max(rho.values()) > own_cap:
+                _refuse(f"walls[{i}] {w.name!r}.surface_relaxivity", f"{max(rho.values())!r} m/s is above the limit of {own_cap!r} m/s")
+    changes = {n: {**(getattr(base, n) or {}), **t} for n, t in times.items() if t}
+    if any(o["key"].endswith(".surface_relaxivity") for o in overrides):
+        if spec.domain.surface_relaxivity:
+            faces.append(("domain.surface_relaxivity", float(spec.domain.surface_relaxivity)))
+        for key, v in faces:
+            if v != faces[0][1]:
+                _refuse(key, f"the pack's contact channel carries one relaxivity for every wall face ({faces[0][1]!r} m/s at "
+                             f"{faces[0][0]}), not {v!r}")
+        changes["rho2"] = faces[0][1]
+    if any("susceptibility" in o["key"] for o in overrides):
+        first = next(iter(chi.items()))
+        for name, kept in chi.items():
+            if kept != first[1]:
+                _refuse("tissue.susceptibility", f"pools {first[0]!r} and {name!r} are field sources of different susceptibility: "
+                                                  "the pack's field has one")
+        changes["chi_iso"] = first[1]["chi_iso"]
+        changes["chi_aniso"] = 0.0 if first[1]["chi_aniso"] is None else first[1]["chi_aniso"]   # lab: fallback-ok a source that states no anisotropy is isotropic (as from_spec)
+    if "nominal_field_T" in doc:
+        B0 = _number(doc["nominal_field_T"], "tissue.nominal_field_T", positive=True)
+        cap = None if spec.limits is None else spec.limits.max_field_T
+        if cap is not None and B0 > cap:
+            _refuse("tissue.nominal_field_T", f"{B0!r} T is above limits.max_field_T = {cap!r}")
+        overrides.append({"key": "nominal_field_T", "file": spec.nominal_field_T, "tissue": B0, "from": "tissue"})
+        if scanner is None:
+            scanner = B0
+        else:
+            from ..replay.replay import scanner_field
+            if float(scanner_field(scanner).B0) != B0:
+                _refuse("tissue.nominal_field_T", f"{B0!r} T, and scanner= gives {scanner_field(scanner).B0!r} T: a setting is "
+                                                  "given once, or both ways equal")
+    return base.replace(**changes), scanner, overrides
+
+
+def takes_tissue_dictionary(read):
+    """A read of a pack that takes ``tissue=`` also as the solver's dictionary (:func:`tissue_from_dictionary`): translated
+    once, here, against the pack's substrate; the read itself sees a :class:`Tissue` and the scanner. The overrides are on the
+    pack afterwards (``pack.overrides``)."""
+    @functools.wraps(read)
+    def wrapper(pack, *args, **kw):
+        if isinstance(kw.get("tissue"), dict):
+            if pack.substrate is None:
+                _refuse("tissue", "a dictionary is read against the pack's substrate description, and this pack embeds none")
+            kw["tissue"], kw["scanner"], pack.overrides = tissue_from_dictionary(
+                pack.substrate, kw["tissue"], scanner=kw.get("scanner"), walk_D=pack.diffusivity)
+        return read(pack, *args, **kw)
+    return wrapper
