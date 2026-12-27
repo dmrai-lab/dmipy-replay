@@ -492,13 +492,50 @@ def _walked_reference(pack):
     return resolve_header(block["header"], ArraySource(pack._column_tensors))
 
 
-def _wall_objects(walls, n_objects):
-    """Map table columns to wall instances where the spec describes the same objects."""
-    counts = [len((w.surface.instances or {}).get("radii") or [w.surface.radius]) for w in walls]
-    if sum(counts) != n_objects:
+def _object_keys(wall, count):
+    """What names each instance of a wall as an object in space: its kind, centre and axis (and length); ``None`` where the
+    spec does not declare them all, so that nothing can be said of which instances share an object."""
+    from ..orbit import _surface_cylinders
+
+    surface = wall.surface
+    if surface.kind not in ("cylinder", "sphere"):
         return None
-    edges = np.cumsum([0, *counts])
-    return [np.arange(a, b) for a, b in zip(edges, edges[1:])]
+    instances = _surface_cylinders(vars(surface))
+    if len(instances) != count:
+        return None
+    axis = None
+    if surface.kind == "cylinder":
+        axis = None if surface.axis is None else np.asarray(surface.axis, dtype=float)
+        if axis is None or axis.shape != (3,) or not np.isfinite(axis).all() or np.linalg.norm(axis) == 0:
+            return None
+        axis = axis / np.linalg.norm(axis)
+        axis = axis * (1.0 if axis[np.flatnonzero(axis)[0]] > 0 else -1.0)      # an axis and its opposite are one axis
+        axis = tuple(axis)
+    length = None if surface.length is None else float(surface.length)
+    return [(surface.kind, tuple(np.asarray(centre, dtype=float)), axis, length) for centre, _ in instances]
+
+
+def _wall_objects(walls, n_objects):
+    """Map the weights' objects to the walls' instances: per wall, the object of each of its instances.
+
+    Walls with the same centre (and, for a cylinder, the same axis) are ONE object, as the inner wall and the sheath of a
+    myelinated axon are: they are counted once, by first appearance, and each instance names its object. Where the spec does
+    not declare every centre, instances are counted as they are. The objects must meet the weights' count one to one: a
+    wall that holds one centre twice, or a count that differs, gives ``None`` (nothing can be matched)."""
+    counts = [len((w.surface.instances or {}).get("radii") or [w.surface.radius]) for w in walls]
+    keys = [_object_keys(w, c) for w, c in zip(walls, counts)]
+    if any(k is None for k in keys):
+        if sum(counts) != n_objects:
+            return None
+        edges = np.cumsum([0, *counts])
+        return [np.arange(a, b) for a, b in zip(edges, edges[1:])]
+    named = {}
+    objects = []
+    for wall_keys in keys:
+        if len(set(wall_keys)) != len(wall_keys):
+            return None
+        objects.append(np.array([named.setdefault(key, len(named)) for key in wall_keys], dtype=np.intp))
+    return objects if len(named) == n_objects else None
 
 
 def _inside_objects(wall, domain, starts, wall_sealed):
@@ -696,11 +733,13 @@ def walked_permeabilities(pack, compartment=None, *, pools=None, start_rows=None
         matches = np.logical_and.reduce([_matches_wall(walked, w, None) for w in walls])
         suspect &= ~matches
     else:
+        differs = np.zeros_like(suspect)                  # an object is read at its file values only if EVERY wall of it is
         for wall, indices in zip(walls, objects):
             matches = _matches_wall(walked[:, indices], wall, indices)
             if not (wall.permeability.in_to_out or wall.permeability.out_to_in):
                 leaking[indices] &= np.any(walked[:, indices] > 0, axis=0)
-            suspect[indices] &= ~matches
+            differs[indices] |= ~matches
+        suspect &= differs
     low, high = walked
     from ...spec.tissue import SAME_VALUE
     suspect |= leaking & (high - low > SAME_VALUE * high)
