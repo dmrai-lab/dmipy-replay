@@ -127,7 +127,10 @@ def test_the_direction_of_the_field_stays_the_scanners(lumen, seq):
     assert not np.array_equal(got, along_z)
 
 
-def test_every_read_of_a_pack_takes_the_dictionary(lumen, seq):
+@pytest.mark.parametrize("poses", [False, True])
+def test_every_read_of_a_pack_takes_the_dictionary(lumen, seq, poses):
+    if poses:
+        pytest.importorskip("scipy.special")                     # the rotations of the 'pose' extra
     doc = {"surface_relaxivity": R, "susceptibility": CHI, "nominal_field_T": 3.0, "T2": 0.08}
     tissue = lumen.nominal.replace(rho2=R, T2=ALL, **CHI)
     reads = {
@@ -141,6 +144,8 @@ def test_every_read_of_a_pack_takes_the_dictionary(lumen, seq):
         "pose_series": lambda t, s: tuple(np.asarray(r.coeffs) for r in lumen.pose_series([seq], tissue=t, scanner=s).responses()),
     }
     for name, read in reads.items():
+        if name.startswith("pose") is not poses:
+            continue
         same(read(doc, None), read(tissue, 3.0))
         assert [o["key"] for o in lumen.overrides][-1] == "nominal_field_T", name
         lumen.overrides = []
