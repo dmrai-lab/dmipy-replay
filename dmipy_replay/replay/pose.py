@@ -17,6 +17,7 @@ from dmipy_analytic import harmonics
 
 from . import so3 as _r_so3
 from .phases import Phases, current
+from ..spec.tissue import takes_tissue_dictionary
 from .replay import _compile_continuous, _path_field_channels, _stored_channel
 
 __all__ = ["PoseResponse", "pose_responses", "analytic_pose_response"]
@@ -130,6 +131,7 @@ class PoseResponse:
         return self.coeffs @ A[0]
 
 
+@takes_tissue_dictionary
 def pose_responses(pack, waveforms, *, tissue=None, scanner=None, pose=None, compartment=None,
                    method="auto", keep=None, cache=None, backend="numpy", device=None):
     """:meth:`ReplayPack.pose_responses <dmipy_replay.replay.replay.ReplayPack.pose_responses>` of ``pack``: one

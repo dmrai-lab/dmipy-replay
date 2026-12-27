@@ -95,7 +95,7 @@ def test_the_block_round_trips_through_the_file(tmp_path):
 
 
 def test_a_spec_without_the_block_serialises_byte_for_byte_as_before():
-    specs = _embedded_specs()
+    specs = {k: d for k, d in _embedded_specs().items() if "limits" not in d}     # a spec WITH the block is not this test's
     assert specs, "the test data holds no embedded spec: the test has no teeth"
     payload = b"\n".join(SubstrateSpec.from_dict(d).to_json().encode() for d in specs.values())
     assert hashlib.sha256(payload).hexdigest() == "033181b1308aef991b53a654fb356e707d234b79c7528081e60915bdd098a6b9"

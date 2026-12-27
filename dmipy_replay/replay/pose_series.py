@@ -101,6 +101,8 @@ import numpy as np
 
 from dmipy_analytic import harmonics
 
+from ..spec.tissue import takes_tissue_dictionary
+
 __all__ = ["PoseSeries", "pose_series"]
 
 SERIES_GAP = 0.02
@@ -497,6 +499,7 @@ def _couple(B3, cpl, channels, l_off, K_body):
 
 # ---- the build ----------------------------------------------------------------------------------------------------
 
+@takes_tissue_dictionary
 def pose_series(pack, waveforms, *, tissue=None, scanner=None, pose=None, compartment=None, keep=None, tol=1e-8,
                 l_cap=64, direction_tol=None, backend="numpy", device=None):
     """:meth:`~dmipy_replay.replay.replay.ReplayPack.pose_series` (the module docstring is the derivation)."""

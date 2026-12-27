@@ -53,6 +53,7 @@ from .planning import CONTINUOUS_BAND_CAP, PLAN_TOL, ReadPlan, planned, waveform
 from dmipy_analytic.constants import GAMMA
 
 from ..acquisition.rf import RFSchedule
+from ..spec.tissue import takes_tissue_dictionary
 from ..acquisition.scanner_sequence import Protocol, ScannerSequence, _gradient_profiles, collinearity_rtol
 
 __all__ = ["ReplayPack", "read_rpk", "compile_scheme", "replay_signal", "replay_coefficients", "surface_logweight"]
@@ -536,6 +537,7 @@ class ReplayPack:
 
     _seeded_documents: dict[str, Any]
     _column_prefix: int | tuple[str, int]
+    overrides: list = []        # what the last read given a tissue DICTIONARY overrode, as Substrate.overrides (assigned, never mutated)
 
     @staticmethod
     def open(uri, workers=8, *, allow_uncertified=False, revision=None):
@@ -1294,6 +1296,7 @@ class ReplayPack:
         from ..spec.tissue import _by_pool_id
         return [float(v) for v in _by_pool_id(spec, values, what)]
 
+    @takes_tissue_dictionary
     def replay(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None, complex_signal=False,
                tol=None, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None, estimator="auto",
                axial_diffusion=False):
@@ -1354,6 +1357,9 @@ class ReplayPack:
           ``{pool name: seconds}`` over every pool of the embedded spec, ``inf`` for no decay. ``pack.nominal``
           is the embedded spec's values, so a paper's replay is ``replay(seq, tissue=pack.nominal,
           scanner=pack.nominal_field_T)``; ``pack.nominal.replace(T2={"intra": 0.08})`` changes one pool.
+          ``tissue`` may also be the solver's dictionary (``dmipy_analytic.substrate``, the file's own names), over the
+          spec's values: translated once (:func:`~dmipy_replay.spec.tissue.tissue_from_dictionary`), its ``nominal_field_T``
+          the scanner's field, what it overrode in ``pack.overrides``.
         * ``orientation`` -- **where the substrate sits**: its pose. **One pose** -- a 3x3 rotation (substrate
           frame -> lab), or the lab direction its axis (``spec.frame.axis``, default z) points along -- is exact by
           pose covariance: the gradient and the field are rotated into the substrate frame together, and no
@@ -1710,6 +1716,7 @@ class ReplayPack:
                                     scanner=scanner, orientation=orientation, accept_nearest=accept_nearest,
                                     pools=pools, D_lumen=D_lumen, D_water=D_water)
 
+    @takes_tissue_dictionary
     def walker_signals(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None,
                        b1_scale=None, off_resonance_T=None, tol=None, K=None, modes=None,
                        T2_b=None, T1_b=None, delta_omega_b=None, axial_diffusion=False, _band_checked=False):
@@ -1781,6 +1788,7 @@ class ReplayPack:
         w = np.asarray(self.spin_weights, np.float64)
         return w, w, planned(E, self._full_plan("the vector-Bloch route reads every band and mode"))
 
+    @takes_tissue_dictionary
     def walker_phases(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None,
                       weights=None, tol=None, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None,
                       _band_checked=False, _echo_guard=True):
@@ -1821,6 +1829,7 @@ class ReplayPack:
         w = np.asarray(self.spin_weights, np.float64)
         return w, P["pathway"] * P["ew"], planned(self._walker_phases(P, waveform), P["plan"])
 
+    @takes_tissue_dictionary
     def field_term_active(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None,
                           tol=None, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None):
         """Whether :meth:`walker_phases` of ``waveform`` carries a susceptibility-field term: the pack's declared
@@ -1908,6 +1917,7 @@ class ReplayPack:
         aniso = chi_aniso if (_has_aniso(gm, names) and chi_aniso) else 0.0
         return contract(Psi, b0_dir, B0=float(B0), chi_iso=chi_i, chi_aniso=aniso)[:, None]
 
+    @takes_tissue_dictionary
     def replay_bloch(self, waveform, *, b1_scale=None, off_resonance_T=None, tissue=None, scanner=None,
                      orientation=None, compartment=None, complex_signal=False, per_walker=False,
                      crusher_seed=0, backend="numpy", T2_b=None, T1_b=None, delta_omega_b=None):
@@ -2446,6 +2456,7 @@ class ReplayPack:
         key = "comp_static" if col["kind"] == "static" else "comp_events_label"
         return int(max(int(np.max(w.arrays[key])) for w, _, _ in self._windows())) + 1
 
+    @takes_tissue_dictionary
     def plan(self, waveform, *, tissue=None, scanner=None, orientation=None, tol=None, K=None, modes=None):
         """What a replay of ``waveform`` reads of this pack, before it reads: a :class:`~dmipy_replay.replay.planning.ReadPlan`
         with the position bands ``K`` and field modes ``modes`` the acquisition needs, their estimated truncation errors and
