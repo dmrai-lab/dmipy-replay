@@ -529,7 +529,7 @@ def _wall_objects(walls, n_objects):
             return None
         edges = np.cumsum([0, *counts])
         return [np.arange(a, b) for a, b in zip(edges, edges[1:])]
-    named = {}
+    named: dict[tuple, int] = {}
     objects = []
     for wall_keys in keys:
         if len(set(wall_keys)) != len(wall_keys):
