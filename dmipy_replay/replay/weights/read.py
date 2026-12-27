@@ -614,9 +614,11 @@ def _drawable_extrema(header):
     n_objects = header["n_objects"]
     low = np.full(n_objects, np.inf)
     high = np.full(n_objects, -np.inf)
-    for design in header["reference"]["designs"]:
-        values = np.asarray(design["rungs"], dtype=float)
-        drawable = np.asarray(design["fractions"])[:, None] > 0
+    # A layout repeats its few designs in every shard, with the same table objects: each is looked at once.
+    distinct = {(id(d["rungs"]), tuple(np.asarray(d["fractions"]) > 0)): d["rungs"] for d in header["reference"]["designs"]}
+    for (_, drawn), rungs in distinct.items():
+        values = np.asarray(rungs, dtype=float)
+        drawable = np.asarray(drawn)[:, None]
         np.minimum(low, np.min(values, axis=0, where=drawable, initial=np.inf), out=low)
         np.maximum(high, np.max(values, axis=0, where=drawable, initial=-np.inf), out=high)
     return np.stack((low, high))
