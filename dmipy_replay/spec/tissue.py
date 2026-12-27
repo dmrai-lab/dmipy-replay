@@ -288,7 +288,7 @@ def _permeability_table_summary(table):
     return {"table": summary}
 
 
-def tissue_from_dictionary(spec, doc, *, scanner=None, walk_D=None, other_permeability=None):
+def tissue_from_dictionary(spec, doc, *, scanner=None, walk_D=None, other_permeability=None, walked_permeabilities=None):
     """The solver's tissue dictionary (``dmipy_analytic.substrate``: ``D``, ``T1``, ``T2``, ``surface_relaxivity``,
     ``susceptibility``, ``nominal_field_T``, ``pools``, ``walls``, the file's own names) translated into this reader's
     settings, against the pack's substrate ``spec``: ``(tissue, scanner, overrides)``.
@@ -309,6 +309,10 @@ def tissue_from_dictionary(spec, doc, *, scanner=None, walk_D=None, other_permea
     ``kappa_target``, within the range and within ``limits.wall_exchange_time_s``; where it cannot, a permeability is
     refused unless it is the walked pair. A closed wall is never made to leak. A wall with a permeability table
     keeps its file values, summarized by direction in ``overrides``, and refuses a dictionary permeability.
+    A pack walked at SEVERAL permeabilities (its weights reach the targets between them) has no walked pair: a read without weights
+    averages over them, and the one number its file states is a reference. Such a read gives ``walked_permeabilities``, a function
+    called only when the dictionary asks for a permeability, returning ``(lowest, highest)`` (m/s) walked, the sentence saying why
+    they are not known, or ``None`` for a pack walked at one; but for ``None``, every permeability of a wall that leaks is then refused, the file's own number too.
     A weighted target for another wall cannot move a permeable table wall."""
     _only(doc, _DICT_KEYS, "tissue", "tissue")
     top = _values({k: v for k, v in doc.items() if k not in ("pools", "walls", "nominal_field_T")}, "tissue")
@@ -411,6 +415,13 @@ def tissue_from_dictionary(spec, doc, *, scanner=None, walk_D=None, other_permea
                                                   "the pack's field has one")
         changes["chi_iso"] = first[1]["chi_iso"]
         changes["chi_aniso"] = 0.0 if first[1]["chi_aniso"] is None else first[1]["chi_aniso"]   # lab: fallback-ok a source that states no anisotropy is isotropic (as from_spec)
+    leaking = [i for i, (_, walked) in asked.items() if any(walked.values())]
+    several = walked_permeabilities() if leaking and walked_permeabilities is not None else None
+    if several is not None:
+        why = several if isinstance(several, str) else (f"this pack was walked at permeabilities from {several[0]:.4g} to "
+                                                        f"{several[1]:.4g} m/s, and a read without weights averages over them")
+        _refuse(f"walls[{leaking[0]}] {spec.walls[leaking[0]].name!r}.permeability",
+                f"{why}: it serves no single one, the file's own number included; replay_weighted reads one permeability")
     if asked:
         target = _permeability_target(spec, asked, other_permeability)
         if target is not None:
@@ -520,7 +531,8 @@ def takes_tissue_dictionary(read=None, *, weighted=False):
                     _refuse("tissue", "a dictionary is read against the pack's substrate description, and this pack embeds none")
                 kw["tissue"], kw["scanner"], pack.overrides = tissue_from_dictionary(
                     pack.substrate, kw["tissue"], scanner=kw.get("scanner"), walk_D=pack.diffusivity,
-                    other_permeability=(lambda: _weighted_range(pack)) if weighted else None)
+                    other_permeability=(lambda: _weighted_range(pack)) if weighted else None,
+                    walked_permeabilities=None if weighted else (lambda: _walked_range(pack)))
             return read(pack, *args, **kw)
         return wrapper
     if read is None:
@@ -532,3 +544,10 @@ def _weighted_range(pack):
     """``(lowest, highest)`` (m/s) of the permeability targets the pack's weights hold, or the sentence for why it holds none."""
     from ..replay.weights.read import declared_permeability
     return declared_permeability(pack)
+
+
+def _walked_range(pack):
+    """``(lowest, highest)`` (m/s) of the permeabilities the pack's walkers were walked at, the sentence for why they are not
+    known, or ``None`` where it was one."""
+    from ..replay.weights.read import walked_permeabilities
+    return walked_permeabilities(pack)

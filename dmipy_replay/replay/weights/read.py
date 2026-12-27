@@ -461,11 +461,42 @@ def declared_permeability(pack):
     leaking = np.setdiff1d(np.arange(col.n_objects), col.header["sealed_objects"])
     if not len(leaking):
         return "every wall of this pack is sealed"
-    rungs = [np.asarray(d["rungs"], np.float64)[:, leaking] for d in col.header["reference"]["designs"]]
+    rungs = _leaking_rungs(col, leaking)
     lowest = np.minimum.reduce([r.min(axis=0) for r in rungs]).max()
     highest = np.maximum.reduce([r.max(axis=0) for r in rungs]).min()
     scale = float(pack.diffusivity) / col.length_m                 # kappa = kappa* D / length (the inverse of to_column_units)
     return float(lowest) * scale, float(highest) * scale
+
+
+def _leaking_rungs(col, leaking):
+    """Per design of the reference walk, the permeabilities (column units) by rung and leaking object."""
+    return [np.asarray(d["rungs"], np.float64)[:, leaking] for d in col.header["reference"]["designs"]]
+
+
+def walked_permeabilities(pack):
+    """``(lowest, highest)`` in m/s of the permeabilities the walkers of a pack with weights were walked at, over every leaking object
+    and design, or ``None`` where all are one value (or the pack holds no weights: it was walked at its file's). Between the two a read
+    WITHOUT weights is the average over the walked permeabilities, not a signal at any one. The sentence for why they are not known here,
+    where the header flags weights that are stored apart (a view of a columnar layout: :func:`~.columnar.open_weights` reads them)."""
+    from ...spec.tissue import SAME_VALUE
+    from .pack import CHANNEL, FLAG
+    envelope, compression = pack.meta.get("replay_envelope") or {}, pack.meta.get("compression") or {}
+    if envelope.get(FLAG) is True and CHANNEL not in (compression.get("channels") or {}):
+        return "the permeabilities this pack was walked at are stated with its weights, which this view does not hold"
+    col = pack.weights
+    if col is None:
+        return None
+    leaking = np.setdiff1d(np.arange(col.n_objects), col.header["sealed_objects"])
+    if not len(leaking):
+        return None
+    rungs = _leaking_rungs(col, leaking)
+    lowest, highest = min(float(r.min()) for r in rungs), max(float(r.max()) for r in rungs)
+    if highest - lowest <= SAME_VALUE * highest:
+        return None
+    if pack.diffusivity is None:
+        raise ValueError("the pack records no diffusivity, which converts its walked permeabilities to m/s")
+    scale = float(pack.diffusivity) / col.length_m
+    return lowest * scale, highest * scale
 
 
 def _weighted_limits(pack, weights, table, duration, floor_max, allow_uncertified):
