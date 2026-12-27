@@ -1360,6 +1360,8 @@ class ReplayPack:
           ``tissue`` may also be the solver's dictionary (``dmipy_analytic.substrate``, the file's own names), over the
           spec's values: translated once (:func:`~dmipy_replay.spec.tissue.tissue_from_dictionary`), its ``nominal_field_T``
           the scanner's field, what it overrode in ``pack.overrides``.
+          A wall's ``permeability`` in it is the walked pair here; :meth:`replay_weighted` reads it as ``kappa_target``. A pack
+          open on the Hub (:class:`~dmipy_replay.replay.remote.RemotePack`) takes the same dictionary.
         * ``orientation`` -- **where the substrate sits**: its pose. **One pose** -- a 3x3 rotation (substrate
           frame -> lab), or the lab direction its axis (``spec.frame.axis``, default z) points along -- is exact by
           pose covariance: the gradient and the field are rotated into the substrate frame together, and no
@@ -1649,6 +1651,7 @@ class ReplayPack:
         out.estimator, out.plan = tuple(names.tolist()), tuple(plans)
         return out
 
+    @takes_tissue_dictionary(weighted=True)
     def replay_weighted(self, waveform, *, tissue, v_budget, weights_tol, scanner=None, orientation=None,
                         complex_signal=False, strata=None, tol=None, K=None, modes=None, floor_max=None,
                         allow_uncertified=False):

@@ -449,6 +449,22 @@ def _outside_declared_range(weights, table, bands):
     return np.any(target < minimum) or np.any(target > maximum)
 
 
+def declared_permeability(pack):
+    """``(lowest, highest)`` in m/s of the one permeability target the pack's weights hold: at or above every object's lowest
+    declared rung and at or below every object's highest (:func:`_outside_declared_range`, over every band, for a number).
+    The sentence for why there is none is returned for a pack without a column or without the diffusivity that converts units."""
+    col = pack.weights
+    if col is None:
+        return "this pack holds no weights for another permeability"
+    if pack.diffusivity is None:
+        return "the pack records no diffusivity, which converts the permeability to the column's units"
+    rungs = [np.asarray(d["rungs"], np.float64) for d in col.header["reference"]["designs"]]
+    lowest = np.minimum.reduce([r.min(axis=0) for r in rungs]).max()
+    highest = np.maximum.reduce([r.max(axis=0) for r in rungs]).min()
+    scale = float(pack.diffusivity) / col.length_m                 # kappa = kappa* D / length (the inverse of to_column_units)
+    return float(lowest) * scale, float(highest) * scale
+
+
 def _weighted_limits(pack, weights, table, duration, floor_max, allow_uncertified):
     """Check target membership and resolve the limits for the resulting read."""
     bands, _ = weights._reach(duration)
@@ -506,7 +522,8 @@ def _weighted_tissue(meta, tissue):
     refuse_unsupported_features(meta, "weighted read", route=PACK_ROUTE)
     require_column_declaration(meta)
     if not isinstance(tissue, Tissue) or tissue.kappa_target is None:
-        raise ValueError("a weighted read states its permeability: tissue=Tissue(kappa_target=...)")
+        raise ValueError("a weighted read states its permeability: tissue=Tissue(kappa_target=...), or the dictionary's "
+                         "walls.<name>.permeability")
     _refuse_similarity_view(meta, tissue)
     if (meta.get("replay_envelope") or {}).get("magnetization_transfer") is True:
         target = np.asarray(tissue.kappa_target)
