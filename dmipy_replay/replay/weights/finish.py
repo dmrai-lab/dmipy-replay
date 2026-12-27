@@ -60,7 +60,7 @@ import numpy as np
 
 from . import basis as wb
 from . import reader as rd
-from .column import check_header, row_objects
+from .column import CodecRefusal, check_header, row_objects
 
 #: the refusals of a finish, by name
 REFUSALS = {
@@ -218,8 +218,9 @@ def _pair_tables(t, kd, cN, cD, u_max, steps):
     S, K = kd.shape
     M = len(steps)
     tail, qe, dl = (np.empty((S, K)) for _ in range(3))
-    for a in range(0, S, 32):
-        s = slice(a, a + 32)
+    batch = max(1, 8192 // K)
+    for a in range(0, S, batch):
+        s = slice(a, a + batch)
         tail[s] = wb.tail_bound(np.broadcast_to(t[s, None], kd[s].shape), kd[s], u_max, M)
         gap = cD[s] - cN[s, None, :]
         qe[s] = np.sum(gap * gap * steps * steps, -1) / 8.0
@@ -455,11 +456,30 @@ def _build_tables(h, level, targets, bands):
         rows.append(np.broadcast_to(part[0], (n_obj,)))
     kt = np.stack(rows)                                                                     # (T, n_obj)
     T = len(kt)
-    dens = rd.distinct_designs(h)
-    vdes = rd.canonical_designs(h)
-    allr = np.concatenate([np.asarray(d.rungs, np.float64) for d in dens] + [np.asarray(d[1], np.float64) for d in vdes])
-    _, first, cls = np.unique(allr, axis=1, return_index=True, return_inverse=True)        # classes of rung columns
-    cls = np.asarray(cls).reshape(-1)
+    if rd.has_walker_sets(h):
+        raise CodecRefusal("design_mask_mismatch", "seeded reference requires its verified packed mask")
+    n = h["n_walkers"]
+    dens = [(kind, rungs, f, float(sum(b - a for a, b in spans) / n))
+            for kind, rungs, f, spans in rd._density_spans(h)]
+    vdes = [d for d in dens if d[0] == "walker_object"]
+    whole_walker = [(r, f, sh) for kind, r, f, sh in dens if kind == "walker"]
+    if whole_walker:
+        rung_sets, probabilities, shares = zip(*whole_walker)
+        rungs, fractions, share = rd._pooled_rungs(rung_sets, probabilities, shares)
+        vdes.insert(0, ("walker", rungs, fractions, share))
+    # Variance designs only rearrange the density rungs. Each distinct
+    # source table contributes to the object classes once.
+    unique_rungs = {id(rungs): rungs for _, rungs, _, _ in dens}
+    allr = np.concatenate(list(unique_rungs.values()))
+    # Compare identical columns as bytes, then sort the distinct columns in the
+    # original numeric order. Floats are finite here; the two zeros are equal.
+    by_object = np.ascontiguousarray(allr.T)
+    by_object += 0.0
+    keys = by_object.view(np.dtype((np.void, by_object.shape[1] * by_object.itemsize))).ravel()
+    _, first, group = np.unique(keys, return_index=True, return_inverse=True)
+    order = np.lexsort(by_object[first, ::-1].T)
+    cls = np.argsort(order)[group.reshape(-1)]
+    first = first[order]
     C = len(first)
     # the sites of each target: distinct (target value, class)
     site = np.empty((T, n_obj), np.int32)
@@ -477,23 +497,41 @@ def _build_tables(h, level, targets, bands):
         t[i, :len(tv[i])], sc[i, :len(cv[i])] = tv[i], cv[i]
     with np.errstate(divide="ignore"):
         logt = np.log(t)
-    cN = wb.coefficients(t, u_max, M)
-    slopeN = wb.coefficient_slopes(t, u_max, M)
+    # The same permeability can appear in many sites, targets and tables.
+    rates, at = np.unique(np.concatenate([t.ravel(), allr[:, first].ravel()]), return_inverse=True)
+    coeff = wb.coefficients(rates, u_max, M)
+    slope = wb.coefficient_slopes(rates, u_max, M)
+    target_index = at[:t.size].reshape(t.shape)
+    cN, slopeN = coeff[target_index], slope[target_index]
+    pair_cache = {}
     out = []
-    for d in dens:
-        kd = np.ascontiguousarray(np.asarray(d.rungs, np.float64)[:, first].T)              # (C, K)
+    for kind, rungs, fractions, share in dens:
+        kd = np.ascontiguousarray(rungs[:, first].T)              # (C, K)
         with np.errstate(divide="ignore"):
             logkd = np.log(kd)
-        cD = wb.coefficients(kd, u_max, M)
-        tabs = [_pair_tables(t[i], kd[sc[i]], cN[i], cD[sc[i]], u_max, steps) for i in range(T)]
-        tail, qe, dl = (np.stack([x[j] for x in tabs]) for j in range(3))
+        cD = coeff[np.searchsorted(rates, kd)]
+        key = kd.shape, kd.tobytes()
+        if key not in pair_cache:
+            # A bound depends on the pair of rates, even across classes and targets.
+            pairs = np.stack(np.broadcast_arrays(t[:, :, None], kd[sc]), axis=-1)
+            distinct, inv = np.unique(pairs.reshape(-1, 2), axis=0, return_inverse=True)
+            tn, dn = distinct.T
+            cn, cd = coeff[np.searchsorted(rates, tn)], coeff[np.searchsorted(rates, dn)]
+            tabs = _pair_tables(tn, dn[:, None], cn, cd[:, None, :], u_max, steps)
+            pair_cache[key] = tuple(x.ravel()[inv.reshape(pairs.shape[:-1])] for x in tabs)
+        tail, qe, dl = pair_cache[key]
         mx = [np.stack([_maxima(x[i], kd[sc[i]]) for i in range(T)]) for x in (tail, qe, dl)]
-        out.append(_Density(d.kind, float(np.log(d.share)), np.log(np.asarray(d.fractions, np.float64)), kd, logkd, cD,
+        out.append(_Density(kind, float(np.log(share)), np.log(fractions), kd, logkd, cD,
                             tail, qe, dl, *mx))
     vout = []
-    for kind, rungs, f, _, share in vdes:
+    variance_tables = {}
+    for kind, rungs, f, share in vdes:
         kd = np.ascontiguousarray(np.asarray(rungs, np.float64)[:, first].T)
-        vout.append(_VDesign(kind, float(share), np.array(f, np.float64), kd, wb.coefficient_slopes(kd, u_max, M)))
+        key = kd.shape, kd.tobytes()
+        if key not in variance_tables:
+            variance_tables[key] = kd, slope[np.searchsorted(rates, kd)]
+        kd, slopes = variance_tables[key]
+        vout.append(_VDesign(kind, float(share), np.array(f, np.float64), kd, slopes))
     return FinishTables(n_obj, M, u_max, steps, cls.astype(np.int32), site, t, logt, cN, slopeN, tuple(out), tuple(vout))
 
 
@@ -530,6 +568,34 @@ def _logsumexp(xp, g, axis):
     return xp.where(alive, safe + xp.log(xp.sum(xp.exp(g - xp.expand_dims(safe, axis)), axis)), -np.inf), alive
 
 
+def _object_log_density(xp, d, cls, ngf, pos, Um):
+    """The log mixture per visited object, including sealed objects."""
+    sealed = None
+    if xp is np and "kd" in d:
+        zero = (d["kd"] == 0).all(1)[cls] & np.isfinite(Um).all(1)
+        if zero.any():
+            sealed = zero
+            value, alive = _logsumexp(np, d["logf"][None], 1)
+            block = np.where(pos, -np.inf, value)
+            live = ~pos & alive
+            cls, ngf, pos, Um = cls[~zero], ngf[~zero], pos[~zero], Um[~zero]
+    if xp is np and len(cls) and np.all(cls == cls[0]):
+        # A class shares its coefficients across every visited object. Terms
+        # without a crossing only need the coefficient dot product.
+        coeff = d["cD"][cls[0]]
+        exposure = np.sum(coeff * Um[:, None, :], -1)
+        g = d["logf"] - exposure
+        g[pos] = d["logf"] + ngf[pos, None] * d["logkd"][cls[0]] - exposure[pos]
+    else:
+        g = d["logf"][None, :] + xp.where(pos[:, None], ngf[:, None] * xp.where(pos[:, None], d["logkd"][cls], 0.0), 0.0) \
+            - xp.sum(d["cD"][cls] * Um[:, None, :], -1)
+    value, alive = _logsumexp(xp, g, 1)
+    if sealed is not None:
+        block[~sealed], live[~sealed] = value, alive
+        return block, live
+    return value, alive
+
+
 def _finish_target_free(ops, n, walker, cls, ng, n_rows, U, present, tb):
     """The target-free part of :func:`_finish_core` for one horizon: ``(L, impossible, gone)`` ``L`` ``(n,)`` the log of
     the reference mixture's density per walker, ``impossible`` ``(n,)`` and ``gone`` ``(D, n)`` the densities' dead flags
@@ -549,16 +615,18 @@ def _finish_target_free(ops, n, walker, cls, ng, n_rows, U, present, tb):
     Gs, gones = [], []
     for d in tb["densities"]:
         if d["per_object"]:
-            g = d["logf"][None, :] + xp.where(pos[:, None], ngf[:, None] * xp.where(pos[:, None], d["logkd"][cls], 0.0), 0.0) \
-                - xp.sum(d["cD"][cls] * Um[:, None, :], -1)               # (B, K)
-            Gb, alive = _logsumexp(xp, g, 1)
+            Gb, alive = _object_log_density(xp, d, cls, ngf, pos, Um)
             G = ops.segsum(xp.where(present & alive, Gb, 0.0), walker, seg)[:n]
             gone = ops.segsum((present & ~alive).astype(np.float64), walker, seg)[:n] > 0
         else:
             crossed = NGc > 0
-            g = d["logf"][None, :] \
-                + xp.sum(xp.where(crossed[:, :, None], NGc[:, :, None] * xp.where(crossed[:, :, None], d["logkd"][None], 0.0), 0.0), 1) \
-                - xp.einsum("wcm,ckm->wk", Uc, d["cD"])                   # (n, K)
+            if xp is np:
+                crossings = np.zeros((n, C, len(d["logf"])))
+                np.multiply(NGc[:, :, None], d["logkd"][None], where=crossed[:, :, None], out=crossings)
+            else:
+                crossings = xp.where(crossed[:, :, None],
+                                     NGc[:, :, None] * xp.where(crossed[:, :, None], d["logkd"][None], 0.0), 0.0)
+            g = d["logf"][None, :] + xp.sum(crossings, 1) - xp.einsum("wcm,ckm->wk", Uc, d["cD"])       # (n, K)
             Gw, alive = _logsumexp(xp, g, 1)
             G = xp.where(has, Gw, 0.0)
             gone = has & ~alive
@@ -619,12 +687,19 @@ def _finish_core(ops, n, walker, cls, site, ng, n_rows, U, present, tb, *, bound
             crossed = NGc > 0
             dead = xp.sum((crossed[:, :, None] & (d["kd"][None] == 0.0)).astype(np.float64), 1) > 0      # (n, K)
 
-            def top(weight, table):
-                R = ops.segsum(weight[:, None] * table, walker, seg)[:n]                                 # (n, K)
+            def top(weight, table, at):
+                if xp is np and table.shape[0] <= 8 and np.all(np.isfinite(table)):
+                    # The same site uses the same bound at every block. Sum a
+                    # walker's exposures at that site before applying its rungs.
+                    S = table.shape[0]
+                    totals = np.bincount(walker * S + at, weight, seg * S).reshape(seg, S)[:n]
+                    R = totals @ table
+                else:
+                    R = ops.segsum(weight[:, None] * table[at], walker, seg)[:n]
                 return xp.max(xp.where(dead, -np.inf, R), 1)
-            rb = xp.stack([top(w0, d["tail"][i][site[i]]) for i in range(T)])
-            eb = xp.stack([top(nrf, d["qe"][i][site[i]]) for i in range(T)])
-            lb = xp.stack([top(nrf, d["dl"][i][site[i]]) for i in range(T)])
+            rb = xp.stack([top(w0, d["tail"][i], site[i]) for i in range(T)])
+            eb = xp.stack([top(nrf, d["qe"][i], site[i]) for i in range(T)])
+            lb = xp.stack([top(nrf, d["dl"][i], site[i]) for i in range(T)])
         rbs.append(xp.where(gk[None, :], -np.inf, rb))
         ebs.append(xp.where(gk[None, :], -np.inf, eb))
         lbs.append(xp.where(gk[None, :], -np.inf, lb))

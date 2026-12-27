@@ -20,8 +20,10 @@ at every grid side the reader would have tried (the nested sides of :data:`L_JOI
 grid summed. The sum is therefore over the same counts as the reader's, by construction; a (walker, target) whose rule lies
 within :data:`MARGIN` of its threshold (where round-off could let the two routes decide differently), that has not
 converged on the grid, or that has a load outside the scaled sum's range (:data:`LOAD_MAX`, a group with no rung load, a
-target of no load in the form (3)) is FLAGGED and summed on the host by the reader's own function. Nothing else is
-approximated.
+target of no load in the form (3)) is FLAGGED and summed on the host by the reader's own function. For a single target
+the NumPy finish can establish the same convergence before creating the grid. It omits the remaining counts only
+when their total is bounded below float64 roundoff. In the joint form, a group that is a point mass at zero at every
+permeability adds only the zero slice.
 
 **The classes** (:func:`finish_second_moments`): a design per (walker, object) is the one-group form per block. A design
 per walker is one block with a group per distinct target value: where a target is injective on a walker's used objects
@@ -204,6 +206,87 @@ def kernel_shared(xp, At, Lk, Tk, miss, logf):
 # the kernels as called by the host: NumPy, or jax.jit at padded capacities
 # ---------------------------------------------------------------------------------------------------------------------
 
+def _short_one(a_t, a_k, logf):
+    """Sum a one-group factor when the omitted counts are below roundoff.
+
+    Write the term at count j as term(0) times D(0) / D(j) times q**j / j!,
+    with q = a_t**2 / max(a_k) and D(j) = sum_k exp(logf_k - a_k) rho_k**j.
+    The largest rung gives a lower bound on D(j). Also D(j+1)/D(j) is
+    nondecreasing (Cauchy-Schwarz), so q D(0) / D(1) / (j+1) bounds the
+    ratio of consecutive terms. Use both bounds to establish a negligible,
+    falling tail even at the reader's shortest joint grid (16 counts).
+    """
+    prefix = 12
+    top_index = a_k.argmax(1)
+    top = a_k[np.arange(len(a_k)), top_index]
+    valid = (top < LOAD_MAX) & (a_k.min(1) >= 0) & np.isfinite(logf).all()
+    value = np.full(a_t.shape, np.nan)
+    zero = valid & (a_t == 0)
+    sealed = zero & (top == 0)
+    value[sealed] = -np.log(np.exp(logf).sum())
+    zero &= ~sealed
+    value[zero] = -np.log(np.exp(logf - a_k[zero]).sum(1))
+
+    lead = logf[top_index] - top
+    rows = np.flatnonzero(valid & (a_t > 0) & (top > 0) & (lead > -650))
+    ref = top[rows]
+    rho = a_k[rows] / ref[:, None]
+    powers = np.exp(logf - a_k[rows])
+    initial = powers.sum(1)
+    first = np.einsum("rk,rk->r", powers, rho)
+    q = a_t[rows] ** 2 / ref
+    ratio = q * initial / first / (prefix + 1)
+    log_tail = np.log(initial) - lead[rows] + prefix * np.log(q) - _log_fact(np, prefix + 1)[-1]
+    short = (ratio < 0.5) & (log_tail < np.log(2.0 ** -56))
+    if short.any():
+        kept = rows[short]
+        factors = powers[short]
+        rate, scale = q[short], rho[short]
+        term = np.ones(len(rate))
+        total = np.ones(len(rate)) / initial[short]
+        for j in range(1, prefix):
+            factors *= scale
+            term *= rate / j
+            total += term / factors.sum(1)
+        value[kept] = np.log(total) - 2.0 * a_t[kept]
+    return value, np.isfinite(value)
+
+
+def _merged_single_group(w, n, a_t, a_k, tval, logf):
+    """Try the short sum after grouping equal target values within walkers.
+
+    A group with zero load at both the target and every rung contributes
+    only at count zero. Up to three groups, dropping such axes leaves the
+    same joint sum whenever the short kernel proves the remaining tail.
+    """
+    _, group = np.unique(tval, return_inverse=True)
+    count = int(group.max()) + 1
+    if count > rd.GROUPS_EXACT:
+        return np.zeros(n), np.zeros(n, bool)
+    group = group.reshape(-1)
+    active = (a_t != 0) | np.any(a_k != 0, axis=1)
+    walked = np.bincount(w, minlength=n) > 0
+    if np.unique(group[active]).size <= 1:
+        # The other groups are point masses. Keep contributions in walker
+        # order and add up only the rows that can affect their factors.
+        rows = np.flatnonzero(walked)
+        at = np.bincount(w[active], a_t[active], n)
+        ak = rd.bincount_columns(w[active], a_k[active], n)
+        logh, ok = _short_one(at[rows], ak[rows], logf)
+    else:
+        key = w * count + group
+        size = n * count
+        at = np.bincount(key, a_t, size).reshape(n, count)
+        ak = rd.bincount_columns(key, a_k, size).reshape(n, count, -1)
+        live = (at != 0) | np.any(ak != 0, axis=-1)
+        chosen = live.argmax(1)
+        rows = np.flatnonzero((live.sum(1) <= 1) & walked)
+        logh, ok = _short_one(at[rows, chosen[rows]], ak[rows, chosen[rows]], logf)
+    out, done = np.zeros(n), np.zeros(n, bool)
+    out[rows[ok]], done[rows[ok]] = logh[ok], True
+    return out, done
+
+
 class NumpyKernels:
     """The kernels in NumPy, in batches of rows that keep the working arrays small."""
     batch = {"one": 256, "joint": 16, "shared": 128}
@@ -225,6 +308,18 @@ class NumpyKernels:
 
     def one(self, a_t, a_k, logf):
         return self._rows("one", kernel_one, [a_t], [a_k], logf)
+
+    def short_one(self, a_t, a_k, logf):
+        if a_t.shape[0] != 1 or a_k.shape[0] == 0:
+            return self._rows("one", kernel_one, [a_t], [a_k], logf)
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore", under="ignore"):
+            values, settled = _short_one(a_t[0], a_k, logf)
+        pending = ~settled
+        if pending.any():
+            extra, flags = self.one(a_t[:, pending], a_k[pending], logf)
+            values[pending] = extra[0]
+            pending[pending] = flags[0]
+        return values[None], pending[None]
 
     def joint(self, a_t, a_k, logf):
         return self._rows("joint", kernel_joint, [a_t], [a_k], logf)
@@ -314,11 +409,20 @@ def finish_second_moments(stats, tables, kernels=None):
         a_t = tval * np.sum(tables.slopeN[tar, site] * U[None], -1)                       # (T, B)
         nb = np.bincount(w, minlength=n)
         start = np.cumsum(nb) - nb
+        loads = {}
         for d, v in enumerate(tables.vdesigns):
-            a_k = v.kd[cls] * np.sum(v.slope[cls] * U[:, None, :], -1)                    # (B, K), target-free
+            key = id(v.kd), id(v.slope)
+            if key not in loads:
+                active = (v.kd != 0).any(1)[cls] | ~np.isfinite(U).all(1)
+                rates = np.zeros((len(cls), len(v.f)))
+                use = cls[active]
+                rates[active] = v.kd[use] * np.sum(v.slope[use] * U[active, None, :], -1)
+                loads[key] = rates                                                        # (B, K), target-free
+            a_k = loads[key]
             logf = np.log(v.f)
             if v.kind == "walker_object":
-                logH, flag = k.one(a_t, a_k, logf)
+                one = k.short_one if kernels is None else k.one
+                logH, flag = one(a_t, a_k, logf)
                 info["object"] += flag.size
                 info["object_flagged"] += int(flag.sum())
                 for i in range(T):
@@ -329,12 +433,19 @@ def finish_second_moments(stats, tables, kernels=None):
                         host[d, i, h, w[rows]] = True
                     np.add.at(out[d, i, h], w, logH[i])
                 continue
+            settled = np.zeros(n, bool)
+            if T == 1 and kernels is None:
+                with np.errstate(divide="ignore", invalid="ignore", over="ignore", under="ignore"):
+                    logh, settled = _merged_single_group(w, n, a_t[0], a_k, tval[0], logf)
+                out[d, 0, h, settled] = logh[settled]
+                info["one"] += int(np.count_nonzero(settled & (nb > 0)))
             redo = np.zeros((T, n), bool)                                                 # (target, walker) for the reader
             for i in range(T):
                 redo[i, w[_ties(w, tval[i])]] = True
+            redo[:, settled] = False
             info["ties"] += int(redo.sum())
             # one used block: the one-group form
-            ws = np.flatnonzero(nb == 1)
+            ws = np.flatnonzero((nb == 1) & ~settled)
             logH, flag = k.one(a_t[:, start[ws]], a_k[start[ws]], logf)
             out[d, :, h, ws] = logH.T
             redo[:, ws] |= flag
@@ -342,7 +453,7 @@ def finish_second_moments(stats, tables, kernels=None):
             info["one_flagged"] += int(flag.sum())
             # two or three: the joint form, its mixture shared by the targets
             for g in (2, 3):
-                ws = np.flatnonzero(nb == g)
+                ws = np.flatnonzero((nb == g) & ~settled & ~redo.all(0))
                 idx = start[ws][:, None] + np.arange(g)[None, :]
                 logH, flag = k.joint(a_t[:, idx], a_k[idx], logf)
                 out[d, :, h, ws] = logH.T
@@ -350,9 +461,10 @@ def finish_second_moments(stats, tables, kernels=None):
                 info[f"joint{g}"] += flag.size
                 info[f"joint{g}_flagged"] += int(flag.sum())
             # more: the shared node
-            ws = np.flatnonzero(nb > 3)
+            many = (nb > 3) & ~settled & ~redo.all(0)
+            ws = np.flatnonzero(many)
             if ws.size:
-                sel = nb[w] > 3
+                sel = many[w]
                 seg = np.cumsum(np.r_[True, w[sel][1:] != w[sel][:-1]]) - 1               # the walker's place in ws
                 ak, at = a_k[sel], a_t[:, sel]
                 starts = np.flatnonzero(np.r_[True, seg[1:] != seg[:-1]])

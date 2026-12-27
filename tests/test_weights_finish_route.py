@@ -67,3 +67,26 @@ def test_finish_subtracts_the_rounded_log_mixture():
         np.ones((1, 1)), np.ones(1, dtype=bool), tables)
     assert not impossible.any()
     np.testing.assert_array_equal(log_w.view(np.uint64), [[0]])
+
+
+def test_single_target_keeps_each_walkers_prediction_at_each_read_end():
+    from hashlib import sha256
+
+    from test_weights_finish import DATA
+    from test_weights_read_basis import TABLES
+
+    for path, digest in (
+        (DATA / "mix_pooled.npz", "c044d9d0996ac5fd19b25ac1efe39f3578430f6359a7d1b869d430633c75887a"),
+        (TABLES, "cc9a38ceb095962f9e6fdbee8d68cdd8c0863185ab893981d8f44de431a1d5b3"),
+    ):
+        assert sha256(path.read_bytes()).hexdigest() == digest
+    column = _column("pooled")
+    durations = _durations(column)
+    _, _, tied = _targets(column, "pooled")
+    expected = column.read_horizons(tied, durations, walker_moments=True)
+    actual = finish.read_horizons(column, [tied], durations)
+    assert np.any(expected.v_walkers[0] != expected.v_walkers[1])
+    np.testing.assert_allclose(actual.v_w[0], expected.v_walkers, rtol=1e-12, atol=0)
+    np.testing.assert_allclose(actual.log_w[0], expected.log_w, rtol=0, atol=1e-12)
+    for name in ("bound", "qexp", "delta"):
+        np.testing.assert_allclose(getattr(actual, name)[0], getattr(expected, name), rtol=1e-12, atol=0)
