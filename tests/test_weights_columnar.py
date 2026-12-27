@@ -633,8 +633,9 @@ def test_plain_layout_reads_and_views_refuse_the_walked_mix(layout):
         lambda: layout.image_study(Study([LIMIT_SEQ])),
         lambda: layout.image_study(Study([LIMIT_SEQ]), backend="jax"),
     ):
-        with pytest.raises(ValueError, match=r"^read_needs_permeability: .*from .* to .* m/s"):
+        with pytest.raises(ValueError, match=r"^read_needs_permeability: .*from .* to .* m/s.*open_weights") as refused:
             read()
+        assert "replay_weighted" not in str(refused.value)             # no such call on this layout: the message sends nobody there
 
 
 def composed_voxel_read(uri, floor_max=None, target=0.005, voxel=0):

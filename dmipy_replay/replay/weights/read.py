@@ -709,6 +709,8 @@ def walked_permeabilities(pack, compartment=None, *, pools=None, start_rows=None
 
 def check_plain_permeability(pack, compartment=None, *, pools=None, start_rows=None):
     """Refuse a pack-level plain read that cannot serve a declared wall permeability."""
+    from .pack import CHANNEL
+
     walked = walked_permeabilities(pack, compartment, pools=pools, start_rows=start_rows)
     if walked is None:
         return
@@ -718,7 +720,13 @@ def check_plain_permeability(pack, compartment=None, *, pools=None, start_rows=N
         why = f"this pack was walked at {walked[0]:.4g} m/s, which differs from its file's wall permeability"
     else:
         why = f"this pack was walked at many permeabilities, from {walked[0]:.4g} to {walked[1]:.4g} m/s"
-    raise ValueError(f"read_needs_permeability: {why}. State one with replay_weighted(..., tissue=Tissue(kappa_target=...)).")
+    channels = (pack.meta.get("compression") or {}).get("channels") or {}
+    if callable(getattr(pack, "replay_weighted", None)) and CHANNEL in channels:
+        how = "State one with replay_weighted(..., tissue=Tissue(kappa_target=...))"
+    else:
+        how = ("This layout has no single call that reads it at one stated permeability yet; its weights open with "
+               "dmipy_replay.replay.weights.columnar.open_weights")
+    raise ValueError(f"read_needs_permeability: {why}. {how}.")
 
 
 def _weighted_limits(pack, weights, table, duration, floor_max, allow_uncertified):

@@ -225,7 +225,7 @@ def test_a_view_whose_weights_are_stored_apart_serves_no_permeability(seq):
         apart.replay(seq, tissue=leak(WALKED))
     with pytest.raises(ValueError, match=message) as refused:
         apart.replay(seq)
-    assert "replay_weighted(..., tissue=Tissue(kappa_target=...))" in str(refused.value)
+    assert "open_weights" in str(refused.value)
 
 
 def reference_view(pack, rungs, *, sealed=(), fractions=None):
