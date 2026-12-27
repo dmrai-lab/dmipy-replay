@@ -52,9 +52,28 @@ threshold and (c) its floor is at most the certificate's `sd_limit` (`certificat
 certified `.rpk` pack (whose header states no limit) or an uncertified pack, `2 × v_raw` is held to `v_budget`
 (at most 10), and `floor_max=` is the only limit on the floor. The target can be a scalar,
 a value per membrane object, or a table indexed by band and object. `pack.replay_weighted_voxels` groups walkers by their starting
-voxels. For columnar layouts, `dmipy_replay.replay.weights.columnar.open_weights` opens the weight
-column for range reads, including FINISH weights in source walker order. The stored trial record
-and its interpretation are described in the Replay Pack Specification.
+voxels. A columnar pack opens its own weight column and returns a weighted result for each requested voxel.
+This example reads one voxel of myelin-mosaic-10k-p30.
+
+```python
+import dmipy_replay as dr
+pack = dr.ReplayPack.open("hf://SubstrateCommons/myelin-mosaic-10k-p30/columnar", revision="9e6c6a64732305c5934ae50379019ee22b0beb2f")
+seq = dr.pgse([[1, 0, 0]], 0.009, 0.020, bvalues=7.5e9, slew_rate=229)
+print(pack.replay_weighted(seq, tissue=dr.Tissue(kappa_target=1e-6), voxels=(2, 7, 0), v_budget=8, weights_tol=0.25, K=pack.bands_for(seq)[0]).signal[0, 0].round(9))
+```
+
+```text
+0.571819543
+```
+
+The example prints the magnitude. `WeightedVoxels.plans[v][m]` holds the real and imaginary plans for measurement `m`
+in voxel `v`, including each part's standard error. Use `complex_signal=True` to return the complex signal.
+When `voxels=` is omitted, the call reads all indexed voxels. Both selections return rows in index order.
+A path-only view can use its parent pack's weighted replay with the same voxel selection.
+
+For direct access to stored weight blocks, including FINISH weights in source walker order, use
+`dmipy_replay.replay.weights.columnar.open_weights`. The stored trial record and its interpretation
+are described in the Replay Pack Specification.
 
 Pack readers require a certified per-voxel floor and grid. Pass `allow_uncertified=True` to
 `read_rpk`, `ReplayPack.load`, `ReplayPack.open`, or `open_columnar` to read a pack without them.
