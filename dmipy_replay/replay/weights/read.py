@@ -452,13 +452,16 @@ def _outside_declared_range(weights, table, bands):
 def declared_permeability(pack):
     """``(lowest, highest)`` in m/s of the one permeability target the pack's weights hold: at or above every object's lowest
     declared rung and at or below every object's highest (:func:`_outside_declared_range`, over every band, for a number).
-    The sentence for why there is none is returned for a pack without a column or without the diffusivity that converts units."""
+    The sealed objects do not count: their rungs are 0, and one number leaves them closed (:func:`_weighted_target`). The sentence for why there is none is returned for a pack without a column or without the diffusivity that converts units."""
     col = pack.weights
     if col is None:
         return "this pack holds no weights for another permeability"
     if pack.diffusivity is None:
         return "the pack records no diffusivity, which converts the permeability to the column's units"
-    rungs = [np.asarray(d["rungs"], np.float64) for d in col.header["reference"]["designs"]]
+    leaking = np.setdiff1d(np.arange(col.n_objects), col.header["sealed_objects"])
+    if not len(leaking):
+        return "every wall of this pack is sealed"
+    rungs = [np.asarray(d["rungs"], np.float64)[:, leaking] for d in col.header["reference"]["designs"]]
     lowest = np.minimum.reduce([r.min(axis=0) for r in rungs]).max()
     highest = np.maximum.reduce([r.max(axis=0) for r in rungs]).min()
     scale = float(pack.diffusivity) / col.length_m                 # kappa = kappa* D / length (the inverse of to_column_units)
@@ -558,7 +561,12 @@ def _weighted_inputs(pack, waveform, tissue, scanner, orientation, tol, K, modes
 def _weighted_target(weights, tissue, diffusivity):
     if diffusivity is None:
         raise ValueError("the pack records no diffusivity, which converts the permeability to the column's units")
-    return target_table(weights.to_column_units(tissue.kappa_target, diffusivity), weights.n_bands, weights.n_objects)
+    kappa = weights.to_column_units(tissue.kappa_target, diffusivity)
+    sealed = weights.header["sealed_objects"]
+    if kappa.ndim == 0 and sealed:                     # one number is the permeability of the walls that leak
+        kappa = np.full(weights.n_objects, float(kappa))
+        kappa[sealed] = 0.0
+    return target_table(kappa, weights.n_bands, weights.n_objects)
 
 
 @dataclass(frozen=True)
