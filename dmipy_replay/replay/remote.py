@@ -28,6 +28,7 @@ from .container import DTYPES, loads_header, parse_header, tensor_of
 from .hub import _coalesce, parse_address
 from .planning import planned
 from .replay import ReplayPack, _stored_channel
+from ..spec.tissue import takes_tissue_dictionary
 
 from .weights.pack import check_column_declaration, has_seeded_column, is_column_tensor
 
@@ -174,6 +175,18 @@ class RemotePack:
                                  n_walkers=n_w, tail=c["tail"], n_held=n)
 
     # ---- what the file holds
+    overrides: list = []        # what the last read given a tissue DICTIONARY overrode, as ``ReplayPack.overrides``
+
+    @property
+    def substrate(self):
+        """The substrate spec of the header (no channel is read for it): what a tissue dictionary is translated against."""
+        return self._skeleton.substrate
+
+    @property
+    def diffusivity(self):
+        """The walk's diffusivity (m^2/s) from the header, when recorded."""
+        return self._skeleton.diffusivity
+
     @property
     def id(self):
         return self.meta.get("id")
@@ -204,6 +217,7 @@ class RemotePack:
         return pack
 
     # ---- the plan
+    @takes_tissue_dictionary
     def plan(self, waveform, *, tissue=None, scanner=None, orientation=None, tol=None, K=None, modes=None):
         """The :class:`~dmipy_replay.replay.planning.ReadPlan` of ``waveform`` -- :meth:`ReplayPack.plan` on the header. The
         band variances are the header's record or the free bridge's, so the bands are planned before a tensor is read; a field
@@ -373,6 +387,7 @@ class RemotePack:
             K_read = self.K
         return names, K_read, M_read
 
+    @takes_tissue_dictionary
     def replay(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None, complex_signal=False,
                tol=None, K=None, modes=None, estimator="auto", axial_diffusion=False):
         """:meth:`ReplayPack.replay` on the tensors the plan reads, fetched by byte range: the same signal, bit for bit, as the
@@ -417,6 +432,7 @@ class RemotePack:
         self.weights
         return self._rung_bytes + sum(c.bytes_pulled for c in self._columns)
 
+    @takes_tissue_dictionary(weighted=True)
     def replay_weighted(self, waveform, *, tissue, v_budget, weights_tol, walkers=None, scanner=None, orientation=None,
                         complex_signal=False, strata=None, tol=None, K=None, modes=None, floor_max=None,
                         allow_uncertified=False):

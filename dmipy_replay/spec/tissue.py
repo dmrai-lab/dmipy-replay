@@ -209,9 +209,11 @@ def _by_pool_id(spec, values, what):
 
 # ---- the solver's tissue dictionary: one tissue for the walk and for a solver (dmipy_analytic.substrate) ---------------------
 _DICT_KEYS = {"D", "T1", "T2", "susceptibility", "surface_relaxivity", "nominal_field_T", "pools", "walls"}
-_OWN_KEYS = {"pools": {"D", "T1", "T2", "susceptibility"}, "walls": {"surface_relaxivity"}}
+_OWN_KEYS = {"pools": {"D", "T1", "T2", "susceptibility"}, "walls": {"surface_relaxivity", "permeability"}}
 _SIDES = ("inside", "outside")
-SAME_D = 1e-6                 # a file's single-precision 3.000000026e-9 is the 3e-9 a person writes
+_DIRECTIONS = ("in_to_out", "out_to_in")
+SAME_VALUE = 1e-6             # two values are the same within this relative difference: a file's single-precision
+                              # 3.000000026e-9 is the 3e-9 a person writes, a column's unit conversion is the m/s it came from
 
 
 def _refuse(key, reason) -> NoReturn:
@@ -227,6 +229,11 @@ def _number(x, key, *, positive=False, nonnegative=False):
     if nonnegative and not x >= 0:
         _refuse(key, f"a non-negative number is wanted, not {x!r}")
     return float(x)
+
+
+def _same(a, b):
+    """Whether two numbers are the same value within :data:`SAME_VALUE` (zero only equals zero)."""
+    return abs(float(a) - float(b)) <= SAME_VALUE * abs(float(b))
 
 
 def _only(d, allowed, key, what):
@@ -246,6 +253,16 @@ def _values(d, key):
         elif name == "susceptibility":
             _only(v, {"chi_iso", "chi_aniso"}, f"{key}.{name}", "susceptibility of tissue")
             out[name] = {n: _number(x, f"{key}.{name}.{n}") for n, x in v.items()}
+        elif name == "permeability":
+            if isinstance(v, dict):
+                _only(v, set(_DIRECTIONS), f"{key}.{name}", "directional values")
+                for s in _DIRECTIONS:
+                    if s not in v:
+                        _refuse(f"{key}.{name}.{s}", "the file leaves out a value that is required")
+                out[name] = {s: _number(v[s], f"{key}.{name}.{s}", nonnegative=True) for s in _DIRECTIONS}
+            else:
+                r = _number(v, f"{key}.{name}", nonnegative=True)
+                out[name] = {s: r for s in _DIRECTIONS}
         elif name == "surface_relaxivity":
             if isinstance(v, dict):
                 _only(v, set(_SIDES), f"{key}.{name}", "sided values")
@@ -259,7 +276,7 @@ def _values(d, key):
     return out
 
 
-def tissue_from_dictionary(spec, doc, *, scanner=None, walk_D=None):
+def tissue_from_dictionary(spec, doc, *, scanner=None, walk_D=None, other_permeability=None):
     """The solver's tissue dictionary (``dmipy_analytic.substrate``: ``D``, ``T1``, ``T2``, ``surface_relaxivity``,
     ``susceptibility``, ``nominal_field_T``, ``pools``, ``walls``, the file's own names) translated into this reader's
     settings, against the pack's substrate ``spec``: ``(tissue, scanner, overrides)``.
@@ -268,10 +285,17 @@ def tissue_from_dictionary(spec, doc, *, scanner=None, walk_D=None):
     solver, and ``overrides`` lists what it replaced, in the solver's form and order (``Substrate.overrides``). No value is
     computed: ``T1`` / ``T2`` go to the pools, a relaxivity to ``rho2``, ``chi`` to the field source, ``nominal_field_T`` to the
     scanner's field (its direction stays the scanner's). What the walk fixed -- ``D`` -- is refused unless equal to the
-    pool's own (``walk_D`` for a pool whose spec leaves it open) within ``SAME_D``; one ``D`` for all pools passes by a pool the
+    pool's own (``walk_D`` for a pool whose spec leaves it open) within ``SAME_VALUE``; one ``D`` for all pools passes by a pool the
     walk held still (``D = 0``). The contact channel carries ONE relaxivity for every wall
     face, so unequal faces are refused. A name the spec lacks, an unknown key, a value beyond ``spec.limits``, and a field
-    given by both ``nominal_field_T`` and ``scanner`` (unless equal) are refused, by the solver's key."""
+    given by both ``nominal_field_T`` and ``scanner`` (unless equal) are refused, by the solver's key.
+
+    A wall's ``permeability`` (m/s; one number, or ``{"in_to_out", "out_to_in"}``) is the walked pair unless the read can serve
+    another: a read gives ``other_permeability``, a function called only when the dictionary asks for a permeability, returning
+    ``(lowest, highest)`` (m/s), the targets the pack's weights hold, or the sentence saying why it holds none. Where it can,
+    one number for every permeable wall (the walls not named keep their walked value, which must be that number) becomes
+    ``kappa_target``, within the range and within ``limits.wall_exchange_time_s``; where it cannot, a permeability is
+    refused unless it is the walked pair. A closed wall is never made to leak."""
     _only(doc, _DICT_KEYS, "tissue", "tissue")
     top = _values({k: v for k, v in doc.items() if k not in ("pools", "walls", "nominal_field_T")}, "tissue")
     own: dict[str, dict] = {"pools": {}, "walls": {}}
@@ -310,7 +334,7 @@ def tissue_from_dictionary(spec, doc, *, scanner=None, walk_D=None):
                 continue
             if n == "D":
                 fixed = walk_D if p.D is None else p.D
-                if fixed is None or abs(float(v) - float(fixed)) > SAME_D * float(fixed):
+                if fixed is None or not _same(v, fixed):
                     where = "tissue.D" if n not in mine[1] else f"{mine[0]}.D"
                     _refuse(where, f"the walk fixed the diffusivity of pool {p.name!r} at {fixed!r} m^2/s, not {v!r}")
             else:
@@ -324,6 +348,7 @@ def tissue_from_dictionary(spec, doc, *, scanner=None, walk_D=None):
                 kept[n] = kept[n] if v is None else v
             chi[p.name] = kept
     faces = []
+    asked: dict[int, tuple] = {}
     for i, w in enumerate(spec.walls):
         mine = own["walls"].get(w.name, {})
         file_rho = {s: float(getattr(w.surface_relaxivity, s)) for s in _SIDES}
@@ -338,6 +363,14 @@ def tissue_from_dictionary(spec, doc, *, scanner=None, walk_D=None):
                 _refuse(f"walls[{i}] {w.name!r}.surface_relaxivity", "limits.max_surface_relaxivity_m_per_s has no entry for this wall")
             if max(rho.values()) > own_cap:
                 _refuse(f"walls[{i}] {w.name!r}.surface_relaxivity", f"{max(rho.values())!r} m/s is above the limit of {own_cap!r} m/s")
+        if "permeability" in mine:
+            walked = {d: float(getattr(w.permeability, d)) for d in _DIRECTIONS}
+            if not any(walked.values()) and any(mine["permeability"].values()):
+                _refuse(f"tissue.walls.{w.name}.permeability", "this wall is closed in the pack's substrate, and a read does not "
+                                                                  "make a closed wall leak")
+            overrides.append({"key": f"walls[{i}] {w.name!r}.permeability", "file": walked, "tissue": dict(mine["permeability"]),
+                              "from": f"tissue.walls.{w.name}"})
+            asked[i] = (mine["permeability"], walked)
     changes: dict[str, Any] = {n: {**(getattr(base, n) or {}), **t} for n, t in times.items() if t}
     if any(o["key"].endswith(".surface_relaxivity") for o in overrides):
         if spec.domain.surface_relaxivity:
@@ -355,6 +388,10 @@ def tissue_from_dictionary(spec, doc, *, scanner=None, walk_D=None):
                                                   "the pack's field has one")
         changes["chi_iso"] = first[1]["chi_iso"]
         changes["chi_aniso"] = 0.0 if first[1]["chi_aniso"] is None else first[1]["chi_aniso"]   # lab: fallback-ok a source that states no anisotropy is isotropic (as from_spec)
+    if asked:
+        target = _permeability_target(spec, asked, other_permeability)
+        if target is not None:
+            changes["kappa_target"] = target
     if "nominal_field_T" in doc:
         B0 = _number(doc["nominal_field_T"], "tissue.nominal_field_T", positive=True)
         top_field = None if spec.limits is None else spec.limits.max_field_T
@@ -371,16 +408,98 @@ def tissue_from_dictionary(spec, doc, *, scanner=None, walk_D=None):
     return base.replace(**changes), scanner, overrides
 
 
-def takes_tissue_dictionary(read):
+def _permeability_target(spec, asked, other_permeability):
+    """The ``kappa_target`` (m/s) the permeabilities asked for come to, or ``None`` where every one is the walked pair that
+    cannot be a single number. ``asked`` is ``{wall index: (asked pair, walked pair)}``. Refused by the wall's key."""
+    def key(i):
+        return f"walls[{i}] {spec.walls[i].name!r}.permeability"
+
+    def pair(p):
+        return f"in_to_out {p['in_to_out']!r} and out_to_in {p['out_to_in']!r} m/s"
+
+    def walked_pair(a, b):
+        return all(_same(a[d], b[d]) for d in _DIRECTIONS)
+    moved = {i: (a, b) for i, (a, b) in asked.items() if not walked_pair(a, b)}
+    reach = None if other_permeability is None else other_permeability()
+    for i, (a, b) in moved.items():
+        if not isinstance(reach, tuple):
+            why = "this read serves the permeability the walk realised" if reach is None else reach
+            _refuse(key(i), f"{pair(a)} is not the walked pair ({pair(b)}): {why}; another permeability is read by "
+                            "replay_weighted, on a pack that holds the weights for it")
+        if a["in_to_out"] != a["out_to_in"]:
+            _refuse(key(i), f"{pair(a)}: the weights read one permeability both ways; unequal directions are refused unless "
+                            f"they are the walked pair ({pair(b)})")
+    if not isinstance(reach, tuple):
+        return None
+    numbers = {i: a["in_to_out"] for i, (a, b) in asked.items() if a["in_to_out"] == a["out_to_in"] and any(b.values())}   # a closed wall stays closed
+    if not numbers:
+        return None
+    first = next(iter(numbers))
+    target = numbers[first]
+    for i, v in numbers.items():
+        if not _same(v, target):
+            _refuse(key(i), f"{v!r} m/s, and {key(first)} asks {target!r} m/s: a weighted read has one permeability for every "
+                            "permeable wall")
+    for i, w in enumerate(spec.walls):
+        sides = asked[i][0] if i in asked else {d: float(getattr(w.permeability, d)) for d in _DIRECTIONS}
+        if any(float(getattr(w.permeability, d)) > 0 for d in _DIRECTIONS) and not all(_same(sides[d], target) for d in _DIRECTIONS):
+            _refuse(key(i), f"{pair(sides)}, and the weighted read moves every permeable wall to {target!r} m/s: give it the "
+                            "same permeability")
+    lowest, highest = reach
+    if not (lowest * (1 - SAME_VALUE) <= target <= highest * (1 + SAME_VALUE)):
+        _refuse(key(first), f"{target!r} m/s is outside the permeabilities the pack's weights hold, {lowest!r} to {highest!r} m/s")
+    for i in numbers:
+        why = _exchange_time_refusal(spec, spec.walls[i], target)
+        if why is not None and not walked_pair({d: target for d in _DIRECTIONS}, asked[i][1]):
+            _refuse(key(i), why)
+    return float(target)
+
+
+def _exchange_time_refusal(spec, wall, kappa):
+    """Why the exchange time of ``wall``'s objects at ``kappa`` is outside ``limits.wall_exchange_time_s``, or ``None``."""
+    stated = None if spec.limits is None else spec.limits.wall_exchange_time_s
+    pair = stated.get(wall.name) if isinstance(stated, dict) else stated
+    if pair is None:
+        return None
+    shape = {"cylinder": 2.0, "sphere": 3.0}.get(wall.surface.kind)
+    if shape is None:
+        return f"limits.wall_exchange_time_s is stated, and volume over surface area cannot be read from a {wall.surface.kind!r} surface"
+    inst = wall.surface.instances
+    radii = [float(r) for r in inst["radii"]] if inst and inst.get("radii") else [float(wall.surface.radius)]
+    shortest, longest = float(pair[0]), float(pair[1])
+    for r in radii:
+        t = r / (shape * kappa) if kappa > 0 else float("inf")
+        if not shortest <= t <= longest:
+            return (f"{kappa!r} m/s is an exchange time of {t!r} s for an object of radius {r!r} m, outside "
+                    f"limits.wall_exchange_time_s [{shortest!r}, {longest!r}] s")
+    return None
+
+
+def takes_tissue_dictionary(read=None, *, weighted=False):
     """A read of a pack that takes ``tissue=`` also as the solver's dictionary (:func:`tissue_from_dictionary`): translated
     once, here, against the pack's substrate; the read itself sees a :class:`Tissue` and the scanner. The overrides are on the
-    pack afterwards (``pack.overrides``)."""
-    @functools.wraps(read)
-    def wrapper(pack, *args, **kw):
-        if isinstance(kw.get("tissue"), dict):
-            if pack.substrate is None:
-                _refuse("tissue", "a dictionary is read against the pack's substrate description, and this pack embeds none")
-            kw["tissue"], kw["scanner"], pack.overrides = tissue_from_dictionary(
-                pack.substrate, kw["tissue"], scanner=kw.get("scanner"), walk_D=pack.diffusivity)
-        return read(pack, *args, **kw)
-    return wrapper
+    pack afterwards (``pack.overrides``). A pack is a :class:`~dmipy_replay.replay.replay.ReplayPack` or a
+    :class:`~dmipy_replay.replay.remote.RemotePack`: all it is asked is ``substrate``, ``diffusivity`` and, for ``weighted``,
+    ``weights``, none of which reads a channel.
+
+    ``weighted=True`` is for the weighted read (``replay_weighted``): a wall's permeability becomes its ``kappa_target``."""
+    def decorate(read, weighted=False):
+        @functools.wraps(read)
+        def wrapper(pack, *args, **kw):
+            if isinstance(kw.get("tissue"), dict):
+                if pack.substrate is None:
+                    _refuse("tissue", "a dictionary is read against the pack's substrate description, and this pack embeds none")
+                kw["tissue"], kw["scanner"], pack.overrides = tissue_from_dictionary(
+                    pack.substrate, kw["tissue"], scanner=kw.get("scanner"), walk_D=pack.diffusivity,
+                    other_permeability=(lambda: _weighted_range(pack)) if weighted else None)
+            return read(pack, *args, **kw)
+        return wrapper
+    if read is None:
+        return lambda r: decorate(r, weighted)
+    return decorate(read)
+
+
+def _weighted_range(pack):
+    """``(lowest, highest)`` (m/s) of the permeability targets the pack's weights hold, or the sentence for why it holds none."""
+    from ..replay.weights.read import declared_permeability
+    return declared_permeability(pack)

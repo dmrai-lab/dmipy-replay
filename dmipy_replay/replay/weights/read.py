@@ -449,6 +449,25 @@ def _outside_declared_range(weights, table, bands):
     return np.any(target < minimum) or np.any(target > maximum)
 
 
+def declared_permeability(pack):
+    """``(lowest, highest)`` in m/s of the one permeability target the pack's weights hold: at or above every object's lowest
+    declared rung and at or below every object's highest (:func:`_outside_declared_range`, over every band, for a number).
+    The sealed objects do not count: their rungs are 0, and one number leaves them closed (:func:`_weighted_target`). The sentence for why there is none is returned for a pack without a column or without the diffusivity that converts units."""
+    col = pack.weights
+    if col is None:
+        return "this pack holds no weights for another permeability"
+    if pack.diffusivity is None:
+        return "the pack records no diffusivity, which converts the permeability to the column's units"
+    leaking = np.setdiff1d(np.arange(col.n_objects), col.header["sealed_objects"])
+    if not len(leaking):
+        return "every wall of this pack is sealed"
+    rungs = [np.asarray(d["rungs"], np.float64)[:, leaking] for d in col.header["reference"]["designs"]]
+    lowest = np.minimum.reduce([r.min(axis=0) for r in rungs]).max()
+    highest = np.maximum.reduce([r.max(axis=0) for r in rungs]).min()
+    scale = float(pack.diffusivity) / col.length_m                 # kappa = kappa* D / length (the inverse of to_column_units)
+    return float(lowest) * scale, float(highest) * scale
+
+
 def _weighted_limits(pack, weights, table, duration, floor_max, allow_uncertified):
     """Check target membership and resolve the limits for the resulting read."""
     bands, _ = weights._reach(duration)
@@ -506,7 +525,8 @@ def _weighted_tissue(meta, tissue):
     refuse_unsupported_features(meta, "weighted read", route=PACK_ROUTE)
     require_column_declaration(meta)
     if not isinstance(tissue, Tissue) or tissue.kappa_target is None:
-        raise ValueError("a weighted read states its permeability: tissue=Tissue(kappa_target=...)")
+        raise ValueError("a weighted read states its permeability: tissue=Tissue(kappa_target=...), or the dictionary's "
+                         "walls.<name>.permeability")
     _refuse_similarity_view(meta, tissue)
     if (meta.get("replay_envelope") or {}).get("magnetization_transfer") is True:
         target = np.asarray(tissue.kappa_target)
@@ -541,7 +561,20 @@ def _weighted_inputs(pack, waveform, tissue, scanner, orientation, tol, K, modes
 def _weighted_target(weights, tissue, diffusivity):
     if diffusivity is None:
         raise ValueError("the pack records no diffusivity, which converts the permeability to the column's units")
-    return target_table(weights.to_column_units(tissue.kappa_target, diffusivity), weights.n_bands, weights.n_objects)
+    kappa = weights.to_column_units(tissue.kappa_target, diffusivity)
+    sealed = weights.header["sealed_objects"]
+    if kappa.ndim == 0 and sealed:                     # one number is the permeability of the walls that leak
+        if kappa > 0 and len(sealed) == weights.n_objects:
+            raise rd.WeightsRefusal("weights_every_wall_sealed", f"all {weights.n_objects} objects of this pack are sealed, and a "
+                                    f"read does not make a closed wall leak: {float(tissue.kappa_target)!r} m/s sets nothing")
+        kappa = np.full(weights.n_objects, float(kappa))
+        kappa[sealed] = 0.0
+    return target_table(kappa, weights.n_bands, weights.n_objects)
+
+
+def _leaking(table, weights):
+    """How many of the pack's objects the target ``table`` (one column for all, or one each) gives a permeability above zero."""
+    return int(np.count_nonzero(np.broadcast_to(table, (weights.n_bands, weights.n_objects)).any(axis=0)))
 
 
 @dataclass(frozen=True)
@@ -550,11 +583,14 @@ class WeightedReplay:
     ``(real part, imaginary part)`` pair of :class:`~dmipy_replay.replay.weights.reader.WeightsReadPlan` per measurement
     (each states its value, standard error, bounds and flags), ``read_plan`` the client's
     :class:`~dmipy_replay.replay.planning.ReadPlan` of the paths' bands and modes, ``weights`` the read's
-    :class:`WeightsRead`."""
+    :class:`WeightsRead`. ``leaking_objects`` and ``closed_objects`` count the pack's objects by the permeability this read gave
+    their walls: above zero, and none (the sealed ones, which one number for the pack leaves closed)."""
     signal: np.ndarray
     plans: tuple
     read_plan: object
     weights: WeightsRead
+    leaking_objects: int
+    closed_objects: int
 
     @property
     def uncertified(self):
@@ -621,8 +657,9 @@ def replay_weighted(pack, waveform, *, tissue, v_budget, weights_tol, scanner=No
         plans.append(pair)
         vals.append(pair[0].value + 1j * pair[1].value)
     S = np.asarray(vals)
+    leaking = _leaking(table, weights)
     return WeightedReplay(S if complex_signal else np.abs(S), tuple(plans),
-                          replace(E.plan, uncertified=uncertified), wr)
+                          replace(E.plan, uncertified=uncertified), wr, leaking, weights.n_objects - leaking)
 
 
 @dataclass(frozen=True)
