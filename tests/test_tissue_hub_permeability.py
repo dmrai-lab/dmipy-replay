@@ -9,6 +9,7 @@
 and its column declares that one permeability alone (a single rung); a wider declared range is stood in for where a test needs it.
 """
 import dataclasses
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ import numpy as np
 import pytest
 
 import dmipy_replay as dr
+from dmipy_replay.replay.container import read_safetensors, write_safetensors
 from dmipy_replay.replay.remote import RemotePack
 from dmipy_replay.replay.weights import read as weights_read
 from dmipy_replay.replay.weights.reader import WeightsRefusal
@@ -30,6 +32,7 @@ from test_weights_replay import KAPPA_REF, PACK, fresh
 DATA = Path(__file__).parent / "data"
 WALL = "membrane"
 WALKED = 5e-5                  # the pack's own wall, as its substrate states it (KAPPA_REF is the column's unit conversion of it)
+TABLE_MAX = 3e-5
 
 
 def leak(kappa, wall=WALL):
@@ -39,6 +42,21 @@ def leak(kappa, wall=WALL):
 @pytest.fixture(scope="module")
 def pack():
     return fresh()
+
+
+@pytest.fixture(scope="module")
+def table_file(tmp_path_factory):
+    """Keep the original paths and weights, and exercise a three-cylinder table in the serialized header."""
+    assert hashlib.sha256(PACK.read_bytes()).hexdigest() == "8a8984a1b127721510b2518d3deec01d882a40c5c4cfaad77a7daa233b713e3c"
+    arrays, header = read_safetensors(PACK)
+    meta = json.loads(header["rpk"])
+    wall = meta["substrate"]["walls"][0]
+    wall["surface"]["instances"] = dict(centers=[[0, 0, 0], [5e-6, 0, 0], [-5e-6, 0, 0]], radii=[2e-6] * 3)
+    wall["permeability"] = dict(in_to_out=TABLE_MAX, out_to_in=TABLE_MAX)
+    wall["permeability_table"] = dict(breakpoints=[], in_to_out=[[0, 1e-5, TABLE_MAX]], out_to_in=[[0, 2e-5, TABLE_MAX]])
+    path = tmp_path_factory.mktemp("permeability_table") / "table.rpk"
+    write_safetensors(path, arrays, {**header, "rpk": json.dumps(meta)})
+    return path
 
 
 @pytest.fixture(scope="module")
@@ -112,6 +130,54 @@ def test_a_plain_read_takes_the_walked_permeability_and_refuses_another(pack, se
             pack.replay(seq, tissue=leak(k))
         with pytest.raises(ValueError, match=r"^walls\[0\] 'membrane'\.permeability: .*not the walked pair"):
             pack.plan(seq, tissue=leak(k))
+
+
+@pytest.mark.parametrize("from_hub", [False, True], ids=["local", "hub"])
+def test_per_cylinder_wall_refuses_its_largest_value_in_plain_and_weighted_reads(table_file, seq, from_hub):
+    def check(p):
+        message = r"^tissue\.walls\.membrane\.permeability: this file holds one value per cylinder"
+        with pytest.raises(ValueError, match=message):
+            p.replay(seq, tissue=leak(TABLE_MAX))
+        with pytest.raises(ValueError, match=message):
+            weighted(p, seq, leak({"in_to_out": TABLE_MAX, "out_to_in": TABLE_MAX}))
+        doc = {"walls": {WALL: {}}}
+        assert np.array_equal(p.replay(seq, tissue=doc), p.replay(seq))
+
+    if from_hub:
+        data = table_file.read_bytes()
+        with _serve(data) as (url, _):
+            check(remote_of(data, url))
+    else:
+        check(dr.read_rpk(table_file, allow_uncertified=True))
+
+
+def test_the_walked_table_is_reported_with_statistics_for_each_direction(table_file, seq):
+    pack = dr.read_rpk(table_file, allow_uncertified=True)
+    pack.replay(seq, tissue={})
+    assert pack.overrides == [{
+        "key": "walls[0] 'membrane'.permeability",
+        "file": {"table": {
+            "in_to_out": {"count": 3, "lowest": 0.0, "median": 1e-5, "highest": TABLE_MAX},
+            "out_to_in": {"count": 3, "lowest": 0.0, "median": 2e-5, "highest": TABLE_MAX},
+        }},
+        "tissue": None,
+        "from": "file",
+    }]
+
+
+def test_a_plain_pair_names_the_directional_dictionary_spelling(pack, seq):
+    message = r"^tissue\.walls\.membrane\.permeability: a pair is written as \{in_to_out, out_to_in\}$"
+    for pair in ([WALKED, WALKED], (WALKED, WALKED)):
+        with pytest.raises(ValueError, match=message):
+            pack.replay(seq, tissue=leak(pair))
+
+
+def test_a_weighted_target_for_another_wall_cannot_change_a_walked_table(table_file):
+    spec = dr.read_rpk(table_file, allow_uncertified=True).substrate
+    uniform = dataclasses.replace(spec.walls[0], name="uniform", permeability_table=None)
+    spec = dataclasses.replace(spec, walls=[*spec.walls, uniform])
+    with pytest.raises(ValueError, match=r"^walls\[0\] 'membrane'\.permeability: this file holds one value per cylinder"):
+        tissue_from_dictionary(spec, leak(TABLE_MAX, "uniform"), other_permeability=lambda: (1e-5, 5e-5))
 
 
 def test_a_pack_without_weights_serves_its_walked_permeability_only(seq):
