@@ -261,6 +261,8 @@ def _values(d, key):
                         _refuse(f"{key}.{name}.{s}", "the file leaves out a value that is required")
                 out[name] = {s: _number(v[s], f"{key}.{name}.{s}", nonnegative=True) for s in _DIRECTIONS}
             else:
+                if isinstance(v, (list, tuple)) and len(v) == 2:
+                    _refuse(f"{key}.{name}", "a pair is written as {in_to_out, out_to_in}")
                 r = _number(v, f"{key}.{name}", nonnegative=True)
                 out[name] = {s: r for s in _DIRECTIONS}
         elif name == "surface_relaxivity":
@@ -274,6 +276,16 @@ def _values(d, key):
                 r = _number(v, f"{key}.{name}", nonnegative=True)
                 out[name] = {s: r for s in _SIDES}
     return out
+
+
+def _permeability_table_summary(table):
+    """Summarize the values across all instances and time rows, in m/s, for each crossing direction."""
+    summary = {}
+    for direction in _DIRECTIONS:
+        values = np.asarray(getattr(table, direction), dtype=float)
+        summary[direction] = dict(count=int(values.size), lowest=float(values.min()),
+                                  median=float(np.median(values)), highest=float(values.max()))
+    return {"table": summary}
 
 
 def tissue_from_dictionary(spec, doc, *, scanner=None, walk_D=None, other_permeability=None):
@@ -295,15 +307,23 @@ def tissue_from_dictionary(spec, doc, *, scanner=None, walk_D=None, other_permea
     ``(lowest, highest)`` (m/s), the targets the pack's weights hold, or the sentence saying why it holds none. Where it can,
     one number for every permeable wall (the walls not named keep their walked value, which must be that number) becomes
     ``kappa_target``, within the range and within ``limits.wall_exchange_time_s``; where it cannot, a permeability is
-    refused unless it is the walked pair. A closed wall is never made to leak."""
+    refused unless it is the walked pair. A closed wall is never made to leak. A wall with a permeability table
+    keeps its file values, summarized by direction in ``overrides``, and refuses a dictionary permeability.
+    A weighted target for another wall cannot move a permeable table wall."""
     _only(doc, _DICT_KEYS, "tissue", "tissue")
     top = _values({k: v for k, v in doc.items() if k not in ("pools", "walls", "nominal_field_T")}, "tissue")
     own: dict[str, dict] = {"pools": {}, "walls": {}}
-    for group, known in (("pools", {p.name for p in spec.pools}), ("walls", {w.name for w in spec.walls})):
+    walls = {w.name: w for w in spec.walls}
+    for group, known in (("pools", {p.name for p in spec.pools}), ("walls", set(walls))):
         if group in doc and not isinstance(doc[group], dict):
             _refuse(f"tissue.{group}", "an object by name is wanted")
         for name, d in doc.get(group, {}).items():
             _only(d, _OWN_KEYS[group], f"tissue.{group}.{name}", "tissue")
+            if group == "walls" and name in walls and "permeability" in d:
+                table = walls[name].permeability_table
+                if table is not None:
+                    _refuse(f"tissue.walls.{name}.permeability", "this file holds one value per cylinder "
+                            f"in a permeability table (m/s): {_permeability_table_summary(table)['table']}")
             own[group][name] = _values(d, f"tissue.{group}.{name}")
             if name not in known:
                 _refuse(f"tissue.{group}.{name}", f"the pack's substrate has no {group[:-1]} of this name")
@@ -371,6 +391,9 @@ def tissue_from_dictionary(spec, doc, *, scanner=None, walk_D=None, other_permea
             overrides.append({"key": f"walls[{i}] {w.name!r}.permeability", "file": walked, "tissue": dict(mine["permeability"]),
                               "from": f"tissue.walls.{w.name}"})
             asked[i] = (mine["permeability"], walked)
+        elif w.permeability_table is not None:
+            overrides.append({"key": f"walls[{i}] {w.name!r}.permeability",
+                              "file": _permeability_table_summary(w.permeability_table), "tissue": None, "from": "file"})
     changes: dict[str, Any] = {n: {**(getattr(base, n) or {}), **t} for n, t in times.items() if t}
     if any(o["key"].endswith(".surface_relaxivity") for o in overrides):
         if spec.domain.surface_relaxivity:
@@ -441,8 +464,14 @@ def _permeability_target(spec, asked, other_permeability):
             _refuse(key(i), f"{v!r} m/s, and {key(first)} asks {target!r} m/s: a weighted read has one permeability for every "
                             "permeable wall")
     for i, w in enumerate(spec.walls):
-        sides = asked[i][0] if i in asked else {d: float(getattr(w.permeability, d)) for d in _DIRECTIONS}
-        if any(float(getattr(w.permeability, d)) > 0 for d in _DIRECTIONS) and not all(_same(sides[d], target) for d in _DIRECTIONS):
+        walked = {d: float(getattr(w.permeability, d)) for d in _DIRECTIONS}
+        if not any(walked.values()):
+            continue
+        if w.permeability_table is not None:
+            _refuse(key(i), "this file holds one value per cylinder in a permeability table; "
+                            "a weighted read would change the permeability of this wall")
+        sides = asked[i][0] if i in asked else walked
+        if not all(_same(sides[d], target) for d in _DIRECTIONS):
             _refuse(key(i), f"{pair(sides)}, and the weighted read moves every permeable wall to {target!r} m/s: give it the "
                             "same permeability")
     lowest, highest = reach
