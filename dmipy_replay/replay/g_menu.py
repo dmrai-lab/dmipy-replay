@@ -768,6 +768,8 @@ def replay_g_menu_voxels(pack, waveform, voxel, *, n_voxels, request, tissue, sc
     (:func:`~dmipy_replay.replay.g_pools.read_g_pools`) and composes the voxel (``total``)."""
     meta = pack.meta
     refuse_unsupported_features(meta, "g menu", route=PACK_ROUTE)
+    from .weights.read import check_plain_permeability
+    check_plain_permeability(pack)
     channels = (meta.get("compression") or {}).get("channels") or {}
     envelope = meta.get("replay_envelope") or {}
     if "permeability_weights" in channels or envelope.get("permeability_weights") is True:

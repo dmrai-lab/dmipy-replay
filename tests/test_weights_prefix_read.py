@@ -1,4 +1,5 @@
 """Validate the stored two-segment column and compare weighted reads with independently summed trials."""
+import hashlib
 import json
 from pathlib import Path
 
@@ -269,13 +270,20 @@ def test_planted_a_weight_not_pooled_over_the_designs_fails_the_weights_check(ta
 
 # ---------------------------------------------------------------------------------------- 5. the weighted replay of each read
 @pytest.fixture(scope="module")
-def plain_pack():
-    """``permeable_weights.rpk``'s first 256 walkers, carrying no column."""
-    sub = dr.read_rpk(str(W / "permeable_weights.rpk"), allow_uncertified=True).walkers(0, 256)
-    meta = json.loads(json.dumps(sub.meta))
+def single_rung_pack():
+    """The first 256 walkers of the single-rung permeability reference."""
+    source = W / "permeable_weights.rpk"
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == "8a8984a1b127721510b2518d3deec01d882a40c5c4cfaad77a7daa233b713e3c"
+    return dr.read_rpk(str(source), allow_uncertified=True).walkers(0, 256)
+
+
+@pytest.fixture(scope="module")
+def plain_pack(single_rung_pack):
+    """The same walkers with the weight column removed."""
+    meta = json.loads(json.dumps(single_rung_pack.meta))
     del meta["compression"]["channels"]["permeability_weights"]
     meta["replay_envelope"]["permeability_weights"] = False
-    return dr.ReplayPack(dict(sub.arrays), meta)
+    return dr.ReplayPack(dict(single_rung_pack.arrays), meta)
 
 
 @pytest.fixture(scope="module")
@@ -298,28 +306,35 @@ def seq(t):
 
 
 @pytest.mark.parametrize("t, segments", [(SHORT, (0,)), (LONG, (0, 1))], ids=["prefix", "full"])
-def test_a_weighted_replay_of_each_read(toy, t, segments):
+def test_a_weighted_replay_of_each_read(toy, plain_pack, t, segments):
     s = seq(t)
     out = toy.replay_weighted(s, tissue=Tissue(kappa_target=KAPPA_TARGET), v_budget=V_BUDGET, weights_tol=WEIGHTS_TOL)
     assert isinstance(out, WeightedReplay) and np.all(np.isfinite(out.signal)) and out.signal.shape == (2,)
     assert out.weights.needs.segments == segments and out.weights.needs.level == "object"
     assert all(p.served for pair in out.plans for p in pair)
-    assert out.read_plan.K == toy.plan(s).K                                    # the paths: the whole window's plan
+    assert out.read_plan.K == plain_pack.plan(s).K                            # the plan of the same paths
+    with pytest.raises(ValueError, match="^read_needs_permeability:"):
+        toy.plan(s)
     print(f"\n{segments}: {out.weights.needs}; signal {out.signal}; V predicted {out.plans[0][0].v_predicted:.4g}")
 
 
 def test_the_plain_replay_refuses_kappa_target_and_a_pack_without_a_column_refuses_the_weighted_read(toy, plain_pack):
     s = seq(SHORT)
-    with pytest.raises(ValueError, match="kappa_target is read from the replay pack's weight column by replay_weighted"):
+    with pytest.raises(ValueError, match="^read_needs_permeability:"):
         toy.replay(s, tissue=Tissue(kappa_target=KAPPA_TARGET))
+    with pytest.raises(ValueError, match="kappa_target is read from the replay pack's weight column by replay_weighted"):
+        plain_pack.replay(s, tissue=Tissue(kappa_target=KAPPA_TARGET))
     assert plain_pack.weights is None
     with pytest.raises(wc.CodecRefusal, match="^weights_column_absent"):
         plain_pack.replay_weighted(s, tissue=Tissue(kappa_target=KAPPA_TARGET), v_budget=V_BUDGET, weights_tol=WEIGHTS_TOL)
 
 
-def test_the_column_does_not_change_the_plain_replay(toy, plain_pack):
+def test_the_column_does_not_change_the_plain_replay(toy, plain_pack, single_rung_pack):
     for t in (SHORT, LONG):
-        assert np.array_equal(toy.replay(seq(t)), plain_pack.replay(seq(t)))
+        s = seq(t)
+        assert np.array_equal(single_rung_pack.replay(s), plain_pack.replay(s))
+        with pytest.raises(ValueError, match="^read_needs_permeability:"):
+            toy.replay(s)
 
 
 GOLDEN = np.load(W / "plain_replay_main.npz", allow_pickle=False)

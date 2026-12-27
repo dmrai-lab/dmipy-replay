@@ -749,7 +749,7 @@ def walker_signals(pack, waveform, *, multiple=PAD_WALKERS, **kw):
     from ..planning import planned
     _refuse_similarity_view(pack.meta, kw.get("tissue"))
     p, n = padded(pack, multiple)
-    w, ew, E = p.walker_signals(waveform, **kw)
+    w, ew, E = p._walker_signals_for_read(waveform, **kw)
     if p is pack:
         return w, ew, E
     return np.asarray(w)[:n], np.asarray(ew)[:n], planned(np.asarray(E)[:n], E.plan)

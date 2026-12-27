@@ -9,7 +9,7 @@ reads the header (two HTTP Range requests), plans an acquisition from it
 the byte ranges of the tensors that plan names and of nothing else (adjacent ranges in one request), and replays on them::
 
     pack = ReplayPack.open("hf://owner/repo/path.rpk")
-    plan = pack.plan(seq)                        # bands, modes, error and bytes, from the header alone (modes: a pilot of walkers)
+    plan = pack.plan(seq)                        # header, any permeability rung tables and any field-mode pilot
     S = pack.replay(seq)                         # fetches the plan's tensors; S.plan is the plan, pack.bytes_fetched the cost
     whole = pack.load()                          # the whole file, when it is asked for
 
@@ -113,6 +113,9 @@ class RemotePack:
         self.meta = _admit_fidelity(self.meta, uri, allow_uncertified=allow_uncertified)
         refuse_class_route(self.meta, "remote")
         check_column_declaration(self.meta, header)
+        self._reference = None
+        self._rung_tables = {}
+        self._rung_bytes = 0
         self._views = {}
         self._variance = {}
         _codec.refuse_unknown(self.meta)
@@ -123,6 +126,7 @@ class RemotePack:
             stubs[fixed] = _Stub((-(-self._stored_bytes(c) // dt.itemsize),), dt)
         self._skeleton = _Skeleton(stubs, self.meta, source=uri)
         self._skeleton.remote = self
+        self._skeleton._reference_loader = self._reference_loader
         self._skeleton.susceptibility_field                          # refuses a header whose declared field and channels disagree
         if has_seeded_column(self.meta):
             from .weights.seeded import manifest_row
@@ -220,10 +224,11 @@ class RemotePack:
     @takes_tissue_dictionary
     def plan(self, waveform, *, tissue=None, scanner=None, orientation=None, tol=None, K=None, modes=None):
         """The :class:`~dmipy_replay.replay.planning.ReadPlan` of ``waveform`` -- :meth:`ReplayPack.plan` on the header. The
-        band variances are the header's record or the free bridge's, so the bands are planned before a tensor is read; a field
+        band variances are the header's record or the free bridge's. A pack that declares permeability weights may need
+        its rung tables before the plan can serve a plain read. A field
         term needs the mode variances, the header's record or a pilot of the first walkers' modes fetched once (their bytes are
         in :attr:`bytes_fetched`, not in the plan's ``bytes_read``)."""
-        return self._skeleton.plan(waveform, tissue=tissue, scanner=scanner, orientation=orientation, tol=tol, K=K, modes=modes)
+        return self._skeleton._plan_for_read(waveform, tissue=tissue, scanner=scanner, orientation=orientation, tol=tol, K=K, modes=modes)
 
     def _pilot_mode_variance(self, pm):
         from .planning import pilot_size
@@ -333,6 +338,7 @@ class RemotePack:
         if not contact:
             cx["channels"].pop("boundary_local_time", None)
         pack = ReplayPack(arrays, meta, source=self.uri)
+        pack._reference_loader = self._reference_loader
         self._views[key] = pack
         return pack
 
@@ -397,7 +403,7 @@ class RemotePack:
             from .columnar import refuse_per_pool_read
             refuse_per_pool_read(self.meta)
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
-        plan = self.plan(waveform, tissue=tissue, scanner=scanner, orientation=orientation, tol=tol, K=K, modes=modes)
+        plan = self._skeleton._plan_for_read(waveform, tissue=tissue, scanner=scanner, orientation=orientation, tol=tol, K=K, modes=modes)
         contact = tissue is not None and (getattr(tissue, "rho2", None) is not None or getattr(tissue, "rho1", None) is not None)
         field = plan.modes_stored > 0 and self._field_active(tissue, scanner)
         view = self._replay_view(waveform, plan, contact=contact, field=field)
@@ -407,6 +413,15 @@ class RemotePack:
         return planned(S, plan, estimator=S.estimator, se=S.se)
 
     # ---- the weight column
+    def _reference_loader(self):
+        from .weights.pack import column_declaration, resolve_header
+
+        if self._reference is None:
+            block = column_declaration(self.meta)
+            if block is not None:
+                self._reference = resolve_header(block["header"], _RangeSource(self))
+        return self._reference
+
     @property
     def weights(self):
         """The replay pack's weight column on all its walkers (:class:`~dmipy_replay.replay.weights.read.WeightsColumn`),
@@ -415,7 +430,6 @@ class RemotePack:
         from .weights.column import CodecRefusal
         from .weights.pack import column_block, pack_column
         if not hasattr(self, "_weights"):
-            self._rung_bytes = 0
             block = column_block(self.meta, self._table)
             if block is not None and block["header"]["n_walkers"] != self.n_walkers:
                 raise CodecRefusal("weights_column_inconsistent", "the trial record and path walker counts differ")
@@ -449,7 +463,7 @@ class RemotePack:
         plain = _weighted_tissue(self.meta, tissue)
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
         _check_trial_horizon(self.meta, _duration(waveform))
-        plan = self.plan(waveform, tissue=plain, scanner=scanner, orientation=orientation, tol=tol, K=K, modes=modes)
+        plan = self._skeleton._plan_for_read(waveform, tissue=plain, scanner=scanner, orientation=orientation, tol=tol, K=K, modes=modes)
         col = self.weights
         n = self.n_walkers if walkers is None else int(walkers)
         held = col if n == col.n_walkers else col.prefix(n)
@@ -504,14 +518,19 @@ class _RangeSource:
         :attr:`~RemotePack.weights_bytes` too). A dtype this reader does not know is refused by name
         (``weights_rung_table_mismatch``) before any byte is fetched."""
         from .weights.column import CodecRefusal
+
         d = self.remote._table[name]
         if d["dtype"] not in _NP:
             raise CodecRefusal("weights_rung_table_mismatch", f"{name}: dtype {d['dtype']!r}, the designs state a float64 table")
+        if name in self.remote._rung_tables:
+            return self.remote._rung_tables[name]
         s, e = self.remote._bytes_of(name)
         blob = self.remote._range(s, e) if e >= s else b""
         self.remote.bytes_fetched += e - s + 1
         self.remote._rung_bytes += e - s + 1
-        return np.frombuffer(blob, _NP[d["dtype"]]).reshape(d["shape"]).copy()
+        table = np.frombuffer(blob, _NP[d["dtype"]]).reshape(d["shape"])
+        self.remote._rung_tables[name] = table
+        return table
 
     def prefix(self, name, nbytes):
         s, _ = self.remote._bytes_of(name)

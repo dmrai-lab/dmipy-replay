@@ -621,6 +621,23 @@ def certified_layout(tmp_path, sd_limit, *, own=True):
 LIMIT_SEQ = dr.pgse([[1, 0, 0]], 0.3e-3, 0.9e-3, gradient_strengths=0.2, n_t=161, slew_rate=np.inf, TE=1.9e-3)
 
 
+def test_plain_layout_reads_and_views_refuse_the_walked_mix(layout):
+    from dmipy_replay.replay.study import Study
+
+    view = layout.view()
+    for read in (
+        lambda: view.replay(LIMIT_SEQ),
+        lambda: layout.plan(LIMIT_SEQ),
+        lambda: layout.image(LIMIT_SEQ),
+        lambda: layout.image(LIMIT_SEQ, backend="jax"),
+        lambda: layout.image_study(Study([LIMIT_SEQ])),
+        lambda: layout.image_study(Study([LIMIT_SEQ]), backend="jax"),
+    ):
+        with pytest.raises(ValueError, match=r"^read_needs_permeability: .*from .* to .* m/s.*open_weights") as refused:
+            read()
+        assert "replay_weighted" not in str(refused.value)             # no such call on this layout: the message sends nobody there
+
+
 def composed_voxel_read(uri, floor_max=None, target=0.005, voxel=0):
     """A weighted read of the layout's voxel ``voxel`` at ``target`` (column units; 0.005 is served in every voxel),
     composed as a user composes one on a columnar layout (``open_weights`` + ``walker_signals`` + ``voxel_plans``), its

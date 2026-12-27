@@ -461,11 +461,272 @@ def declared_permeability(pack):
     leaking = np.setdiff1d(np.arange(col.n_objects), col.header["sealed_objects"])
     if not len(leaking):
         return "every wall of this pack is sealed"
-    rungs = [np.asarray(d["rungs"], np.float64)[:, leaking] for d in col.header["reference"]["designs"]]
+    rungs = _leaking_rungs(col, leaking)
     lowest = np.minimum.reduce([r.min(axis=0) for r in rungs]).max()
     highest = np.maximum.reduce([r.max(axis=0) for r in rungs]).min()
     scale = float(pack.diffusivity) / col.length_m                 # kappa = kappa* D / length (the inverse of to_column_units)
     return float(lowest) * scale, float(highest) * scale
+
+
+def _leaking_rungs(col, leaking):
+    """Per design of the reference walk, the permeabilities (column units) by rung and leaking object."""
+    return [np.asarray(d["rungs"], np.float64)[:, leaking] for d in col.header["reference"]["designs"]]
+
+
+def _walked_reference(pack):
+    """Read the reference tables without opening the likelihood streams."""
+    from .pack import ArraySource, CHANNEL, resolve_header
+
+    loader = getattr(pack, "_reference_loader", None)
+    if loader is not None:
+        return loader()
+    block = ((pack.meta.get("compression") or {}).get("channels") or {}).get(CHANNEL)
+    if block is None:
+        return None
+    return resolve_header(block["header"], ArraySource(pack._column_tensors))
+
+
+def _wall_objects(walls, n_objects):
+    """Map table columns to wall instances where the spec describes the same objects."""
+    counts = [len((w.surface.instances or {}).get("radii") or [w.surface.radius]) for w in walls]
+    if sum(counts) != n_objects:
+        return None
+    edges = np.cumsum([0, *counts])
+    return [np.arange(a, b) for a, b in zip(edges, edges[1:])]
+
+
+def _inside_objects(wall, domain, starts, wall_sealed):
+    """Membership of starts in analytic instances. Unresolved geometry cannot prove isolation."""
+    from ..orbit import _surface_cylinders
+
+    surface = wall.surface
+    if surface.kind not in ("cylinder", "sphere") or surface.length is not None:
+        return None
+    instances = _surface_cylinders(vars(surface))
+    if len(instances) != len(wall_sealed):
+        return None
+    periodic = np.asarray(domain.boundary) == "periodic"
+    size = (np.asarray(domain.box_max) - np.asarray(domain.box_min))[periodic]
+    axis = np.asarray(surface.axis, dtype=float)
+    if surface.kind == "cylinder":
+        if axis.shape != (3,) or not np.isfinite(axis).all() or np.linalg.norm(axis) == 0:
+            return None
+        axis = axis / np.linalg.norm(axis)
+        if periodic.any() and np.count_nonzero(axis) != 1:
+            return None
+    memberships = np.zeros(len(starts), dtype=np.intp)
+    in_sealed = np.zeros(len(starts), dtype=bool)
+    for (centre, radius), sealed in zip(instances, wall_sealed):
+        delta = starts - centre
+        delta[:, periodic] -= size * np.rint(delta[:, periodic] / size)
+        if surface.kind == "cylinder":
+            delta -= (delta @ axis)[:, None] * axis
+        within = np.linalg.norm(delta, axis=1) < radius
+        memberships += within
+        if sealed:
+            in_sealed |= within
+    return memberships, in_sealed
+
+
+def _start_rows(pack, compartment):
+    """Read starting pool labels and, when needed, the stored starts of the selected walkers."""
+    from ..compression import occupancy_events
+    from .. import position_integrals
+
+    first = pack.window(0) if pack.n_windows > 1 else pack
+    channel = ((first.meta.get("compression") or {}).get("channels") or {}).get("compartment") or {}
+    col = next((c for c in channel.get("columns", ()) if c["name"] == "comp"), None)
+    labels = occupancy_events(first.arrays, col)[0] if col is not None else None
+    if position_integrals.only(first.meta):
+        record = first.meta["walk_params"][position_integrals.SOURCE]
+        labels = np.asarray(first.arrays[record["pool_at_start"]])
+    start_pools = getattr(pack, "_plain_start_pools", pack.substrate.seeding.pools)
+    if labels is None and len(start_pools) == 1:
+        labels = np.full(first.n_walkers, next(iter(start_pools)))
+    if labels is None:
+        return None, None
+    if compartment is None:
+        return labels, lambda: first.r0
+    selected = np.asarray(compartment)
+    if selected.dtype != bool:
+        selected = labels == int(selected)
+    return labels[selected], lambda: first.r0[selected]
+
+
+def _isolated_in_pool(pool, walls, objects, leaking, domain, starts):
+    """Prove that every start belongs to one sealed enclosure of this pool."""
+    if any(wall.outside_pool == pool and leaking[indices].any() for wall, indices in zip(walls, objects)):
+        return False
+    memberships = np.zeros(len(starts), dtype=np.intp)
+    in_sealed = np.zeros(len(starts), dtype=bool)
+    for wall, indices in zip(walls, objects):
+        if wall.inside_pool != pool:
+            continue
+        location = _inside_objects(wall, domain, starts, ~leaking[indices])
+        if location is None:
+            return False
+        count, sealed = location
+        memberships += count
+        in_sealed |= sealed
+    return np.all((memberships == 1) & in_sealed)
+
+
+def _reachable_objects(pack, spec, walls, objects, leaking, suspect, pools, compartment, start_rows):
+    """Find suspect objects the selected starts could reach through exchanging pools."""
+    if objects is None:
+        return suspect if any(pools.intersection((w.inside_pool, w.outside_pool)) for w in walls) else np.zeros_like(suspect)
+    if start_rows is None and getattr(pack, "_can_read_start_rows", False):
+        start_rows = lambda: _start_rows(pack, compartment)
+    try:
+        labels, starts = (None, None) if start_rows is None else start_rows()
+    except (ValueError, KeyError, OSError):
+        labels, starts = None, None
+    if labels is not None:
+        pools = set(labels)
+    reachable = np.zeros_like(suspect)
+    open_walls = [(wall, indices) for wall, indices in zip(walls, objects) if np.any(leaking[indices])]
+    for pool in pools:
+        enclosed = any(wall.inside_pool == pool and not leaking[indices].all()
+                       for wall, indices in zip(walls, objects))
+        if enclosed and starts is not None:
+            try:
+                isolated = _isolated_in_pool(pool, walls, objects, leaking, spec.domain, starts()[labels == pool])
+            except (ValueError, KeyError, OSError):
+                isolated = False
+            if isolated:
+                continue
+        connected = {pool}
+        while True:
+            adjacent = {side for wall, _ in open_walls
+                        if connected.intersection((wall.inside_pool, wall.outside_pool))
+                        for side in (wall.inside_pool, wall.outside_pool) if side is not None}
+            if adjacent <= connected:
+                break
+            connected.update(adjacent)
+        for wall, indices in open_walls:
+            if connected.intersection((wall.inside_pool, wall.outside_pool)):
+                reachable[indices] = suspect[indices]
+    return reachable
+
+
+def _drawable_extrema(header):
+    """The smallest and largest drawable rung per object, across the reference's designs."""
+    n_objects = header["n_objects"]
+    low = np.full(n_objects, np.inf)
+    high = np.full(n_objects, -np.inf)
+    # A layout repeats its few designs in every shard, with the same table objects: each is looked at once.
+    distinct = {(id(d["rungs"]), tuple(np.asarray(d["fractions"]) > 0)): d["rungs"] for d in header["reference"]["designs"]}
+    for (_, drawn), rungs in distinct.items():
+        values = np.asarray(rungs, dtype=float)
+        drawable = np.asarray(drawn)[:, None]
+        np.minimum(low, np.min(values, axis=0, where=drawable, initial=np.inf), out=low)
+        np.maximum(high, np.max(values, axis=0, where=drawable, initial=-np.inf), out=high)
+    return np.stack((low, high))
+
+
+def _matches_wall(walked, wall, indices):
+    """Compare every drawable rung with the file's values by object and direction."""
+    from ...spec.tissue import SAME_VALUE
+
+    table = wall.permeability_table
+    values = np.asarray([wall.permeability.in_to_out, wall.permeability.out_to_in] if table is None else
+                        [table.in_to_out, table.out_to_in], dtype=float)
+    if table is None:
+        values = values[:, None]
+    elif indices is None:
+        return np.zeros(walked.shape[1], dtype=bool)
+    else:
+        values = values.reshape(-1, len(indices))
+    return np.all(np.abs(walked[:, None, :] - values) <= SAME_VALUE * np.maximum(walked[:, None, :], values), axis=(0, 1))
+
+
+def walked_permeabilities(pack, compartment=None, *, pools=None, start_rows=None):
+    """The range of drawable permeabilities where a selected read needs weights, or why it cannot be checked.
+
+    A read can use the plain paths if every reachable wall matches its file values, or if its water is isolated
+    from the differing walls. A layout can supply pool labels and lazy start positions for its selection.
+    """
+    from .pack import FLAG
+
+    if (pack.meta.get("replay_envelope") or {}).get(FLAG) is not True:
+        return None
+    spec = pack.substrate
+    walls = [] if spec is None else spec.walls
+    if pools is None and spec is not None:
+        selected = None if compartment is None else np.asarray(compartment)
+        start_pools = getattr(pack, "_plain_start_pools", spec.seeding.pools)
+        pools = set(start_pools) if selected is None or selected.dtype == bool else {int(selected)}
+    if spec is not None and not any(pools.intersection((w.inside_pool, w.outside_pool)) for w in walls):
+        return None
+    permeable = [w for w in walls if w.permeability.in_to_out or w.permeability.out_to_in]
+    try:
+        header = _walked_reference(pack)
+    except (ValueError, KeyError, OSError) as exc:
+        missing = f"the permeabilities this pack was walked at cannot be read ({exc})"
+        header = None
+    else:
+        missing = "the permeabilities this pack was walked at are stated with its weights, which this view does not hold"
+    if header is None:
+        if spec is not None and not any(pools.intersection((w.inside_pool, w.outside_pool)) for w in permeable):
+            return None
+        return missing
+    leaking = np.ones(header["n_objects"], dtype=bool)
+    leaking[header["sealed_objects"]] = False
+    if not leaking.any():
+        return None
+    if spec is None or pack.diffusivity is None:
+        return "the file does not state the walls or diffusivity needed to check the walked permeabilities"
+    scale = float(pack.diffusivity) / header["length_m"]
+    length = ((pack.meta.get("provenance") or {}).get("length_scaled") or {}).get("s")
+    if length is not None:
+        scale /= float(length)
+    walked = _drawable_extrema(header) * scale
+    objects = _wall_objects(walls, len(leaking))
+    if objects is None and permeable:
+        walls = permeable
+        objects = _wall_objects(walls, len(leaking))
+    suspect = leaking.copy()
+    if objects is None:
+        matches = np.logical_and.reduce([_matches_wall(walked, w, None) for w in walls])
+        suspect &= ~matches
+    else:
+        for wall, indices in zip(walls, objects):
+            matches = _matches_wall(walked[:, indices], wall, indices)
+            if not (wall.permeability.in_to_out or wall.permeability.out_to_in):
+                leaking[indices] &= np.any(walked[:, indices] > 0, axis=0)
+            suspect[indices] &= ~matches
+    low, high = walked
+    from ...spec.tissue import SAME_VALUE
+    suspect |= leaking & (high - low > SAME_VALUE * high)
+    if not suspect.any():
+        return None
+    reachable = _reachable_objects(pack, spec, walls, objects, leaking, suspect, pools, compartment, start_rows)
+    if not reachable.any():
+        return None
+    values = walked[:, leaking]
+    return float(values.min()), float(values.max())
+
+
+def check_plain_permeability(pack, compartment=None, *, pools=None, start_rows=None):
+    """Refuse a pack-level plain read that cannot serve a declared wall permeability."""
+    from .pack import CHANNEL
+
+    walked = walked_permeabilities(pack, compartment, pools=pools, start_rows=start_rows)
+    if walked is None:
+        return
+    if isinstance(walked, str):
+        why = walked
+    elif walked[0] == walked[1]:
+        why = f"this pack was walked at {walked[0]:.4g} m/s, which differs from its file's wall permeability"
+    else:
+        why = f"this pack was walked at many permeabilities, from {walked[0]:.4g} to {walked[1]:.4g} m/s"
+    channels = (pack.meta.get("compression") or {}).get("channels") or {}
+    if callable(getattr(pack, "replay_weighted", None)) and CHANNEL in channels:
+        how = "State one with replay_weighted(..., tissue=Tissue(kappa_target=...))"
+    else:
+        how = ("This layout has no single call that reads it at one stated permeability yet; its weights open with "
+               "dmipy_replay.replay.weights.columnar.open_weights")
+    raise ValueError(f"read_needs_permeability: {why}. {how}.")
 
 
 def _weighted_limits(pack, weights, table, duration, floor_max, allow_uncertified):
@@ -549,7 +810,7 @@ def _weighted_inputs(pack, waveform, tissue, scanner, orientation, tol, K, modes
     waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
     duration = _duration(waveform)
     _check_trial_horizon(pack.meta, duration)
-    pack.plan(waveform, tissue=plain, scanner=scanner, orientation=orientation, tol=tol, K=K, modes=modes)
+    pack._plan_for_read(waveform, tissue=plain, scanner=scanner, orientation=orientation, tol=tol, K=K, modes=modes)
     weights = pack.weights
     if weights.n_walkers != pack.n_walkers:
         raise CodecRefusal("weights_column_inconsistent", f"the column holds {weights.n_walkers} walkers and the replay "
@@ -638,8 +899,8 @@ def replay_weighted(pack, waveform, *, tissue, v_budget, weights_tol, scanner=No
     outside, uncertified, limit, limit_src, line_limit = _weighted_limits(
         pack, weights, table, duration, floor_max, allow_uncertified)
     wr = weights.read(table, duration)
-    w, ew, E = pack.walker_signals(waveform, tissue=plain, scanner=scanner, orientation=orientation, tol=tol, K=K,
-                                   modes=modes)
+    w, ew, E = pack._walker_signals_for_read(waveform, tissue=plain, scanner=scanner, orientation=orientation,
+                                            tol=tol, K=K, modes=modes)
     F = (ew[:, None] * E) * (len(w) / float(np.sum(w)))                     # mean(F) = the plain replay
     plans, vals = [], []
     tail = rd.WeightsTail(wr.log_w)                     # every measurement reads these weights: fitted once
@@ -841,8 +1102,8 @@ def replay_weighted_voxels(pack, waveform, voxel, *, n_voxels, tissue, v_budget,
     if bad is not None:
         raise bad
     wr = weights.read(table, duration, groups=vox, n_groups=G)
-    w, ew, E = pack.walker_signals(waveform, tissue=plain, scanner=scanner, orientation=orientation, tol=tol, K=K,
-                                   modes=modes)
+    w, ew, E = pack._walker_signals_for_read(waveform, tissue=plain, scanner=scanner, orientation=orientation,
+                                            tol=tol, K=K, modes=modes)
     w = np.asarray(w, np.float64)
     ewE = ew[:, None] * E
     per: list[list[tuple[rd.WeightsReadPlan, ...]]] = [[] for _ in range(G)]

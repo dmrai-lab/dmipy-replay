@@ -332,10 +332,10 @@ def check_header(h):
             raise CodecRefusal("weights_header_field_invalid",
                                f"reference.designs[{i}].rungs: (K, n_objects) non-negative")
         fractions = d["fractions"]
-        if (not _numeric_vector(fractions, rungs.shape[0]) or any(x <= 0 for x in fractions)
+        if (not _numeric_vector(fractions, rungs.shape[0]) or any(x < 0 for x in fractions)
                 or abs(np.asarray(fractions, np.float64).sum() - 1.0) > 1e-9):
             raise CodecRefusal("weights_header_field_invalid",
-                               f"reference.designs[{i}].fractions: (K,) positive, summing to 1 to 1e-9")
+                               f"reference.designs[{i}].fractions: (K,) non-negative, summing to 1 to 1e-9")
         if d["kind"] not in KINDS or (rungs.shape[0] == 1 and d["kind"] != "walker"):
             raise CodecRefusal("weights_header_field_invalid",
                                f"reference.designs[{i}].kind: one of {KINDS}; 'walker' for one rung")

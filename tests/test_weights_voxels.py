@@ -149,12 +149,7 @@ def test_the_cell_read_is_its_voxels_combined_by_their_weight_sums(pack, seq, n)
 
 def test_with_unequal_spin_weights_the_cell_is_its_voxels_over_the_cells_own_norm(pack, seq, monkeypatch):
     w2 = 0.5 + np.random.default_rng(0).random(pack.n_walkers)              # spin weights in [0.5, 1.5), seed 0
-    plain = pack.walker_signals
-
-    def weighted(*a, **k):
-        w, ew, E = plain(*a, **k)
-        return w * w2, ew * w2, E
-    monkeypatch.setattr(pack, "walker_signals", weighted)
+    monkeypatch.setitem(pack.arrays, "spin_weights", w2)
     c = cell(pack, seq)
     v = voxels(pack, seq, tiles(pack, 3), 9)
     combined = combine_voxels(v.signal, v.weight_sum, v.cell_norm)

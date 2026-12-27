@@ -761,9 +761,62 @@ class ColumnarPack:
         return sum(int(b["length"]) + 8 * int(b["chunks_length"]) for b in c["blocks"]
                    if any(b["rows"][0] < hi and b["rows"][1] > lo for lo, hi in ranges))
 
+    @property
+    def substrate(self):
+        from ..spec.substrate import SubstrateSpec
+
+        spec = self.meta.get("substrate")
+        return None if spec is None else SubstrateSpec.from_dict(spec)
+
+    @property
+    def diffusivity(self):
+        return self.meta.get("walk_params", {}).get("diffusivity")
+
+    def _reference_loader(self):
+        from .weights.columnar import ColumnarWeights
+
+        if not hasattr(self, "_plain_reference"):
+            self._plain_reference = ColumnarWeights(self.src).header
+        return self._plain_reference
+
+    def _check_plain_selection(self, voxels):
+        from .weights.pack import FLAG
+        from .weights.read import check_plain_permeability
+
+        if (self.meta.get("replay_envelope") or {}).get(FLAG) is not True:
+            return
+        rows = [r for r in self._index_rows(voxels) if r["end"] > r["start"]]
+        pools = {int(r["pool"]) for r in rows} if all("pool" in r for r in rows) else None
+
+        def start_rows():
+            ranges = self.group_ranges(rows)
+            if pools is not None:
+                labels = np.repeat([int(r["pool"]) for r in rows], [r["end"] - r["start"] for r in rows])
+            elif POOL_KEY in self.columns:
+                labels = self.columns_over([POOL_KEY], ranges)[POOL_KEY]
+            elif "comp_events_label" in self.columns:
+                counts = [name + EVENT_COUNT_SUFFIX for name in self._event_streams()]
+                arrays = self.columns_over(counts, ranges)
+                self._attach_events(arrays, ranges, None, counts)
+                labels = arrays["comp_events_label"][arrays["comp_events_offsets"][:-1]]
+            else:
+                return None, None
+
+            def starts():
+                axes = [f"pos_{axis}_ends" for axis in "xyz"]
+                if not all(name in self.columns for name in axes):
+                    axes = [f"pos_{axis}" for axis in "xyz"]
+                arrays = self.columns_over(axes, ranges)
+                return np.column_stack([arrays[name][:, 0] for name in axes])
+
+            return labels, starts
+
+        check_plain_permeability(self, pools=pools, start_rows=start_rows)
+
     def plan(self, seq, *, tissue=None, scanner=None, tol=0.25, voxels=None, floor=None):
-        """What a replay of ``seq`` reads: bands, field modes, tiers, rows and bytes -- before any byte moves -- and the
-        floor they were planned against where the caller states it (``floor``, ``floor_source``; :meth:`planning_floor`;
+        """What a replay of ``seq`` reads: bands, field modes, tiers, rows and bytes. A layout with permeability weights
+        checks reference rungs and, if needed, starting pools and positions before planning. The plan states the
+        floor it was planned against where the caller states it (``floor``, ``floor_source``; :meth:`planning_floor`;
         a plan on the layout's own ``fidelity.per_voxel.floor_median`` carries neither). ``band_error`` and
         ``mode_error`` are the planner's half-variance estimates. A waveform outside the
         envelope the layout is certified for is refused first
@@ -771,6 +824,7 @@ class ColumnarPack:
         refused by name (``plan_needs_voxel_floor``) unless the caller states one (``floor=``), recorded as the
         caller's."""
         from .replay import _assert_single_readout, check_acquisition_envelope, field_envelope_of, field_term
+        self._check_plain_selection(voxels)
         _assert_single_readout(seq)
         f = field_term(self.susceptibility_field, tissue, scanner, field_envelope_of(self.meta))
         check_acquisition_envelope(self.meta, seq, field_active=f.active)
@@ -788,6 +842,7 @@ class ColumnarPack:
         cannot be projected), the tiers the tissue asks for, rows and bytes. A marked absent floor requires
         a positive caller floor, as in :meth:`plan`."""
         from .replay import field_term
+        self._check_plain_selection(voxels)
         fl, src = self.planning_floor(floor)
         K = self.bands_for_envelope(envelope)
         M = int(self.path_groups[-1]) if field_term(self.susceptibility_field, tissue, scanner).active else 0
@@ -1183,6 +1238,9 @@ class ColumnarPack:
             meta["uncertified"] = _UNCERTIFIED
         from .replay import ReplayPack
         view = ReplayPack(arrays, meta)
+        view._reference_loader = self._reference_loader
+        if pools is not None:
+            view._plain_start_pools = tuple(int(pool) for pool in pools)
         view.certificate_limit = self.certificate_limit                    # the certificate's promise, read at open
         return view
 
@@ -1392,12 +1450,13 @@ class ColumnarPack:
         if isinstance(seq, Study):
             return self.image_study(seq, tol=tol, chunk_rows=chunk_rows, memory_budget_bytes=memory_budget_bytes,
                                     backend=backend, progress=progress, floor=floor)
-        sums_of = self.IMAGE_BACKENDS[backend]()
+        backend_sums = self.IMAGE_BACKENDS[backend]
         seqs = list(seq) if isinstance(seq, (list, tuple)) else [seq]
         multi = settings is not None; settings = list(settings) if multi else [(tissue, scanner)]
         t0 = time.time(); plans = [self.plan(s, tissue=t_, scanner=B_, tol=tol, voxels=voxels, floor=floor) for s in seqs for t_, B_ in settings]
         plan = max(plans, key=lambda p: (p["K"], p["modes"]))
         plan = dict(plan, K=max(p["K"] for p in plans), modes=max(p["modes"] for p in plans), contact=any(p["contact"] for p in plans), settings=len(settings))
+        sums_of = backend_sums()
         self.src.bytes_read = self.src.requests = 0
         n_meas = sum(int(np.asarray(s.G_eff).shape[0]) for s in seqs); n_vox = int(np.prod(self.grid.shape))
         num = np.zeros((len(settings), n_vox, n_meas), complex); den = np.zeros(n_vox); rows = 0
@@ -1451,6 +1510,10 @@ class ColumnarPack:
         from .host_dither import has_dither
         if backend not in ("numpy", "jax"):
             raise ValueError(f"backend is 'numpy' or 'jax', got {backend!r}")
+        pairs = [study.resolved(k) for k in range(len(study))]
+        plans = [self.plan(a.waveform, tissue=t_, scanner=s_, tol=tol, floor=floor) for a in study.protocol for t_, s_ in pairs]
+        plan = dict(plans[0], K=max(p["K"] for p in plans), modes=max(p["modes"] for p in plans), contact=any(p["contact"] for p in plans),
+                    relaxation=any(p["relaxation"] for p in plans), settings=len(pairs), study=study.to_meta())
         if backend == "jax":
             from .._extras import need
             jax = need("jax")
@@ -1461,10 +1524,6 @@ class ColumnarPack:
         else:
             put, f64 = np.asarray, np.float64
         try:
-            pairs = [study.resolved(k) for k in range(len(study))]
-            plans = [self.plan(a.waveform, tissue=t_, scanner=s_, tol=tol, floor=floor) for a in study.protocol for t_, s_ in pairs]
-            plan = dict(plans[0], K=max(p["K"] for p in plans), modes=max(p["modes"] for p in plans), contact=any(p["contact"] for p in plans),
-                        relaxation=any(p["relaxation"] for p in plans), settings=len(pairs), study=study.to_meta())
             self.src.bytes_read = self.src.requests = 0; t0 = time.time()
             n_meas = study.protocol.n_meas; n_vox = int(np.prod(self.grid.shape))
             num = np.zeros((len(pairs), 2, n_vox, n_meas), complex); den = np.zeros((2, n_vox)); rows = 0

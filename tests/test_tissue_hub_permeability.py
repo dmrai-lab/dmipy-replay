@@ -21,6 +21,7 @@ import dmipy_replay as dr
 from dmipy_replay.replay.container import read_safetensors, write_safetensors
 from dmipy_replay.replay.remote import RemotePack
 from dmipy_replay.replay.weights import read as weights_read
+from dmipy_replay.replay.weights.pack import is_column_tensor
 from dmipy_replay.replay.weights.reader import WeightsRefusal
 from dmipy_replay.spec.substrate import Directional, SubstrateSpec
 from dmipy_replay.spec.tissue import SAME_VALUE, Tissue, tissue_from_dictionary
@@ -31,6 +32,7 @@ from test_weights_replay import KAPPA_REF, PACK, fresh
 
 DATA = Path(__file__).parent / "data"
 WALL = "membrane"
+PACK_SHA256 = "8a8984a1b127721510b2518d3deec01d882a40c5c4cfaad77a7daa233b713e3c"
 WALKED = 5e-5                  # the pack's own wall, as its substrate states it (KAPPA_REF is the column's unit conversion of it)
 TABLE_MAX = 3e-5
 
@@ -41,13 +43,14 @@ def leak(kappa, wall=WALL):
 
 @pytest.fixture(scope="module")
 def pack():
+    assert hashlib.sha256(PACK.read_bytes()).hexdigest() == PACK_SHA256
     return fresh()
 
 
 @pytest.fixture(scope="module")
 def table_file(tmp_path_factory):
-    """Keep the original paths and weights, and exercise a three-cylinder table in the serialized header."""
-    assert hashlib.sha256(PACK.read_bytes()).hexdigest() == "8a8984a1b127721510b2518d3deec01d882a40c5c4cfaad77a7daa233b713e3c"
+    """Exercise a three-cylinder table in the serialized header of a pack without weights."""
+    assert hashlib.sha256(PACK.read_bytes()).hexdigest() == PACK_SHA256
     arrays, header = read_safetensors(PACK)
     meta = json.loads(header["rpk"])
     wall = meta["substrate"]["walls"][0]
@@ -55,7 +58,10 @@ def table_file(tmp_path_factory):
     wall["permeability"] = dict(in_to_out=TABLE_MAX, out_to_in=TABLE_MAX)
     wall["permeability_table"] = dict(breakpoints=[], in_to_out=[[0, 1e-5, TABLE_MAX]], out_to_in=[[0, 2e-5, TABLE_MAX]])
     path = tmp_path_factory.mktemp("permeability_table") / "table.rpk"
-    write_safetensors(path, arrays, {**header, "rpk": json.dumps(meta)})
+    meta["replay_envelope"].pop("permeability_weights")
+    meta["compression"]["channels"].pop("permeability_weights")
+    paths = {name: data for name, data in arrays.items() if not is_column_tensor(name)}
+    write_safetensors(path, paths, {**header, "rpk": json.dumps(meta)})
     return path
 
 
@@ -163,6 +169,171 @@ def test_the_walked_table_is_reported_with_statistics_for_each_direction(table_f
         "tissue": None,
         "from": "file",
     }]
+
+
+RUNGS = (2e-5, 5e-5, 8e-5)     # what the three objects of the fixture are said to have been walked at
+
+
+@pytest.fixture(scope="module")
+def ladder_file(tmp_path_factory):
+    """The weighted fixture whose column states three walked permeabilities; its substrate still states one, 5e-5 m/s."""
+    assert hashlib.sha256(PACK.read_bytes()).hexdigest() == PACK_SHA256
+    arrays, header = read_safetensors(PACK)
+    scale = KAPPA_REF / arrays["wref_rungs_d0"][0, 0]                      # m/s per column unit
+    path = tmp_path_factory.mktemp("several_permeabilities") / "ladder.rpk"
+    table = np.array([RUNGS]) / scale
+    was, now = (hashlib.sha256(t.tobytes()).hexdigest() for t in (arrays["wref_rungs_d0"], table))
+    assert header["rpk"].count(was) == 1
+    write_safetensors(path, {**arrays, "wref_rungs_d0": table}, {**header, "rpk": header["rpk"].replace(was, now)})
+    return path
+
+
+@pytest.mark.parametrize("from_hub", [False, True], ids=["local", "hub"])
+def test_a_plain_read_of_a_pack_walked_at_several_permeabilities_serves_none(ladder_file, seq, from_hub):
+    """dmipy-replay served such a pack's average as the signal at the number its file states: 0.287 where 0.207 was right."""
+    def check(p):
+        assert float(p.substrate.walls[0].permeability.in_to_out) == WALKED       # the file still states one number
+        message = r"^read_needs_permeability: this pack was walked at many permeabilities, from 2e-05 to 8e-05 m/s"
+        for k in (WALKED, KAPPA_REF, RUNGS[0], RUNGS[2], 0.0, {"in_to_out": WALKED, "out_to_in": WALKED}):
+            for read in (p.replay, p.plan):
+                with pytest.raises(ValueError, match=message):
+                    read(seq, tissue=leak(k))
+        doc = {"surface_relaxivity": 0.0}
+        for read in (p.replay, p.plan):
+            for tissue in (None, doc, Tissue()):
+                with pytest.raises(ValueError, match=message) as refused:
+                    read(seq, tissue=tissue)
+                assert "replay_weighted(..., tissue=Tissue(kappa_target=...))" in str(refused.value)
+
+    if from_hub:
+        data = ladder_file.read_bytes()
+        with _serve(data) as (url, _):
+            check(remote_of(data, url))
+    else:
+        check(dr.read_rpk(ladder_file, allow_uncertified=True))
+
+
+def test_a_view_whose_weights_are_stored_apart_serves_no_permeability(seq):
+    """A columnar layout keeps its weights outside a view: the header's flag stands, the channel block does not (as in the views of
+    myelin-mosaic-10k-p16)."""
+    apart = fresh()
+    channels = {k: v for k, v in apart.meta["compression"]["channels"].items() if k != "permeability_weights"}
+    apart.meta = {**apart.meta, "compression": {**apart.meta["compression"], "channels": channels}}
+    assert apart.meta["replay_envelope"]["permeability_weights"] is True
+    message = r"^read_needs_permeability: .*stated with its weights, which this view does not hold"
+    with pytest.raises(ValueError, match=message):
+        apart.replay(seq, tissue=leak(WALKED))
+    with pytest.raises(ValueError, match=message) as refused:
+        apart.replay(seq)
+    assert "open_weights" in str(refused.value)
+
+
+def reference_view(pack, rungs, *, sealed=(), fractions=None):
+    """Use the fixture's wall declaration and replace only the resolved reference metadata."""
+    scale = pack.diffusivity / pack.weights.length_m
+    header = dict(pack.weights.header, sealed_objects=list(sealed))
+    if fractions is None:
+        fractions = [[1 / len(table)] * len(table) for table in rungs]
+    header["reference"] = {"designs": [
+        {"rungs": np.array(table) / scale, "fractions": shares}
+        for table, shares in zip(rungs, fractions)]}
+    return SimpleNamespace(_reference_loader=lambda: header, substrate=pack.substrate,
+                           diffusivity=pack.diffusivity, meta=pack.meta)
+
+
+@pytest.mark.parametrize("rungs, walked", [
+    ([[5e-5, 5e-5, 5e-5]], None),
+    ([[5e-5, 5e-5, 5e-5 * (1 + SAME_VALUE / 2)]], None),
+    ([[3e-5, 5e-5, 5e-5]], (3e-5, 5e-5)),
+    ([[2e-6] * 3, [5e-5] * 3], (2e-6, 5e-5)),
+    ([[2e-6, 5e-5, 5e-5], [5e-5] * 3], (2e-6, 5e-5)),
+    ([[0.0] * 3, [5e-5] * 3], (0.0, 5e-5)),
+    ([[5.1e-5] * 3], (5.1e-5, 5.1e-5)),
+], ids=["one", "one in single precision", "by object", "by rung", "ladder on one object",
+        "with a closed rung", "off the file value"])
+def test_the_walked_permeabilities_are_read_from_the_columns_reference(pack, rungs, walked):
+    got = weights_read.walked_permeabilities(reference_view(pack, [rungs]))
+    assert got is None if walked is None else got == pytest.approx(walked, rel=1e-12)
+
+
+def test_sealed_objects_and_later_designs_count_as_they_were_walked(pack):
+    def walked(sealed, *designs):
+        return weights_read.walked_permeabilities(reference_view(pack, designs, sealed=sealed))
+
+    assert walked([0], [[0.0, 5e-5, 5e-5]]) is None
+    assert walked([0, 1, 2], [[0.0] * 3]) is None
+    assert walked([], [[5e-5] * 3], [[1e-5] * 3]) == pytest.approx((1e-5, 5e-5))
+
+
+def test_a_rung_of_zero_probability_cannot_change_the_plain_read(pack, seq, tmp_path):
+    arrays, header = read_safetensors(PACK)
+    meta = json.loads(header["rpk"])
+    reference = meta["compression"]["channels"]["permeability_weights"]["header"]["reference"]
+    design, = reference["designs"]
+    nominal = arrays["wref_rungs_d0"]
+    table = np.concatenate((nominal * 0.04, nominal))
+    design.update(rungs_shape=list(table.shape), rungs_sha256=hashlib.sha256(table.tobytes()).hexdigest(),
+                  fractions=[0.0, 1.0], seed=27)
+    path = tmp_path / "zero-probability.rpk"
+    write_safetensors(path, {**arrays, "wref_rungs_d0": table}, {**header, "rpk": json.dumps(meta)})
+    view = dr.read_rpk(path, allow_uncertified=True)
+    assert np.array_equal(view.replay(seq), pack.replay(seq))
+
+
+def test_a_selected_sealed_lumen_can_be_read_beside_leaking_ones(pack):
+    view = reference_view(pack, [[[0.0, 2e-5, 5e-5]]], sealed=[0])
+    wall = view.substrate.walls[0]
+    surface = dataclasses.replace(wall.surface, axis=[0.0, 0.0, 1.0],
+                                  instances={"centers": [[0.0, 0.0, 0.0], [1e-5, 0.0, 0.0], [-1e-5, 0.0, 0.0]],
+                                             "radii": [2e-6] * 3})
+    view.substrate = dataclasses.replace(view.substrate, walls=[dataclasses.replace(wall, surface=surface)])
+    labels = np.array([wall.inside_pool, wall.inside_pool])
+    starts = np.array([[0.0, 0.0, 0.0], [1e-5, 0.0, 0.0]])
+    separate_walls = [dataclasses.replace(
+        wall, name=f"membrane_{i}", surface=dataclasses.replace(
+            surface, instances=None, center=center, radius=radius),
+        permeability=Directional(0.0, 0.0) if i == 0 else wall.permeability)
+        for i, (center, radius) in enumerate(zip(surface.instances["centers"], surface.instances["radii"]))]
+    for walls in (view.substrate.walls, separate_walls):
+        view.substrate = dataclasses.replace(view.substrate, walls=walls)
+        weights_read.check_plain_permeability(view, start_rows=lambda: (labels[:1], lambda: starts[:1]))
+        with pytest.raises(ValueError, match="^read_needs_permeability:"):
+            weights_read.check_plain_permeability(view, start_rows=lambda: (labels, lambda: starts))
+        with pytest.raises(ValueError, match="^read_needs_permeability:"):
+            weights_read.check_plain_permeability(view)
+
+
+def test_a_remote_plain_refusal_reads_only_the_rung_table(ladder_file, seq):
+    with _serve(ladder_file.read_bytes()) as (url, handler):
+        remote = remote_of(ladder_file.read_bytes(), url)
+        opened = len(handler.asked)
+        for read in (remote.plan, remote.replay, remote.plan):
+            with pytest.raises(ValueError, match="^read_needs_permeability:"):
+                read(seq)
+        assert [stop - start + 1 for start, stop in handler.asked[opened:]] == [24]
+        assert remote.weights_bytes == 24
+
+
+def test_all_pack_routes_refuse_a_plain_read_of_the_ladder(ladder_file, seq):
+    from dmipy_replay.acquisition.scanner_sequence import Protocol
+    from dmipy_replay.replay.study import Study
+
+    pack = dr.read_rpk(ladder_file, allow_uncertified=True)
+    for read in (
+        lambda: pack.replay(Protocol([seq, seq])),
+        lambda: pack.replay([{"pulse_shape": "square"}]),
+        lambda: pack.replay_bloch(seq),
+        lambda: pack.replay_bloch(seq, backend="jax"),
+        lambda: pack.pose_response(seq),
+        lambda: pack.pose_responses([seq]),
+        lambda: pack.pose_series([seq], backend="jax"),
+        lambda: pack.walker_phases(seq),
+        lambda: pack.walker_signals(seq),
+        lambda: pack.walker_primitives(seq),
+        lambda: pack.study(Study([seq])),
+    ):
+        with pytest.raises(ValueError, match=r"^read_needs_permeability: .*replay_weighted"):
+            read()
 
 
 def test_a_plain_pair_names_the_directional_dictionary_spelling(pack, seq):
@@ -327,6 +498,9 @@ def test_a_remote_pack_fetches_no_channel_for_the_translation(seq):
         remote = remote_of(data, url)
         opened = len(asked)
         remote.plan(seq, tissue={"T2": 0.08, "surface_relaxivity": 3e-6, "nominal_field_T": 3.0, **leak(KAPPA_REF)})
+        assert [stop - start + 1 for start, stop in asked[opened:]] == [24]     # the three permeabilities it was walked at
+        opened = len(asked)
+        remote.plan(seq, tissue={"T2": 0.08, "surface_relaxivity": 3e-6})
         assert len(asked) == opened                                            # planning reads the header alone
         with pytest.raises(ValueError, match=r"^walls\[0\] 'membrane'\.permeability: .*not the walked pair"):
             remote.replay(seq, tissue=leak(0.6 * KAPPA_REF))

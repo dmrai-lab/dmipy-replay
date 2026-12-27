@@ -508,13 +508,15 @@ def takes_tissue_dictionary(read=None, *, weighted=False):
     """A read of a pack that takes ``tissue=`` also as the solver's dictionary (:func:`tissue_from_dictionary`): translated
     once, here, against the pack's substrate; the read itself sees a :class:`Tissue` and the scanner. The overrides are on the
     pack afterwards (``pack.overrides``). A pack is a :class:`~dmipy_replay.replay.replay.ReplayPack` or a
-    :class:`~dmipy_replay.replay.remote.RemotePack`: all it is asked is ``substrate``, ``diffusivity`` and, for ``weighted``,
-    ``weights``, none of which reads a channel.
-
-    ``weighted=True`` is for the weighted read (``replay_weighted``): a wall's permeability becomes its ``kappa_target``."""
+    :class:`~dmipy_replay.replay.remote.RemotePack`. A plain read first verifies that reachable walls can be
+    read at their declared permeability. With ``weighted=True``, a dictionary's permeability becomes the
+    weighted read's ``kappa_target``."""
     def decorate(read, weighted=False):
         @functools.wraps(read)
         def wrapper(pack, *args, **kw):
+            if not weighted:
+                from ..replay.weights.read import check_plain_permeability
+                check_plain_permeability(pack, kw.get("compartment"))
             if isinstance(kw.get("tissue"), dict):
                 if pack.substrate is None:
                     _refuse("tissue", "a dictionary is read against the pack's substrate description, and this pack embeds none")
