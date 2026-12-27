@@ -173,9 +173,9 @@ def _shaped_header(h):
     """The stored header ``h`` with each design's table stood in for by zeros of its stated shape (a broadcast view, no
     memory): what :func:`~dmipy_replay.replay.weights.column.check_header` checks the layout and the designs' form on before
     the tables are read. The tables' values are checked on the header :func:`resolve_header` returns."""
-    stored_tables(h)
+    tables = {digest: np.broadcast_to(np.float64(0.0), shape) for digest, shape in stored_tables(h)}
     ds = [{**{k: v for k, v in d.items() if k not in ("rungs_shape", "rungs_sha256")},
-           "rungs": np.broadcast_to(np.float64(0.0), tuple(d["rungs_shape"]))} for d in h["reference"]["designs"]]
+           "rungs": tables[d["rungs_sha256"]]} for d in h["reference"]["designs"]]
     return {**h, "reference": {**h["reference"], "designs": ds}}
 
 

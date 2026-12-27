@@ -302,6 +302,7 @@ def check_header(h):
     if not isinstance(ds, list) or not ds:
         raise CodecRefusal("weights_header_field_invalid", "reference.designs: a non-empty list")
     sets = has_walker_sets(h)
+    tables: dict[int, np.ndarray] = {}
     edge = 0
     for i, d in enumerate(ds):
         path = f"reference.designs[{i}]"
@@ -323,14 +324,20 @@ def check_header(h):
                 raise CodecRefusal("weights_header_field_invalid",
                                    f"reference.designs[{i}].walkers: the designs must tile the walkers in order")
             edge = b
-        try:
-            rungs = np.asarray(d["rungs"], np.float64)
-        except (ValueError, TypeError, OverflowError) as error:
-            raise CodecRefusal("weights_header_field_invalid", f"{path}.rungs: a numeric table") from error
-        if rungs.ndim != 2 or rungs.shape[1] != n_obj or rungs.shape[0] < 1 or not np.all(np.isfinite(rungs)) \
-                or np.any(rungs < 0):
-            raise CodecRefusal("weights_header_field_invalid",
-                               f"reference.designs[{i}].rungs: (K, n_objects) non-negative")
+        table_id = id(d["rungs"])
+        first = table_id not in tables
+        if first:
+            try:
+                rungs = np.asarray(d["rungs"], np.float64)
+            except (ValueError, TypeError, OverflowError) as error:
+                raise CodecRefusal("weights_header_field_invalid", f"{path}.rungs: a numeric table") from error
+            if (rungs.ndim != 2 or rungs.shape[1] != n_obj or rungs.shape[0] < 1
+                    or not np.all(np.isfinite(rungs)) or np.any(rungs < 0)):
+                raise CodecRefusal("weights_header_field_invalid",
+                                   f"{path}.rungs: (K, n_objects) non-negative")
+            tables[table_id] = rungs
+        else:
+            rungs = tables[table_id]
         fractions = d["fractions"]
         if (not _numeric_vector(fractions, rungs.shape[0]) or any(x < 0 for x in fractions)
                 or abs(np.asarray(fractions, np.float64).sum() - 1.0) > 1e-9):
@@ -345,7 +352,7 @@ def check_header(h):
             raise CodecRefusal("weights_header_field_invalid", f"reference.designs[{i}].seed: stated for one rung")
         if "seed" in d and (not _is_int(d["seed"]) or d["seed"] < 0):
             raise CodecRefusal("weights_header_field_invalid", f"reference.designs[{i}].seed = {d['seed']!r}: an integer >= 0")
-        if np.any(rungs[:, sealed] != 0):
+        if first and np.any(rungs[:, sealed] != 0):
             raise CodecRefusal("weights_header_field_invalid",
                                f"reference.designs[{i}].rungs: not 0 on the sealed objects {sealed}")
         if d["kind"] == "walker_object":

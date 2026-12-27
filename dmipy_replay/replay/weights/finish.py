@@ -273,10 +273,15 @@ def _array_digest(array):
 def _table_inputs(header, level, bands):
     # The checked header's rung arrays are represented by shape and byte digest.
     designs = []
+    tables: dict[int, tuple[list[int], str]] = {}
     for design in header["reference"]["designs"]:
-        rungs = np.asarray(design["rungs"], np.float64)
+        ident = id(design["rungs"])
+        if ident not in tables:
+            rungs = np.asarray(design["rungs"], np.float64)
+            tables[ident] = (list(rungs.shape), _array_digest(rungs))
+        shape, digest = tables[ident]
         designs.append(dict({key: value for key, value in design.items() if key != "rungs"},
-                            rungs_shape=list(rungs.shape), rungs_sha256=_array_digest(rungs)))
+                            rungs_shape=shape, rungs_sha256=digest))
     layout = dict(header, reference={"designs": designs})
     return dict(header=_json_bytes(layout).decode(), rung_sha256=[d["rungs_sha256"] for d in designs],
                 level=level, bands=np.asarray(bands, np.int64).tolist())

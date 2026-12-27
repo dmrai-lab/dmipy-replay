@@ -68,11 +68,18 @@ def test_gradient_only_view_and_full_image(objects):
     seq = dr.pgse([[1, 0, 0], [0, 1, 0]], 20e-6, 60e-6, gradient_strengths=0.1,
                   n_t=51, slew_rate=np.inf, TE=100e-6)
     floor = 1.0 / np.sqrt(min(r["end"] - r["start"] for r in fixed.index["rows"]))
-    s1, f1, p1 = fixed.image(seq, floor=floor)
-    s2, f2, p2 = coded.image(seq, floor=floor)
-    assert np.isfinite(s1).all()
-    assert_same_arrays({"signal": s1, "floor": f1}, {"signal": s2, "floor": f2})
-    assert p1["rows"] == p2["rows"] == fixed.n_rows
+    for pack in objects:
+        with pytest.raises(ValueError, match="^read_needs_permeability:"):
+            pack.image(seq, floor=floor)
+
+    opts = dict(tissue=dr.Tissue(kappa_target=8.5e-6), v_budget=10.0, weights_tol=0.25)
+    first, second = [pack.replay_weighted(seq, **opts) for pack in objects]
+    assert np.isfinite(first.signal).all()
+    np.testing.assert_array_equal(first.signal, second.signal)
+    np.testing.assert_array_equal(first.n_walkers, second.n_walkers)
+    assert first.n_walkers.sum() == fixed.n_rows
+    for a_plans, b_plans in zip(first.plans, second.plans):
+        assert a_plans == b_plans
 
 
 def test_single_voxel_fetches_only_its_coded_blocks(objects, monkeypatch):

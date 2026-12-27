@@ -610,6 +610,8 @@ class ReplayPack:
         self._arrays = PackArrays(attach_keys(expand({k: v for k, v in arrays.items() if not is_column_tensor(k)}, self.meta),
                                               self.meta, str(self.source or self.meta.get("id"))))
 
+    _columnar_view = False
+
     @property
     def weights(self):
         """The replay pack's weight column (:class:`~dmipy_replay.replay.weights.read.WeightsColumn`), its streams pulled
@@ -641,6 +643,7 @@ class ReplayPack:
         if (self.meta.get("replay_envelope") or {}).get(FLAG) is not True:
             return
         view._reference_loader = self._reference_loader
+        view._columnar_view = self._columnar_view
         if hasattr(self, "_plain_start_pools"):
             view._plain_start_pools = self._plain_start_pools
         block = ((self.meta.get("compression") or {}).get("channels") or {}).get(CHANNEL)

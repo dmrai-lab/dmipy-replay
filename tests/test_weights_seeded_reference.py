@@ -14,7 +14,7 @@ from dmipy_replay.replay.weights import basis as wb
 from dmipy_replay.replay.weights.column import CodecRefusal
 from dmipy_replay.spec.tissue import Tissue
 
-from test_weights_prefix_read import D, KAPPA_TARGET, LONG, TENSORS, Z, plain_pack, seq, toy  # noqa: F401
+from test_weights_prefix_read import D, KAPPA_TARGET, LONG, TENSORS, Z, plain_pack, seq, single_rung_pack, toy  # noqa: F401
 from test_weights_replay import _serve, _spans
 
 MASK = "wcol_design_a_mask"

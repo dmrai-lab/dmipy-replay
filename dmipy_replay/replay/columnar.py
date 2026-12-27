@@ -25,6 +25,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from functools import cached_property
 
 import numpy as np
 
@@ -32,6 +33,7 @@ from . import hub
 from .container import loads_header
 from .features import COLUMNAR_ROUTE
 from ..phantom.grid import Grid
+from ..spec.tissue import takes_tissue_dictionary
 
 __all__ = ["ColumnarPack", "open_columnar", "ColumnSource", "ColumnFileMissing", "COLUMNAR_FORMATS", "COLUMN_LAYOUTS",
            "SHARD_SET_FORMAT", "SHARD_SET_2_FORMAT", "refuse_unsupported_format", "refuse_unsupported_column_codecs"]
@@ -772,12 +774,21 @@ class ColumnarPack:
     def diffusivity(self):
         return self.meta.get("walk_params", {}).get("diffusivity")
 
-    def _reference_loader(self):
+    @cached_property
+    def _columnar_weights(self):
         from .weights.columnar import ColumnarWeights
 
-        if not hasattr(self, "_plain_reference"):
-            self._plain_reference = ColumnarWeights(self.src).header
-        return self._plain_reference
+        return ColumnarWeights(self.src, pack=self)
+
+    def _weight_column(self):
+        from .weights.pack import FLAG
+
+        if (self.meta.get("replay_envelope") or {}).get(FLAG) is True:
+            return self._columnar_weights
+        return None
+
+    def _reference_loader(self):
+        return self._columnar_weights.header
 
     def _check_plain_selection(self, voxels):
         from .weights.pack import FLAG
@@ -1239,6 +1250,7 @@ class ColumnarPack:
         from .replay import ReplayPack
         view = ReplayPack(arrays, meta)
         view._reference_loader = self._reference_loader
+        view._columnar_view = True
         if pools is not None:
             view._plain_start_pools = tuple(int(pool) for pool in pools)
         view.certificate_limit = self.certificate_limit                    # the certificate's promise, read at open
@@ -1426,6 +1438,91 @@ class ColumnarPack:
         order = np.argsort(pools, kind="stable")
         pools = pools[order]
         return np.flatnonzero(np.r_[True, pools[1:] != pools[:-1]]), order
+
+    @takes_tissue_dictionary(weighted=True)
+    def replay_weighted(self, seq, *, tissue, voxels=None, v_budget, weights_tol, scanner=None, orientation=None,
+                        complex_signal=False, strata=None, tol=None, K=None, modes=None, floor_max=None,
+                        allow_uncertified=False):
+        """Read the layout's stored weights at `tissue.kappa_target` in m/s.
+
+        Returns the same `WeightedVoxels` as `ReplayPack.replay_weighted_voxels`, in layout index order.
+        Select a voxel by its (i, j, k) triple or pass a list of triples. By default read every indexed voxel.
+        `strata`, when supplied, labels the selected walkers in that same row order. Every selected voxel
+        must be served, and a refusal names the affected coordinates. `K`, `modes` and `tol` have the meaning
+        they have in `ReplayPack.replay_weighted`. The layout may fetch an entire stored band or mode group.
+        """
+        from ..phantom.partition import whole_cell_grid
+        from .replay import ReplayPack, _duration, field_envelope_of, field_term
+        from .weights.column import CodecRefusal
+        from .weights.columnar import ColumnarWeights, ColumnarWeightsRefusal, walker_signals
+        from .weights.pack import FLAG
+        from .weights.read import (
+            _check_weighted_certificate, _weighted_limits, _weighted_target, _weighted_tissue,
+            _weighted_voxel_result, voxel_counts_refusal,
+        )
+        from .weights.reader import WeightsRefusal
+
+        _check_weighted_certificate(self, floor_max)
+        if (self.meta.get("replay_envelope") or {}).get(FLAG) is not True:
+            raise CodecRefusal("weights_column_absent", "this replay pack is read at its walked permeability by image()")
+        plain = _weighted_tissue(self.meta, tissue, columnar=True)
+        weights: ColumnarWeights = self._columnar_weights
+        waveform = seq.waveform if hasattr(seq, "waveform") else seq
+        duration = _duration(waveform)
+        try:
+            indices, _ = weights._selection(voxels)
+        except ColumnarWeightsRefusal as error:
+            if error.name != "columnar_weights_voxel_unknown":
+                raise
+            requested, _ = weights._voxel_list(voxels)
+            missing = [ijk for ijk in requested if ijk not in weights._voxel]
+            if all(all(0 <= i < size for i, size in zip(ijk, self.grid.shape)) for ijk in missing):
+                raise WeightsRefusal("weights_voxel_without_walkers", f"voxels {missing}") from error
+            raise
+        selected = [weights._ijk[v] for v in indices]
+        if not selected:
+            raise ColumnarWeightsRefusal("columnar_weights_voxels_empty")
+        probe = weights._probe()
+        table = _weighted_target(probe, tissue, self.diffusivity)
+        try:
+            outside, uncertified, limit, source, line_limit = _weighted_limits(
+                self, probe, table, duration, floor_max, allow_uncertified, keep_sealed=True)
+        except WeightsRefusal as error:
+            if error.name != "weights_target_outside_declared_range":
+                raise
+            detail = f"voxels {selected}" if not error.detail else f"voxels {selected}: {error.detail}"
+            raise WeightsRefusal(error.name, detail) from error
+
+        counts = np.diff(weights.voxel_start)[indices]
+        if whole_cell_grid(self.meta) is not None and (len(selected) != 1 or counts[0] != self.n_rows):
+            raise ValueError("voxel_finer_than_certified: the certificate covers one voxel containing the whole cell")
+        labels = np.repeat(np.arange(len(selected)), counts)
+        if strata is not None and np.shape(strata) != labels.shape:
+            raise ValueError(f"strata: one label per selected walker, expected shape {labels.shape}")
+        bad = voxel_counts_refusal(labels, len(selected), strata, voxel_names=selected)
+        if bad is not None:
+            raise bad
+
+        field = field_term(self.susceptibility_field, plain, scanner, field_envelope_of(self.meta))
+        all_poses = ReplayPack._as_distribution(orientation) is not None
+        if K is not None and not 0 <= int(K) <= self.K:
+            raise ValueError(f"K = {K} is outside 0 .. {self.K}, the bands this pack stores")
+        field_modes = self.path_groups[-1] if self.path_groups else 0
+        if field.active and modes is not None and not 0 <= int(modes) <= field_modes:
+            raise ValueError(f"modes = {modes} is outside 0 .. {field_modes}, the field modes this pack stores")
+        contact, relax = self._tiers_of(plain)
+        view_modes = 0
+        if field.active:
+            view_modes = field_modes if modes is None or all_poses else max(modes, 1)
+        view = self.view(voxels=selected, K=None if all_poses else K, contact=contact, relaxation=relax, modes=view_modes)
+        view._plan_for_read(waveform, tissue=plain, scanner=scanner, orientation=orientation, tol=tol, K=K, modes=modes)
+        wr = weights._replay_weights(selected, table, duration, probe, outside=outside)
+        w, ew, E = walker_signals(view, waveform, tissue=plain, scanner=scanner, orientation=orientation,
+                                  tol=tol, K=K, modes=modes)
+        return _weighted_voxel_result(w, ew, E, wr, labels, len(selected), v_budget=v_budget, weights_tol=weights_tol,
+                                      strata=strata, complex_signal=complex_signal, outside=outside,
+                                      uncertified=uncertified, limit=limit, limit_src=source, line_limit=line_limit,
+                                      voxel_names=selected)
 
     # ---- the image loop
     def image(self, seq, *, tissue=None, scanner=None, settings=None, tol=0.25, voxels=None, chunk_rows=None,

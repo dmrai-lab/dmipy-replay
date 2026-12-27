@@ -633,9 +633,8 @@ def test_plain_layout_reads_and_views_refuse_the_walked_mix(layout):
         lambda: layout.image_study(Study([LIMIT_SEQ])),
         lambda: layout.image_study(Study([LIMIT_SEQ]), backend="jax"),
     ):
-        with pytest.raises(ValueError, match=r"^read_needs_permeability: .*from .* to .* m/s.*open_weights") as refused:
+        with pytest.raises(ValueError, match=r"^read_needs_permeability: .*from .* to .* m/s.*replay_weighted"):
             read()
-        assert "replay_weighted" not in str(refused.value)             # no such call on this layout: the message sends nobody there
 
 
 def composed_voxel_read(uri, floor_max=None, target=0.005, voxel=0):
@@ -726,3 +725,140 @@ def test_an_uncertified_columnar_object_has_no_certificate_limit(tmp_path):
     cp = ColumnarPack(str(path), allow_uncertified=True)
     assert not cp.certified and cp.certificate_limit is None
     assert cp.floor_max_for() == (None, None) and cp.floor_max_for(0.5) == (0.5, "floor_max= (the caller's)")
+
+
+def _whole_file_voxel(tmp_path, layout, weights, v):
+    """Serialize a voxel's full paths and streams with the layout's two reference densities."""
+    from dmipy_replay.replay.container import write_safetensors
+
+    ijk, a, b = voxels(layout)[v]
+    block = weights.weights_block(ijk)
+    view = layout.view(voxels=[ijk], contact=True)
+    header = dict(weights.stored, n_walkers=b - a)
+    designs = weights.stored["reference"]["designs"][:2]
+    assert len({d["rungs_sha256"] for d in designs}) == 2
+    assert (b - a) % 2 == 0
+    half = (b - a) // 2
+    header["reference"] = dict(designs=[dict(d, walkers=[i * half, (i + 1) * half]) for i, d in enumerate(designs)])
+    tensors = dict(view.arrays, **block.tensors)
+    for i, _ in enumerate(wpack.stored_tables(header)):
+        name = wpack.rungs_name(i)
+        tensors[name] = wcol._TableFiles(weights.src, weights.files).rungs(name)
+    view.meta["walk_params"]["n_walkers"] = b - a
+    view.meta["compression"]["channels"][wpack.CHANNEL] = dict(
+        method=wpack.METHOD, codec=wpack.CODEC, header=header, fields=block.fields,
+        bits={level: list(segments.values()) for level, segments in block.bits.items()},
+        bytes={level: list(segments.values()) for level, segments in block.bytes.items()},
+    )
+    path = tmp_path / f"voxel-{v}.rpk"
+    write_safetensors(path, tensors, {"rpk": json.dumps(view.meta)})
+    return dr.read_rpk(path, allow_uncertified=True)
+
+
+def test_weighted_layout_signal_and_error_match_whole_files(tmp_path, layout, weights):
+    import hashlib
+
+    digest = hashlib.sha256()
+    for path in sorted(ROOT.rglob("*")):
+        if path.is_file():
+            digest.update(path.read_bytes())
+    assert digest.hexdigest() == "9e6b5f04695d11956d86cbf5f12ace6ec93421f6cdbfd81db47d0ac8c685429b"
+    pack = ColumnarPack(certified_layout(tmp_path, 0.9))
+    ijks = [voxels(layout)[v][0] for v in (0, 1)]
+    kw = dict(tissue=Tissue(kappa_target=1e-5), v_budget=10.0, weights_tol=0.25, complex_signal=True)
+    got = pack.replay_weighted(LIMIT_SEQ, voxels=ijks[::-1], **kw)
+    np.testing.assert_array_equal(got.n_walkers, [28, 24])
+    for v, ijk in enumerate(ijks):
+        whole = _whole_file_voxel(tmp_path, layout, weights, v)
+        want = whole.replay_weighted(LIMIT_SEQ, **kw)
+        single = pack.replay_weighted(LIMIT_SEQ, voxels=ijk, **kw)
+        assert want.leaking_objects == 2 and want.closed_objects == 1
+        np.testing.assert_allclose(got.signal[v], want.signal, rtol=0, atol=2 * np.finfo(float).eps)
+        np.testing.assert_array_equal(single.signal[0], got.signal[v])
+        for plan, ref in zip(got.plans[v][0], want.plans[0]):
+            assert plan.statistical.value == pytest.approx(ref.statistical.value, rel=0, abs=2 * np.finfo(float).eps)
+            assert plan.counts == pytest.approx(ref.counts, rel=0, abs=1e-12)
+        schedule = [[1e-5, 1e-5, 0.0], [1.000000000001e-5, 1.000000000001e-5, 0.0]]
+        scheduled = dict(kw, tissue=Tissue(kappa_target=schedule))
+        want = whole.replay_weighted(LIMIT_SEQ, **scheduled)
+        single = pack.replay_weighted(LIMIT_SEQ, voxels=ijk, **scheduled)
+        np.testing.assert_allclose(single.signal[0], want.signal, rtol=0, atol=2 * np.finfo(float).eps)
+    with pytest.raises(WeightsRefusal, match=r"^weights_target_outside_declared_range: .*\(0, 1, 0\)"):
+        pack.replay_weighted(LIMIT_SEQ, voxels=ijks, **dict(kw, tissue=Tissue(kappa_target=1e-3)))
+
+    opening_sealed = dict(kw, tissue=Tissue(kappa_target=[1e-5, 1e-5, 1e-5]), allow_uncertified=True)
+    with pytest.raises(WeightsRefusal, match="^weights_target_outside_declared_range: .*sealed object"):
+        pack.replay_weighted(LIMIT_SEQ, voxels=ijks[0], **opening_sealed)
+
+
+def test_weighted_layout_rejects_empty_voxel_and_missing_column(tmp_path):
+    import hashlib
+
+    path = Path(certified_layout(tmp_path, 0.9))
+    index_path = path / "index.json"
+    weights_path = path / "weights.json"
+    manifest_path = path / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["meta"]["fidelity"]["per_voxel"]["grid"]["shape"][1] = 3
+    manifest_path.write_text(json.dumps(manifest))
+    certificate_path = path / "certificate.json"
+    certificate = json.loads(certificate_path.read_text())
+    certificate["object_manifest_sha256"] = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+    certificate_path.write_text(json.dumps(certificate))
+
+    empty = (0, 2, 0)
+    kw = dict(tissue=Tissue(kappa_target=1e-5), v_budget=10.0, weights_tol=0.25)
+    with pytest.raises(WeightsRefusal, match=r"^weights_voxel_without_walkers: .*\(0, 2, 0\)"):
+        ColumnarPack(str(path)).replay_weighted(LIMIT_SEQ, voxels=empty, **kw)
+
+    index, weights = (json.loads(p.read_text()) for p in (index_path, weights_path))
+    end = index["n_rows"]
+    index["rows"].append(dict(ijk=list(empty), start=end, end=end))
+    weights["voxel_start"].append(end)
+    for blocks in weights["blocks"].values():
+        for block in blocks:
+            for field in ("bytes", "chunks", "bits"):
+                block[field].append(block[field][-1])
+    index_path.write_text(json.dumps(index))
+    weights_path.write_text(json.dumps(weights))
+    with pytest.raises(WeightsRefusal, match=r"^weights_voxel_without_walkers: .*\(0, 2, 0\)"):
+        ColumnarPack(str(path)).replay_weighted(LIMIT_SEQ, voxels=empty, **kw)
+
+    weights_path.unlink()
+    del manifest["meta"]["replay_envelope"][wpack.FLAG]
+    manifest_path.write_text(json.dumps(manifest))
+    bare = ColumnarPack(str(path))
+    with pytest.raises(CodecRefusal, match="^weights_column_absent:"):
+        bare.replay_weighted(LIMIT_SEQ, **kw)
+
+
+def test_a_weighted_layout_authenticates_the_second_distinct_table(tmp_path):
+    path = Path(certified_layout(tmp_path, 0.9))
+    table = path / "weights" / f"{wpack.rungs_name(1)}.bin"
+    data = table.read_bytes()
+    table.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+    pack = ColumnarPack(str(path))
+    with pytest.raises(CodecRefusal, match=r"^weights_rung_table_mismatch: .*wref_rungs_d1: sha256"):
+        pack.replay_weighted(LIMIT_SEQ, tissue=Tissue(kappa_target=1e-5), v_budget=10.0, weights_tol=0.25)
+
+
+def test_permeability_refusal_points_to_a_working_call(tmp_path, layout, weights):
+    pack = ColumnarPack(certified_layout(tmp_path, 0.9))
+    ijk = voxels(pack)[0][0]
+    whole = _whole_file_voxel(tmp_path, layout, weights, 0)
+    view = pack.view(voxels=[ijk])
+    kw = dict(tissue=Tissue(kappa_target=1e-5), v_budget=10.0, weights_tol=0.25)
+    with pytest.raises(CodecRefusal, match=r"^weights_column_absent: .*pack\.replay_weighted"):
+        view.replay_weighted(LIMIT_SEQ, **kw)
+    for obj, plain in ((whole, whole.replay), (pack, pack.image), (view, view.replay)):
+        with pytest.raises(ValueError, match="^read_needs_permeability:") as error:
+            plain(LIMIT_SEQ)
+        message = str(error.value)
+        call = message.split("State one with ")[1].split("(")[0]
+        if obj is view:
+            assert "This view does not hold weights." in message
+            owner, method = call.split(".")
+            assert owner == "pack" and "voxels=..." in message
+            assert np.isfinite(getattr(pack, method)(LIMIT_SEQ, voxels=ijk, **kw).signal).all()
+        else:
+            assert np.isfinite(getattr(obj, call)(LIMIT_SEQ, **kw).signal).all()

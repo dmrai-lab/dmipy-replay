@@ -442,9 +442,9 @@ def _same_value(a, b):
 
 
 def _outside_declared_range(weights, table, bands):
-    rungs = [design["rungs"] for design in weights.header["reference"]["designs"]]
-    minimum = np.minimum.reduce([np.min(table, axis=0) for table in rungs])
-    maximum = np.maximum.reduce([np.max(table, axis=0) for table in rungs])
+    rungs = {id(d["rungs"]): d["rungs"] for d in weights.header["reference"]["designs"]}.values()
+    minimum = np.minimum.reduce([np.min(rung, axis=0) for rung in rungs])
+    maximum = np.maximum.reduce([np.max(rung, axis=0) for rung in rungs])
     target = np.asarray(table)[list(bands)]
     return np.any(target < minimum) or np.any(target > maximum)
 
@@ -453,7 +453,12 @@ def declared_permeability(pack):
     """``(lowest, highest)`` in m/s of the one permeability target the pack's weights hold: at or above every object's lowest
     declared rung and at or below every object's highest (:func:`_outside_declared_range`, over every band, for a number).
     The sealed objects do not count: their rungs are 0, and one number leaves them closed (:func:`_weighted_target`). The sentence for why there is none is returned for a pack without a column or without the diffusivity that converts units."""
-    col = pack.weights
+    from ..columnar import ColumnarPack
+    if isinstance(pack, ColumnarPack):
+        column = pack._weight_column()
+        col = None if column is None else column._probe()
+    else:
+        col = pack.weights
     if col is None:
         return "this pack holds no weights for another permeability"
     if pack.diffusivity is None:
@@ -470,7 +475,8 @@ def declared_permeability(pack):
 
 def _leaking_rungs(col, leaking):
     """Per design of the reference walk, the permeabilities (column units) by rung and leaking object."""
-    return [np.asarray(d["rungs"], np.float64)[:, leaking] for d in col.header["reference"]["designs"]]
+    rungs = {id(d["rungs"]): d["rungs"] for d in col.header["reference"]["designs"]}
+    return [np.asarray(rung, np.float64)[:, leaking] for rung in rungs.values()]
 
 
 def _walked_reference(pack):
@@ -709,8 +715,6 @@ def walked_permeabilities(pack, compartment=None, *, pools=None, start_rows=None
 
 def check_plain_permeability(pack, compartment=None, *, pools=None, start_rows=None):
     """Refuse a pack-level plain read that cannot serve a declared wall permeability."""
-    from .pack import CHANNEL
-
     walked = walked_permeabilities(pack, compartment, pools=pools, start_rows=start_rows)
     if walked is None:
         return
@@ -720,20 +724,24 @@ def check_plain_permeability(pack, compartment=None, *, pools=None, start_rows=N
         why = f"this pack was walked at {walked[0]:.4g} m/s, which differs from its file's wall permeability"
     else:
         why = f"this pack was walked at many permeabilities, from {walked[0]:.4g} to {walked[1]:.4g} m/s"
-    channels = (pack.meta.get("compression") or {}).get("channels") or {}
-    if callable(getattr(pack, "replay_weighted", None)) and CHANNEL in channels:
-        how = "State one with replay_weighted(..., tissue=Tissue(kappa_target=...))"
-    else:
-        how = ("This layout has no single call that reads it at one stated permeability yet; its weights open with "
-               "dmipy_replay.replay.weights.columnar.open_weights")
-    raise ValueError(f"read_needs_permeability: {why}. {how}.")
+    advice = "State one with replay_weighted(..., tissue=Tissue(kappa_target=...))."
+    if getattr(pack, "_columnar_view", False):
+        advice = ("This view does not hold weights. State one with pack.replay_weighted(..., voxels=..., "
+                  "tissue=Tissue(kappa_target=...)) on its columnar pack.")
+    raise ValueError(f"read_needs_permeability: {why}. {advice}")
 
 
-def _weighted_limits(pack, weights, table, duration, floor_max, allow_uncertified):
+def _weighted_limits(pack, weights, table, duration, floor_max, allow_uncertified, *, keep_sealed=False):
     """Check target membership and resolve the limits for the resulting read."""
     bands, _ = weights._reach(duration)
+    if keep_sealed:
+        sealed = weights.header["sealed_objects"]
+        if sealed and np.any(table[:, sealed] > 0):
+            raise rd.WeightsRefusal("weights_target_outside_declared_range", "the target opens a sealed object")
     outside = _outside_declared_range(weights, table, bands)
     meta = pack.meta
+    if getattr(pack, "certified", None) is False and meta.get("uncertified") is None:
+        meta = dict(meta, uncertified="uncertified pack")
     certificate_limit = getattr(pack, "certificate_limit", None)
     if outside and meta.get("uncertified") is None:
         if not allow_uncertified:
@@ -778,13 +786,14 @@ def _refuse_similarity_view(meta, tissue=None):
         raise rd.WeightsRefusal("weights_similarity_view_not_read", "the tissue also specifies kappa or D")
 
 
-def _weighted_tissue(meta, tissue):
+def _weighted_tissue(meta, tissue, *, columnar=False):
     from ...spec.tissue import Tissue
-    from ..features import PACK_ROUTE, refuse_unsupported_features
+    from ..features import COLUMNAR_ROUTE, PACK_ROUTE, refuse_unsupported_features
     from .pack import require_column_declaration
 
-    refuse_unsupported_features(meta, "weighted read", route=PACK_ROUTE)
-    require_column_declaration(meta)
+    refuse_unsupported_features(meta, "weighted read", route=COLUMNAR_ROUTE if columnar else PACK_ROUTE)
+    if not columnar:
+        require_column_declaration(meta)
     if not isinstance(tissue, Tissue) or tissue.kappa_target is None:
         raise ValueError("a weighted read states its permeability: tissue=Tissue(kappa_target=...), or the dictionary's "
                          "walls.<name>.permeability")
@@ -796,6 +805,12 @@ def _weighted_tissue(meta, tissue):
     return tissue.replace(kappa_target=None)
 
 
+def _check_weighted_certificate(pack, floor_max):
+    certificate_limit = getattr(pack, "certificate_limit", None)
+    if certificate_limit is not None and certificate_limit.value is None:
+        rd.certified_floor_max(pack.meta, floor_max, certificate_limit)
+
+
 def _weighted_inputs(pack, waveform, tissue, scanner, orientation, tol, K, modes, floor_max):
     """Check for a missing columnar limit before preparing ``(waveform, plain tissue, column, target table, duration)``.
 
@@ -803,9 +818,10 @@ def _weighted_inputs(pack, waveform, tissue, scanner, orientation, tol, K, modes
     original metadata, since the range gate can change the read's certification status after planning."""
     from ..replay import _duration
 
-    certificate_limit = getattr(pack, "certificate_limit", None)
-    if certificate_limit is not None and certificate_limit.value is None:
-        rd.certified_floor_max(pack.meta, floor_max, certificate_limit)
+    _check_weighted_certificate(pack, floor_max)
+    if getattr(pack, "_columnar_view", False):
+        raise CodecRefusal("weights_column_absent", "this view does not hold weights; call "
+                           "pack.replay_weighted(..., voxels=..., tissue=Tissue(kappa_target=...)) on its columnar pack")
     plain = _weighted_tissue(pack.meta, tissue)
     waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
     duration = _duration(waveform)
@@ -945,7 +961,7 @@ class WeightedVoxels:
     weights: WeightsRead
 
 
-def voxel_counts_refusal(voxel, n_voxels, strata=None):
+def voxel_counts_refusal(voxel, n_voxels, strata=None, *, voxel_names=None):
     """The refusal of a partition before anything is read, or None. Every kind present is checked and EVERY walker or
     voxel concerned is named: a walker in no voxel (``-1``: ``weights_walker_off_grid``, the count and the first eight);
     a voxel with no walker (``weights_voxel_without_walkers``); a voxel with one walker, or with ``strata`` a start
@@ -958,8 +974,11 @@ def voxel_counts_refusal(voxel, n_voxels, strata=None):
         found["weights_walker_off_grid"] = f"{off.size} walkers, the first {off[:8].tolist()}"
     on = vox >= 0
     n = np.bincount(vox[on], minlength=int(n_voxels))
+    def labels_of(indices):
+        return list(indices) if voxel_names is None else [voxel_names[v] for v in indices]
+
     if np.any(n == 0):
-        found["weights_voxel_without_walkers"] = f"voxels {np.flatnonzero(n == 0).tolist()}"
+        found["weights_voxel_without_walkers"] = f"voxels {labels_of(np.flatnonzero(n == 0).tolist())}"
     few = set(np.flatnonzero(n == 1).tolist())
     if strata is not None:
         st = np.asarray(strata)
@@ -968,7 +987,7 @@ def voxel_counts_refusal(voxel, n_voxels, strata=None):
             if np.any(c == 1):
                 few.add(v)
     if few:
-        found["weights_voxel_too_few_walkers"] = f"voxels {sorted(few)}"
+        found["weights_voxel_too_few_walkers"] = f"voxels {labels_of(sorted(few))}"
     if not found:
         return None
     names = sorted(found)
@@ -1104,6 +1123,13 @@ def replay_weighted_voxels(pack, waveform, voxel, *, n_voxels, tissue, v_budget,
     wr = weights.read(table, duration, groups=vox, n_groups=G)
     w, ew, E = pack._walker_signals_for_read(waveform, tissue=plain, scanner=scanner, orientation=orientation,
                                             tol=tol, K=K, modes=modes)
+    return _weighted_voxel_result(w, ew, E, wr, vox, G, v_budget=v_budget, weights_tol=weights_tol, strata=strata,
+                                  complex_signal=complex_signal, outside=outside, uncertified=uncertified,
+                                  limit=limit, limit_src=limit_src, line_limit=line_limit)
+
+
+def _weighted_voxel_result(w, ew, E, wr, vox, G, *, v_budget, weights_tol, strata, complex_signal, outside,
+                           uncertified, limit, limit_src, line_limit, voxel_names=None):
     w = np.asarray(w, np.float64)
     ewE = ew[:, None] * E
     per: list[list[tuple[rd.WeightsReadPlan, ...]]] = [[] for _ in range(G)]
@@ -1121,7 +1147,9 @@ def replay_weighted_voxels(pack, waveform, voxel, *, n_voxels, tissue, v_budget,
     if refused:
         names = sorted({r for _, p in refused for r in p.refusals})
         tails = tuple(p.tail for _, p in refused if p.tail is not None)
-        raise rd.WeightsRefusal(names[0], f"voxels {sorted({v for v, _ in refused})} -- " + "; ".join(
+        indices = sorted({v for v, _ in refused})
+        named = indices if voxel_names is None else [voxel_names[v] for v in indices]
+        raise rd.WeightsRefusal(names[0], f"voxels {named} -- " + "; ".join(
             f"{p.observable}: {', '.join(p.refusals)}" + ("" if p.tail is None else f" [{p.tail}]")
             for _, p in refused[:8]) + (f"; {len(tails)} refused for the tail in all" if tails else ""), tails=tails)
     S = np.array([[pair[0].value + 1j * pair[1].value for pair in per[v]] for v in range(G)])
