@@ -19,6 +19,7 @@ import pytest
 import dmipy_replay as dr
 from dmipy_replay.replay.remote import RemotePack
 from dmipy_replay.replay.weights import read as weights_read
+from dmipy_replay.replay.weights.reader import WeightsRefusal
 from dmipy_replay.spec.substrate import Directional, SubstrateSpec
 from dmipy_replay.spec.tissue import SAME_VALUE, Tissue, tissue_from_dictionary
 
@@ -321,3 +322,22 @@ def test_a_pack_whose_every_object_is_sealed_holds_no_range():
     column = _Column()
     column.header = dict(column.header, sealed_objects=[0, 1, 2, 3])
     assert "sealed" in weights_read.declared_permeability(SimpleNamespace(weights=column, diffusivity=2e-9))
+
+
+def test_one_number_is_refused_by_name_where_no_wall_leaks_and_zero_is_not():
+    column = _Column()
+    column.header = dict(column.header, sealed_objects=[0, 1, 2, 3])
+    with pytest.raises(WeightsRefusal, match="^weights_every_wall_sealed: .*all 4 objects"):
+        weights_read._weighted_target(column, Tissue(kappa_target=4e-5), 2e-9)
+    assert np.all(weights_read._weighted_target(column, Tissue(kappa_target=0.0), 2e-9) == 0)
+
+
+@pytest.mark.parametrize("sealed", [[], [1], [0, 2]])
+def test_the_answer_says_how_many_objects_took_the_number_and_how_many_stayed_closed(pack, seq, monkeypatch, sealed):
+    """Seen on the numbers handed to the result: the pack in the tests has one object, so the count of more is stood in for."""
+    out = weighted(pack, seq, Tissue(kappa_target=KAPPA_REF))
+    assert (out.leaking_objects, out.closed_objects) == (pack.weights.n_objects, 0)
+    column = _Column()
+    column.header = dict(column.header, sealed_objects=sealed)
+    table = weights_read._weighted_target(column, Tissue(kappa_target=4e-5), 2e-9)
+    assert weights_read._leaking(table, column) == 4 - len(sealed)

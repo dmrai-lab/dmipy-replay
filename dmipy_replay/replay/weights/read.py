@@ -564,9 +564,17 @@ def _weighted_target(weights, tissue, diffusivity):
     kappa = weights.to_column_units(tissue.kappa_target, diffusivity)
     sealed = weights.header["sealed_objects"]
     if kappa.ndim == 0 and sealed:                     # one number is the permeability of the walls that leak
+        if kappa > 0 and len(sealed) == weights.n_objects:
+            raise rd.WeightsRefusal("weights_every_wall_sealed", f"all {weights.n_objects} objects of this pack are sealed, and a "
+                                    f"read does not make a closed wall leak: {float(tissue.kappa_target)!r} m/s sets nothing")
         kappa = np.full(weights.n_objects, float(kappa))
         kappa[sealed] = 0.0
     return target_table(kappa, weights.n_bands, weights.n_objects)
+
+
+def _leaking(table, weights):
+    """How many of the pack's objects the target ``table`` (one column for all, or one each) gives a permeability above zero."""
+    return int(np.count_nonzero(np.broadcast_to(table, (weights.n_bands, weights.n_objects)).any(axis=0)))
 
 
 @dataclass(frozen=True)
@@ -575,11 +583,14 @@ class WeightedReplay:
     ``(real part, imaginary part)`` pair of :class:`~dmipy_replay.replay.weights.reader.WeightsReadPlan` per measurement
     (each states its value, standard error, bounds and flags), ``read_plan`` the client's
     :class:`~dmipy_replay.replay.planning.ReadPlan` of the paths' bands and modes, ``weights`` the read's
-    :class:`WeightsRead`."""
+    :class:`WeightsRead`. ``leaking_objects`` and ``closed_objects`` count the pack's objects by the permeability this read gave
+    their walls: above zero, and none (the sealed ones, which one number for the pack leaves closed)."""
     signal: np.ndarray
     plans: tuple
     read_plan: object
     weights: WeightsRead
+    leaking_objects: int
+    closed_objects: int
 
     @property
     def uncertified(self):
@@ -646,8 +657,9 @@ def replay_weighted(pack, waveform, *, tissue, v_budget, weights_tol, scanner=No
         plans.append(pair)
         vals.append(pair[0].value + 1j * pair[1].value)
     S = np.asarray(vals)
+    leaking = _leaking(table, weights)
     return WeightedReplay(S if complex_signal else np.abs(S), tuple(plans),
-                          replace(E.plan, uncertified=uncertified), wr)
+                          replace(E.plan, uncertified=uncertified), wr, leaking, weights.n_objects - leaking)
 
 
 @dataclass(frozen=True)

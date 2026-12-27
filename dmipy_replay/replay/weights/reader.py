@@ -60,6 +60,7 @@ REFUSALS = {
     "weights_all_weights_zero": "every walker's weight is 0: no stored path has the target's law",
     "weights_reference_impermeable": "every reference rung is zero and the target has a positive permeability",
     "weights_mt_time_varying_not_read": "magnetization transfer with a time-varying permeability is outside this tier",
+    "weights_every_wall_sealed": "one permeability above zero is asked of a pack in which no wall leaks",
     "weights_similarity_view_not_read": "a weighted read requires the walked time and length scales",
     "weights_band_straddled": "the target schedule changes inside a stored band",
     "weights_target_outside_declared_range": "the target is outside the column's declared permeability range; "
