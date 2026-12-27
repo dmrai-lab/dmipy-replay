@@ -1237,6 +1237,8 @@ class ReplayPack:
         A read whose ``a / sqrt(K)`` is above ``max_a_over_sqrt_k`` is refused by name (``band_moments_wall_near``). K with the term is served only where the term is at most 6 % of the mean squared
         displacement, else refused by name (``band_moments_kurtosis_term``) or, with ``kurtosis=False``, left out. A pack
         with neither the column nor the bands is refused by name."""
+        from .weights.read import check_plain_permeability
+        check_plain_permeability(self, compartment)
         return _band_moments.displacement_moments(self, t1, t2, direction=direction, compartment=compartment,
                                                   max_a_over_sqrt_k=max_a_over_sqrt_k, kurtosis=kurtosis)
 
