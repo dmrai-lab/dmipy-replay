@@ -1237,6 +1237,8 @@ class ReplayPack:
         A read whose ``a / sqrt(K)`` is above ``max_a_over_sqrt_k`` is refused by name (``band_moments_wall_near``). K with the term is served only where the term is at most 6 % of the mean squared
         displacement, else refused by name (``band_moments_kurtosis_term``) or, with ``kurtosis=False``, left out. A pack
         with neither the column nor the bands is refused by name."""
+        from .weights.read import check_plain_permeability
+        check_plain_permeability(self, compartment)
         return _band_moments.displacement_moments(self, t1, t2, direction=direction, compartment=compartment,
                                                   max_a_over_sqrt_k=max_a_over_sqrt_k, kurtosis=kurtosis)
 
@@ -1380,7 +1382,7 @@ class ReplayPack:
           ``{pool name: seconds}`` over every pool of the embedded spec, ``inf`` for no decay. ``pack.nominal``
           is the embedded spec's values, so a paper's replay is ``replay(seq, tissue=pack.nominal,
           scanner=pack.nominal_field_T)``; ``pack.nominal.replace(T2={"intra": 0.08})`` changes one pool.
-          ``tissue`` may also be the solver's dictionary (``dmipy_analytic.substrate``, the file's own names), over the
+          ``tissue`` may also be the tissue dictionary, in the file's own names, over the
           spec's values: translated once (:func:`~dmipy_replay.spec.tissue.tissue_from_dictionary`), its ``nominal_field_T``
           the scanner's field, what it overrode in ``pack.overrides``.
           Plain replay requires the drawable reference permeabilities of reachable walls to match their declared values.

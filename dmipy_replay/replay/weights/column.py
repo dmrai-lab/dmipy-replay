@@ -23,7 +23,8 @@ format's weight column, Sec. 9.5.15): beside the layout, the steps and the predi
 ``step_s`` (the units of ``u`` and of the band edges), the writer's declarations (``coin_bits``, ``p_rel_error``,
 ``bounce_budget``, ``stochastic_rounding`` ``{seed}``, ``sealed_objects``) and the ``reference``: per design the walkers it draws,
 the nodes of its reference density ``rungs`` (K, n_objects) in ``kappa*`` (each walker walked at one node, so the marginal weight
-over the nodes is an exact sum), their probabilities ``fractions`` and, for K > 1, the ``seed`` of the keyed hash rule
+over the nodes is an exact sum), their probabilities ``fractions`` (a fraction of 0 is allowed: a rung that was offered and never drawn; a negative one, or
+fractions that do not sum to 1, are refused) and, for K > 1, the ``seed`` of the keyed hash rule
 (weights-format Sec. 7.1: :func:`own_reference`). A design that draws per (walker, object) states its ``rule``
 (:data:`OBJECT_NODE_RULE`: the simulator's integer node rule, its thresholds and the stable index of the design's first
 walker), and its ``fractions`` are the realised node masses those thresholds define; a design per walker may state a

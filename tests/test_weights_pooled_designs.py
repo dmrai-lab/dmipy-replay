@@ -645,3 +645,16 @@ def test_own_reference_refuses_a_bad_span_by_name_even_past_check_header(monkeyp
                     np.zeros(len(rows_w), np.int64), np.ones((len(rows_w), 4)), np.zeros(4), 1.0, 1)
     with pytest.raises(wc.CodecRefusal, match=r"reference\.designs\[1\]\.walkers: two integer endpoints"):
         wc.own_reference(bad, col)
+
+
+def test_a_design_may_offer_a_rung_it_never_draws_but_not_a_negative_share_or_a_sum_other_than_one():
+    """``fractions`` of 0 is allowed (a rung offered and never drawn); a negative one and a sum that is not one are refused."""
+    def checked(fractions):
+        d = walker_design((0, 4), [[0.1, 0.1], [0.2, 0.2]], fractions, seed=3)
+        return wc.check_header(header(4, 2, 4, [d]))
+
+    checked([0.0, 1.0])
+    checked([1.0, 0.0])
+    for bad in ([-0.25, 1.25], [0.5, 0.25], [0.6, 0.6], [0.0, 0.0]):
+        with pytest.raises(wc.CodecRefusal, match=r"^weights_header_field_invalid: .*\(reference\.designs\[0\]\.fractions: "):
+            checked(bad)
