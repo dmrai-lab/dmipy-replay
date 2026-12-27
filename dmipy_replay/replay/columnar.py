@@ -43,6 +43,7 @@ POOL_KEY = "comp_static"
 EVENT_COUNT_SUFFIX = "_events_count"        #: the per-row column of an events stream ``<c>``: each row's records
 RETRIES = 6
 DEFAULT_IMAGE_MEMORY_BUDGET = 2_000_000_000  #: bytes (2 GB)
+DEFAULT_WEIGHTED_WALKERS = 500_000            #: walkers that one weighted read takes without being asked for more
 SLAB_ROWS = 1 << 15         #: rows whose exponential is formed at once in the numpy voxel sums
 _ROWS, _SEGS = 1 << 16, 256                                     # rows and voxel runs padded to multiples: few compiled shapes
 
@@ -1442,11 +1443,14 @@ class ColumnarPack:
     @takes_tissue_dictionary(weighted=True)
     def replay_weighted(self, seq, *, tissue, voxels=None, v_budget, weights_tol, scanner=None, orientation=None,
                         complex_signal=False, strata=None, tol=None, K=None, modes=None, floor_max=None,
-                        allow_uncertified=False):
+                        allow_uncertified=False, max_walkers=DEFAULT_WEIGHTED_WALKERS):
         """Read the layout's stored weights at `tissue.kappa_target` in m/s.
 
         Returns the same `WeightedVoxels` as `ReplayPack.replay_weighted_voxels`, in layout index order.
         Select a voxel by its (i, j, k) triple or pass a list of triples. By default read every indexed voxel.
+        All selected walkers are held in memory at once, and time and memory grow with their number. More than
+        `max_walkers` are refused before any row is read, with the count; None reads any number. Voxels are
+        independent: a large pack is read in a loop over its voxels.
         `strata`, when supplied, labels the selected walkers in that same row order. Every selected voxel
         must be served, and a refusal names the affected coordinates. `K`, `modes` and `tol` have the meaning
         they have in `ReplayPack.replay_weighted`. The layout may fetch an entire stored band or mode group.
@@ -1482,6 +1486,11 @@ class ColumnarPack:
         selected = [weights._ijk[v] for v in indices]
         if not selected:
             raise ColumnarWeightsRefusal("columnar_weights_voxels_empty")
+        counts = np.diff(weights.voxel_start)[indices]
+        if max_walkers is not None and counts.sum() > max_walkers:
+            raise ValueError(f"weighted_read_large: {len(selected)} voxels hold {counts.sum():,} walkers, above max_walkers = "
+                             f"{max_walkers:,}, and time and memory grow with them. Read some with voxels=, one after another, "
+                             f"or pass max_walkers=None")
         probe = weights._probe()
         table = _weighted_target(probe, tissue, self.diffusivity)
         try:
@@ -1493,7 +1502,6 @@ class ColumnarPack:
             detail = f"voxels {selected}" if not error.detail else f"voxels {selected}: {error.detail}"
             raise WeightsRefusal(error.name, detail) from error
 
-        counts = np.diff(weights.voxel_start)[indices]
         if whole_cell_grid(self.meta) is not None and (len(selected) != 1 or counts[0] != self.n_rows):
             raise ValueError("voxel_finer_than_certified: the certificate covers one voxel containing the whole cell")
         labels = np.repeat(np.arange(len(selected)), counts)

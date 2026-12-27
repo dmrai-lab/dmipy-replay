@@ -53,6 +53,7 @@ certified `.rpk` pack (whose header states no limit) or an uncertified pack, `2 
 (at most 10), and `floor_max=` is the only limit on the floor. The target can be a scalar,
 a value per membrane object, or a table indexed by band and object. `pack.replay_weighted_voxels` groups walkers by their starting
 voxels. A columnar pack opens its own weight column and returns a weighted result for each requested voxel.
+More than 500,000 walkers in one call are refused with their count (`max_walkers=` moves the line): read a large pack voxel by voxel.
 This example reads one voxel of myelin-mosaic-10k-p30.
 
 ```python

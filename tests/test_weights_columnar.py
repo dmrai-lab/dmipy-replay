@@ -688,6 +688,27 @@ def test_a_certified_columnar_objects_limit_is_its_certificates_sd_limit_read_at
     assert e.value.name == "weights_floor_max_above_certificate" and wr.REFUSALS[e.value.name]
 
 
+def test_a_weighted_read_of_many_walkers_says_so_before_it_starts(tmp_path, monkeypatch):
+    pack = ColumnarPack(certified_layout(tmp_path, 1.0))
+    ijks = [v[0] for v in voxels(pack)]
+    sizes = np.diff(pack._columnar_weights.voxel_start)
+    kw = dict(tissue=Tissue(kappa_target=1e-5), v_budget=10.0, weights_tol=0.25)
+    assert len(ijks) > 1 and sizes.min() > 0
+    one = pack.replay_weighted(LIMIT_SEQ, voxels=ijks[0], max_walkers=int(sizes[0]), **kw).signal
+    every = pack.replay_weighted(LIMIT_SEQ, max_walkers=int(sizes.sum()), **kw).signal
+    np.testing.assert_array_equal(every[0], one[0])
+    np.testing.assert_array_equal(every, pack.replay_weighted(LIMIT_SEQ, max_walkers=None, **kw).signal)
+
+    def nothing_is_read(*_, **__):
+        raise AssertionError("a row was read")
+    monkeypatch.setattr(type(pack), "view", nothing_is_read)
+    monkeypatch.setattr(type(pack._columnar_weights), "_replay_weights", nothing_is_read)
+    with pytest.raises(ValueError, match=rf"^weighted_read_large: {len(ijks)} voxels hold {sizes.sum():,} walkers.*voxels="):
+        pack.replay_weighted(LIMIT_SEQ, max_walkers=int(sizes.sum()) - 1, **kw)
+    import inspect
+    assert inspect.signature(ColumnarPack.replay_weighted).parameters["max_walkers"].default == 500_000
+
+
 @pytest.mark.parametrize("sd_limit, own, why", [(None, True, "not stated"), (-0.01, True, "invalid"),
                                                 ("0.01", True, "invalid"), (0.01, False, "not this object's")])
 def test_a_certified_columnar_object_whose_certificate_states_no_sd_limit_is_refused_by_name(tmp_path, sd_limit, own, why):
