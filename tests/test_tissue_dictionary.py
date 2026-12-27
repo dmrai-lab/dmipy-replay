@@ -164,7 +164,8 @@ def test_the_walks_own_diffusivity_passes_where_the_spec_leaves_it_open():
 def test_what_the_walk_fixed_is_refused_by_name_when_it_differs():
     spec, _ = shared()
     refused("tissue.pools.extra.D", {"pools": {"extra": {"D": 4e-9}}}, spec)
-    refused("tissue.D", {"D": 3e-9}, spec, walk_D=3e-9)          # the file's own pool D is 3.000000026e-9: not equal to the bit
+    tissue_from_dictionary(spec, {"D": 3e-9}, walk_D=3e-9)          # the file's own pool D is 3.000000026e-9
+    refused("tissue.D", {"D": 3e-9 * (1 + 2e-6)}, spec, walk_D=3e-9)
     refused("tissue.pools.intra.D", {"pools": {"intra": {"D": 1e-9}}}, spec, walk_D=1e-9)
     tissue_from_dictionary(spec, {"pools": {"extra": {"D": spec.pool("extra").D}}})
 
@@ -217,3 +218,12 @@ def test_a_pack_without_a_spec_refuses_a_dictionary(lumen, seq):
     bare.meta = {k: v for k, v in bare.meta.items() if k != "substrate"}
     with pytest.raises(ValueError, match="^tissue: a dictionary is read against the pack's substrate"):
         bare.replay(seq, tissue={"T2": 0.1})
+
+
+def test_one_diffusivity_for_all_the_water_passes_by_a_pool_the_walk_held_still():
+    doc = json.loads((SHARED / "fig8.sub.json").read_text())
+    next(p for p in doc["pools"] if p["name"] == "myelin")["D"] = 0.0
+    spec = SubstrateSpec.from_dict(doc)
+    _, _, overrides = tissue_from_dictionary(spec, {"D": 3e-9}, walk_D=3e-9)
+    assert [o["key"] for o in overrides] == ["pools[0] 'extra'.D", "pools[1] 'intra'.D"]
+    refused("tissue.pools.myelin.D", {"pools": {"myelin": {"D": 3e-9}}}, spec, walk_D=3e-9)

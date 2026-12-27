@@ -211,6 +211,7 @@ def _by_pool_id(spec, values, what):
 _DICT_KEYS = {"D", "T1", "T2", "susceptibility", "surface_relaxivity", "nominal_field_T", "pools", "walls"}
 _OWN_KEYS = {"pools": {"D", "T1", "T2", "susceptibility"}, "walls": {"surface_relaxivity"}}
 _SIDES = ("inside", "outside")
+SAME_D = 1e-6                 # a file's single-precision 3.000000026e-9 is the 3e-9 a person writes
 
 
 def _refuse(key, reason) -> NoReturn:
@@ -267,7 +268,8 @@ def tissue_from_dictionary(spec, doc, *, scanner=None, walk_D=None):
     solver, and ``overrides`` lists what it replaced, in the solver's form and order (``Substrate.overrides``). No value is
     computed: ``T1`` / ``T2`` go to the pools, a relaxivity to ``rho2``, ``chi`` to the field source, ``nominal_field_T`` to the
     scanner's field (its direction stays the scanner's). What the walk fixed -- ``D`` -- is refused unless equal to the
-    pool's own (``walk_D`` for a pool whose spec leaves it open). The contact channel carries ONE relaxivity for every wall
+    pool's own (``walk_D`` for a pool whose spec leaves it open) within ``SAME_D``; one ``D`` for all pools passes by a pool the
+    walk held still (``D = 0``). The contact channel carries ONE relaxivity for every wall
     face, so unequal faces are refused. A name the spec lacks, an unknown key, a value beyond ``spec.limits``, and a field
     given by both ``nominal_field_T`` and ``scanner`` (unless equal) are refused, by the solver's key."""
     _only(doc, _DICT_KEYS, "tissue", "tissue")
@@ -302,12 +304,13 @@ def tissue_from_dictionary(spec, doc, *, scanner=None, walk_D=None):
         mine = (f"tissue.pools.{p.name}", own["pools"].get(p.name, {}))
         layers = [mine] + ([("tissue", top)] if p.water_fraction is not None else [])      # the top level: pools with a volume
         for n in ("D", "T1", "T2"):
-            v = resolve(f"pools[{p.id}] {p.name!r}.{n}", n, getattr(p, n), layers)
+            stuck = n == "D" and p.D == 0                    # one D for all is for the water that moves
+            v = resolve(f"pools[{p.id}] {p.name!r}.{n}", n, getattr(p, n), layers[:1] if stuck else layers)
             if v is None:
                 continue
             if n == "D":
                 fixed = walk_D if p.D is None else p.D
-                if fixed is None or float(v) != float(fixed):
+                if fixed is None or abs(float(v) - float(fixed)) > SAME_D * float(fixed):
                     where = "tissue.D" if n not in mine[1] else f"{mine[0]}.D"
                     _refuse(where, f"the walk fixed the diffusivity of pool {p.name!r} at {fixed!r} m^2/s, not {v!r}")
             else:
