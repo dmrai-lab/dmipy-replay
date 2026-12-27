@@ -7,7 +7,7 @@ is the pose's (``orientation=``).
 import dataclasses
 import functools
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, NoReturn, Optional
 
 import numpy as np
 
@@ -213,7 +213,7 @@ _OWN_KEYS = {"pools": {"D", "T1", "T2", "susceptibility"}, "walls": {"surface_re
 _SIDES = ("inside", "outside")
 
 
-def _refuse(key, reason):
+def _refuse(key, reason) -> NoReturn:
     raise ValueError(f"{key}: {reason}")
 
 
@@ -272,7 +272,7 @@ def tissue_from_dictionary(spec, doc, *, scanner=None, walk_D=None):
     given by both ``nominal_field_T`` and ``scanner`` (unless equal) are refused, by the solver's key."""
     _only(doc, _DICT_KEYS, "tissue", "tissue")
     top = _values({k: v for k, v in doc.items() if k not in ("pools", "walls", "nominal_field_T")}, "tissue")
-    own = {"pools": {}, "walls": {}}
+    own: dict[str, dict] = {"pools": {}, "walls": {}}
     for group, known in (("pools", {p.name for p in spec.pools}), ("walls", {w.name for w in spec.walls})):
         if group in doc and not isinstance(doc[group], dict):
             _refuse(f"tissue.{group}", "an object by name is wanted")
@@ -287,7 +287,10 @@ def tissue_from_dictionary(spec, doc, *, scanner=None, walk_D=None):
     for name, d in own["pools"].items():
         if "susceptibility" in d and spec.pool(name).susceptibility is None:
             _refuse(f"tissue.pools.{name}.susceptibility", "this pool is not a field source")
-    base, overrides, times, chi = Tissue.from_spec(spec), [], {"T1": {}, "T2": {}}, {}
+    base = Tissue.from_spec(spec)
+    overrides: list = []
+    times: dict[str, dict] = {"T1": {}, "T2": {}}
+    chi: dict[str, dict] = {}
 
     def resolve(key, name, file_value, layers):
         for source, d in layers:
@@ -327,12 +330,12 @@ def tissue_from_dictionary(spec, doc, *, scanner=None, walk_D=None):
         faces += [(f"walls[{i}] {w.name!r}.surface_relaxivity.{s}", rho[s]) for s in _SIDES]
         cap = None if spec.limits is None else spec.limits.max_surface_relaxivity_m_per_s
         if cap is not None and max(rho.values()) > 0:
-            own_cap = cap if not isinstance(cap, dict) else cap.get(w.name)
+            own_cap: float | None = cap.get(w.name) if isinstance(cap, dict) else cap
             if own_cap is None:
                 _refuse(f"walls[{i}] {w.name!r}.surface_relaxivity", "limits.max_surface_relaxivity_m_per_s has no entry for this wall")
             if max(rho.values()) > own_cap:
                 _refuse(f"walls[{i}] {w.name!r}.surface_relaxivity", f"{max(rho.values())!r} m/s is above the limit of {own_cap!r} m/s")
-    changes = {n: {**(getattr(base, n) or {}), **t} for n, t in times.items() if t}
+    changes: dict[str, Any] = {n: {**(getattr(base, n) or {}), **t} for n, t in times.items() if t}
     if any(o["key"].endswith(".surface_relaxivity") for o in overrides):
         if spec.domain.surface_relaxivity:
             faces.append(("domain.surface_relaxivity", float(spec.domain.surface_relaxivity)))
@@ -351,9 +354,9 @@ def tissue_from_dictionary(spec, doc, *, scanner=None, walk_D=None):
         changes["chi_aniso"] = 0.0 if first[1]["chi_aniso"] is None else first[1]["chi_aniso"]   # lab: fallback-ok a source that states no anisotropy is isotropic (as from_spec)
     if "nominal_field_T" in doc:
         B0 = _number(doc["nominal_field_T"], "tissue.nominal_field_T", positive=True)
-        cap = None if spec.limits is None else spec.limits.max_field_T
-        if cap is not None and B0 > cap:
-            _refuse("tissue.nominal_field_T", f"{B0!r} T is above limits.max_field_T = {cap!r}")
+        top_field = None if spec.limits is None else spec.limits.max_field_T
+        if top_field is not None and B0 > top_field:
+            _refuse("tissue.nominal_field_T", f"{B0!r} T is above limits.max_field_T = {top_field!r}")
         overrides.append({"key": "nominal_field_T", "file": spec.nominal_field_T, "tissue": B0, "from": "tissue"})
         if scanner is None:
             scanner = B0
