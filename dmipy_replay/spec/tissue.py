@@ -207,7 +207,7 @@ def _by_pool_id(spec, values, what):
     return [values[n] for n in names]
 
 
-# ---- the solver's tissue dictionary: one tissue for the walk and for a solver (dmipy_analytic.substrate) ---------------------
+# ---- the tissue dictionary, in the file's own names: one tissue for the walk and for an analytic read --------------------
 _DICT_KEYS = {"D", "T1", "T2", "susceptibility", "surface_relaxivity", "nominal_field_T", "pools", "walls"}
 _OWN_KEYS = {"pools": {"D", "T1", "T2", "susceptibility"}, "walls": {"surface_relaxivity", "permeability"}}
 _SIDES = ("inside", "outside")
@@ -289,8 +289,8 @@ def _permeability_table_summary(table):
 
 
 def tissue_from_dictionary(spec, doc, *, scanner=None, walk_D=None, other_permeability=None):
-    """The solver's tissue dictionary (``dmipy_analytic.substrate``: ``D``, ``T1``, ``T2``, ``surface_relaxivity``,
-    ``susceptibility``, ``nominal_field_T``, ``pools``, ``walls``, the file's own names) translated into this reader's
+    """The tissue dictionary, in the file's own names (``D``, ``T1``, ``T2``, ``surface_relaxivity``,
+    ``susceptibility``, ``nominal_field_T``, ``pools``, ``walls``) translated into this reader's
     settings, against the pack's substrate ``spec``: ``(tissue, scanner, overrides)``.
 
     The spec's nominal values (:meth:`Tissue.from_spec`) are the file's; the dictionary overrides them as it does in the
@@ -505,7 +505,7 @@ def _exchange_time_refusal(spec, wall, kappa):
 
 
 def takes_tissue_dictionary(read=None, *, weighted=False):
-    """A read of a pack that takes ``tissue=`` also as the solver's dictionary (:func:`tissue_from_dictionary`): translated
+    """A read of a pack that takes ``tissue=`` also as the tissue dictionary, in the file's own names (:func:`tissue_from_dictionary`): translated
     once, here, against the pack's substrate; the read itself sees a :class:`Tissue` and the scanner. The overrides are on the
     pack afterwards (``pack.overrides``). A pack is a :class:`~dmipy_replay.replay.replay.ReplayPack` or a
     :class:`~dmipy_replay.replay.remote.RemotePack`. A plain read first verifies that reachable walls can be

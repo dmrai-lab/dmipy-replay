@@ -1380,7 +1380,7 @@ class ReplayPack:
           ``{pool name: seconds}`` over every pool of the embedded spec, ``inf`` for no decay. ``pack.nominal``
           is the embedded spec's values, so a paper's replay is ``replay(seq, tissue=pack.nominal,
           scanner=pack.nominal_field_T)``; ``pack.nominal.replace(T2={"intra": 0.08})`` changes one pool.
-          ``tissue`` may also be the solver's dictionary (``dmipy_analytic.substrate``, the file's own names), over the
+          ``tissue`` may also be the tissue dictionary, in the file's own names, over the
           spec's values: translated once (:func:`~dmipy_replay.spec.tissue.tissue_from_dictionary`), its ``nominal_field_T``
           the scanner's field, what it overrode in ``pack.overrides``.
           Plain replay requires the drawable reference permeabilities of reachable walls to match their declared values.
