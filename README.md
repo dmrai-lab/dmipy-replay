@@ -11,7 +11,11 @@ strength and orientation. Packs live on the Hugging Face Hub under
 container, the acquisition object and its readers (Pulseq, b-tables), the replay, the pose replay over orientation
 distributions, the replay phantoms, and the layouts a whole grid of voxels is stored in.
 
-Replace `owner/repo/path.rpk` with the Hub path of your replay pack.
+Replace `owner/repo/path.rpk` with the Hub path of your replay pack. Plain replay
+serves water that can reach a leaking wall when every drawable permeability for
+that wall matches the file. A ladder, a different single walked value, or
+unavailable rung tables raises `read_needs_permeability`. A selection confined to
+sealed water can still be read plainly.
 
 ```python
 import dmipy_replay as dr
@@ -154,8 +158,8 @@ A pack on the Hub need not be downloaded to be replayed:
 
 ```python
 pack = dr.ReplayPack.open("hf://owner/repo/path.rpk")
-plan = pack.plan(seq)            # from the file's header alone
-S = pack.replay(seq)             # fetches by HTTP range only the tensors the plan names
+plan = pack.plan(seq)            # header, plus rung tables on packs with permeability weights
+S = pack.replay(seq)             # fetches the planned tensors by HTTP range
 whole = pack.load()              # the whole file, checked against the dataset's manifest
 ```
 
@@ -230,9 +234,9 @@ field, gradient non-linearity and concomitant fields per voxel (`ScannerLimits`)
 
 - **The columnar layout** (`dr.ColumnarPack`, `ReplayPack.open("hf://owner/name/prefix")`): the walkers of a grid of
   voxels in columns, read by reference over HTTP range requests. `plan(seq)` and `plan_for_envelope(envelope_of("prisma"))` say
-  which bands, field modes, tiers, rows and bytes an acquisition (or every waveform inside an envelope) needs before
-  any transfer; `view(K=, voxels=)` is an ordinary `ReplayPack` of those rows; `image(seq)` replays the whole grid
-  in one pass over the rows.
+  which bands, field modes, tiers, rows and bytes an acquisition (or every waveform inside an envelope) needs.
+  For a layout with permeability weights, planning checks the rung tables. `view(K=, voxels=)` is a
+  `ReplayPack` of the selected rows, and `image(seq)` replays the grid in one pass over those rows.
 - **The time-segment layout** (`dmipy_replay.replay.time_segments.TimeSegmentLayout`): a walk contracted once
   against the terms of stored partitions of its time (constant segments, trapezoids, cosines, tensor encodings), so
   that every acquisition built on a stored partition, at any amplitude and direction on each term, is a few products

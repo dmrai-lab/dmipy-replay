@@ -294,6 +294,8 @@ class PartitionPhantom(Phantom):
         this phantom's own (:meth:`with_pose`). For a pack certified on one substrate-spanning voxel, a finer
         voxel is refused as ``voxel_finer_than_certified``.
         """
+        from ..replay.weights.pack import FLAG
+
         g = self._need_grid(seq)
         if getattr(seq, "prescription", None) is not None and seq.prescription.axes != g.axes:
             raise ValueError(f"the acquisition is prescribed on axes {seq.prescription.axes!r} and the grid on {g.axes!r}")
@@ -322,7 +324,12 @@ class PartitionPhantom(Phantom):
                 per["b1_scale"] = np.where(m, maps["transmit"][np.where(m, row, 0)], 1.0)
                 if maps["off_resonance"] is not None:
                     per["off_resonance_T"] = np.where(m, maps["off_resonance"][np.where(m, row, 0)], 0.0)
-            w, ew, E = pk.walker_signals(seq, orientation=orientation, **kw, **per)
+            selected = m if (pk.meta.get("replay_envelope") or {}).get(FLAG) is True and not m.all() else None
+            if selected is not None and not selected.any():
+                if S is None:
+                    S = np.zeros((n, seq.n_meas), np.complex128)
+                continue
+            w, ew, E = pk.walker_signals(seq, orientation=orientation, compartment=selected, **kw, **per)
             if S is None:
                 S = np.zeros((n, E.shape[1]), np.complex128)
             acc = np.zeros((n, E.shape[1]), np.complex128)

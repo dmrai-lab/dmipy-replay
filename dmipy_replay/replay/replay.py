@@ -39,7 +39,7 @@ import json
 from dataclasses import dataclass, replace as _replace_dataclass
 
 from functools import cached_property
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 
@@ -582,6 +582,10 @@ class ReplayPack:
         :class:`~dmipy_replay.replay.fod.FOD` read as an axis density), or None when it names a single pose."""
         return _as_distribution(orientation)
 
+    _can_read_start_rows = True
+    _reference_loader: Callable[[], dict | None] | None = None
+    _plain_start_pools: tuple[int, ...]
+
     def __init__(self, arrays, meta, source=None):
         self.meta = dict(meta)
         self.source = source
@@ -630,6 +634,19 @@ class ReplayPack:
             self._column = pack_column(self.meta, ArraySource(self._column_tensors), n,
                                        **getattr(self, "_seeded_documents", {}))
         return self._column
+
+    def _carry_reference(self, view):
+        from .weights.pack import ArraySource, CHANNEL, FLAG, resolve_header
+
+        if (self.meta.get("replay_envelope") or {}).get(FLAG) is not True:
+            return
+        view._reference_loader = self._reference_loader
+        if hasattr(self, "_plain_start_pools"):
+            view._plain_start_pools = self._plain_start_pools
+        block = ((self.meta.get("compression") or {}).get("channels") or {}).get(CHANNEL)
+        if view._reference_loader is None and block is not None:
+            tables = self._column_tensors
+            view._reference_loader = lambda: resolve_header(block["header"], ArraySource(tables))
 
     @property
     def decoded_bytes(self):
@@ -787,6 +804,7 @@ class ReplayPack:
             out = type(self)(self._window_arrays(i), meta, source=self.source)
         out.arrays.decoded = self.arrays.decoded                  # one budget, and a window decoded once, for all of them
         out.certificate_limit = self.certificate_limit
+        self._carry_reference(out)
         return out
 
     def _windows(self):
@@ -1065,6 +1083,7 @@ class ReplayPack:
                 arrays[k] = np.asarray(arrays[k], np.float64) / a
         out = type(self)(arrays, meta, source=self.source)
         out.certificate_limit = self.certificate_limit
+        self._carry_reference(out)
         if _integrals.FEATURE in (self.meta.get("requires") or []):
             # the column moves with the bands: every time to t D / D' on the view's clock
             out = _integrals.scaled_record_view(out, length=1.0, clock=self.diffusivity / D)
@@ -1163,6 +1182,7 @@ class ReplayPack:
             certificate="measured at the walked lengths; the view at G is the walk at s G, served up to G_max / s")
         out = type(self)(arrays, meta, source=self.source)
         out.certificate_limit = self.certificate_limit
+        self._carry_reference(out)
         if _integrals.FEATURE in (self.meta.get("requires") or []):
             # the column scales with the lengths: every displacement by s, the limits down
             out = _integrals.scaled_record_view(out, length=s, clock=1.0)
@@ -1360,8 +1380,8 @@ class ReplayPack:
           ``tissue`` may also be the solver's dictionary (``dmipy_analytic.substrate``, the file's own names), over the
           spec's values: translated once (:func:`~dmipy_replay.spec.tissue.tissue_from_dictionary`), its ``nominal_field_T``
           the scanner's field, what it overrode in ``pack.overrides``.
-          A wall's ``permeability`` in it is the walked pair here; :meth:`replay_weighted` reads it as ``kappa_target``. A pack
-          open on the Hub (:class:`~dmipy_replay.replay.remote.RemotePack`) takes the same dictionary.
+          Plain replay requires the drawable reference permeabilities of reachable walls to match their declared values.
+          :meth:`replay_weighted` reads a wall's dictionary permeability as ``kappa_target``. A pack open on the Hub (:class:`~dmipy_replay.replay.remote.RemotePack`) takes the same dictionary.
         * ``orientation`` -- **where the substrate sits**: its pose. **One pose** -- a 3x3 rotation (substrate
           frame -> lab), or the lab direction its axis (``spec.frame.axis``, default z) points along -- is exact by
           pose covariance: the gradient and the field are rotated into the substrate frame together, and no
@@ -1751,6 +1771,14 @@ class ReplayPack:
         position band at all).
         For a compartment selection the returned weights outside the selection are zero.
         """
+        return self._walker_signals_for_read(
+            waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
+            b1_scale=b1_scale, off_resonance_T=off_resonance_T, tol=tol, K=K, modes=modes, T2_b=T2_b,
+            T1_b=T1_b, delta_omega_b=delta_omega_b, axial_diffusion=axial_diffusion, _band_checked=_band_checked)
+
+    def _walker_signals_for_read(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None,
+                                 b1_scale=None, off_resonance_T=None, tol=None, K=None, modes=None, T2_b=None,
+                                 T1_b=None, delta_omega_b=None, axial_diffusion=False, _band_checked=False):
         if isinstance(waveform, dict) and "pulse_shape" in waveform:
             if any(value is not None for value in (tissue, scanner, b1_scale, off_resonance_T, K, modes, T2_b, T1_b,
                                                     delta_omega_b)):
@@ -2479,12 +2507,16 @@ class ReplayPack:
         ``scanner`` resolve to a field term. ``K=`` / ``modes=`` state the counts instead (the plan then carries their
         estimate); ``tol=None`` (the default) without explicit counts reads every stored band and mode.
         A replay called with the same arguments reads exactly this plan."""
+        return self._plan_for_read(waveform, tissue=tissue, scanner=scanner, orientation=orientation,
+                                   tol=tol, K=K, modes=modes)
+
+    def _plan_for_read(self, waveform, *, tissue=None, scanner=None, orientation=None, tol=None, K=None, modes=None):
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
         self._assert_echo_within_walk(waveform)
         _assert_single_readout(waveform)
         view = self._at_tissue(tissue)
         if view is not self:
-            return view.plan(waveform, tissue=tissue, scanner=scanner, orientation=orientation, tol=tol, K=K, modes=modes)
+            return view._plan_for_read(waveform, tissue=tissue, scanner=scanner, orientation=orientation, tol=tol, K=K, modes=modes)
         field = field_term(self.susceptibility_field, tissue, scanner, self.field_envelope)
         if self._as_distribution(orientation) is not None:
             if not check_class(self.meta, waveform, every_pose=True):
@@ -2966,6 +2998,7 @@ class ReplayPack:
             arrays.update(select_rows(self.arrays, meta, selected, self.n_walkers, read_codes))
         out = type(self)(arrays, meta, source=self.source)
         out.certificate_limit = self.certificate_limit
+        self._carry_reference(out)
         if self._column_tensors:                                       # a walker prefix carries the column's prefix
             out._column_tensors = self._column_tensors
             out._column_prefix = position_shape(arrays)[0] if int(start) <= 0 else ("rows", int(start))
@@ -3357,6 +3390,8 @@ def replay_signal(pack, W, *, rho2_over_D=0.0, gate=None, dt_gate=None, complex_
     from .compression import read_position_coeffs
     from .compression import require_position_method
     if isinstance(pack, ReplayPack):
+        from .weights.read import check_plain_permeability
+        check_plain_permeability(pack)
         require_position_method(pack.method)
     C = read_position_coeffs(a, dtype=np.float64)
     N_w = C.shape[0]

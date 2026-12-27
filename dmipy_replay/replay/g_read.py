@@ -324,10 +324,12 @@ def replay_g_law_voxels(pack, waveform, voxel, *, n_voxels, cell, tissue, scanne
     or surface term: the read is the field term of the gate), ``scanner`` its field, ``orientation`` the pose. The
     read is the module docstring's; a rule it relies on that the pack does not keep is refused by name, raised; a voxel
     the certificate does not serve the cell in is listed in ``refused`` and never computed."""
+    from .weights.read import check_plain_permeability
     law = _cell_law(cell)
     promise = _promise(pack.meta)
     b, x, u0, thresholds = _layout(pack.meta)
     waveform, voxel, sub_rows, keys = _read_inputs(pack, waveform, voxel, n_voxels, tissue, thresholds)
+    check_plain_permeability(pack, compartment=voxel >= 0)
     promised = cell in promise["cells"]
     voxels = sorted(int(v) for v in np.unique(voxel))
     serve, refused = [], []

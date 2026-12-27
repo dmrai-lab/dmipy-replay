@@ -129,6 +129,8 @@ def walker_primitives(pack, acquisition, *, tol=None, K=None, modes=None, _band_
     from dmipy_replay.replay.compression import relaxation_logweight_runs, window_event_t0
     from dmipy_replay.replay.replay import _band_phase, _path_field_channels, _gated_contact, _has_aniso, _stored_channel
     acq = acquisition if isinstance(acquisition, Acquisition) else Acquisition(acquisition)
+    from .weights.read import check_plain_permeability
+    check_plain_permeability(pack)
     P = pack._prepare(acq.waveform, tissue=None, scanner=None, orientation=acq.orientation, compartment=None,
                       read=dict(tol=tol, K=K, modes=modes), any_field=True, _band_checked=_band_checked)
     n_w, ch = P["n_w"], P["ch"]

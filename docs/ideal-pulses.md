@@ -104,8 +104,10 @@ by `(r/d)²`, the gradient by `(d/r)³` and an instantaneous pulse's moment by `
 This is right for diffusion between sealed walls only. T1, T2, a surface relaxivity, a
 permeability and a susceptibility do not follow the changed clock. With any of them, read
 the pack at the other size, `pack.at_length_scale(d / r).at_diffusivity(D)`, and play the
-sequence unchanged. That view has `r/d` times the walked
-permeability; another permeability needs its own walk.
+sequence unchanged. For plain replay of water that can reach a leaking wall,
+the reference walk's drawable permeability must match the value in its file.
+On this similarity view that permeability is scaled by `r/d`. Choose a target
+with `replay_weighted` on a compatible reference pack for other permeabilities.
 
 ## Displacements
 
