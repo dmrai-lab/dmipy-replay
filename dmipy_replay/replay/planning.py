@@ -232,13 +232,15 @@ class Planned(np.ndarray):
     respect; slicing, arithmetic and reductions keep the plan, and the array a plan-free reader makes has ``plan = None``."""
     plan = None
     estimator = None
-    se = None
+    se = None  #: Walker sampling standard error, separate from the unstored phase estimate.
+    unstored_phase_error = None  #: Per-measurement signal error estimate from phase beyond stored bands.
     cutoff_error = None  #: Per-measurement error estimate from omitting stored bands and modes.
 
     def __array_finalize__(self, obj):
         self.plan = getattr(obj, "plan", None)
         self.estimator = getattr(obj, "estimator", None)
         self.se = getattr(obj, "se", None)
+        self.unstored_phase_error = getattr(obj, "unstored_phase_error", None)
         self.cutoff_error = getattr(obj, "cutoff_error", None)
 
     def __repr__(self):
@@ -247,36 +249,43 @@ class Planned(np.ndarray):
             return array
         se = "None" if self.se is None else np.array2string(self.se, threshold=8)
         cutoff = "None" if self.cutoff_error is None else np.array2string(self.cutoff_error, threshold=8)
-        return f"{array[:-1]}, estimator={self.estimator!r}, se={se}, cutoff_error={cutoff} (estimate))"
+        phase = "None" if self.unstored_phase_error is None else np.array2string(self.unstored_phase_error, threshold=8)
+        return (f"{array[:-1]}, estimator={self.estimator!r}, se={se}, cutoff_error={cutoff} (estimate), "
+                f"unstored_phase_error={phase} (estimate))")
 
     def __getitem__(self, key):
         out = super().__getitem__(key)
         if isinstance(out, Planned):
             if self.se is not None and self.se.shape == self.shape:
                 out.se = self.se[key]
+            if self.unstored_phase_error is not None and self.unstored_phase_error.shape == self.shape:
+                out.unstored_phase_error = self.unstored_phase_error[key]
             if self.cutoff_error is not None and self.cutoff_error.shape == self.shape:
                 out.cutoff_error = self.cutoff_error[key]
         return out
 
     def __reduce__(self):
         fn, args, state = super().__reduce__()
-        return fn, args, (state, self.plan, self.estimator, self.se, self.cutoff_error)
+        return fn, args, (state, self.plan, self.estimator, self.se, self.cutoff_error, self.unstored_phase_error)
 
     def __setstate__(self, state):
         super().__setstate__(state[0])
         self.plan = state[1]
         if len(state) >= 4:
             self.estimator, self.se = state[2:4]
-        if len(state) == 5:
+        if len(state) >= 5:
             self.cutoff_error = state[4]
+        if len(state) >= 6:
+            self.unstored_phase_error = state[5]
 
 
-def planned(array, plan, *, estimator=None, se=None, cutoff_error=None):
+def planned(array, plan, *, estimator=None, se=None, cutoff_error=None, unstored_phase_error=None):
     """``array`` as a :class:`Planned` carrying ``plan`` (no copy)."""
     out = np.asarray(array).view(Planned)
     out.plan = plan
     out.estimator = estimator
     out.se = se
+    out.unstored_phase_error = unstored_phase_error
     if cutoff_error is None and estimator is not None and isinstance(plan, ReadPlan):
         cutoff_error = np.asarray(plan.cutoff_error) if plan.cutoff_error else np.zeros(out.shape)
     out.cutoff_error = cutoff_error

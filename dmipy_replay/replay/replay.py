@@ -1351,7 +1351,11 @@ class ReplayPack:
         mean, and ``.plan.estimator_note`` says why. ``.se`` is one standard error of the normalised complex signal,
         estimated from this read's own walkers even for magnitude output. It is undefined (NaN) for a single
         positive-weight walker, signed statistical weights, a nonpositive normaliser, or the pose expansion.
-        Values read from one pack share walkers, so their errors can be correlated.
+        Values read from one pack share walkers, so their errors can be correlated. The sampling error in
+        ``.se`` is separate from the per-measurement ``.unstored_phase_error``, the estimated signal error from
+        gradient phase beyond the stored position bands. The latter uses the free-bridge model of
+        :meth:`waveform_band`, is NaN when the pack records no diffusivity, and is zero for a stored position
+        integral read, which uses no position bands.
 
         **Plan before read.** By default (``tol=None``) every stored position band and field mode is read. A stated ``tol=``
         (:data:`~dmipy_replay.replay.planning.PLAN_TOL`, 0.25, is the usual one) asks the planner for the fewest bands and
@@ -1369,8 +1373,7 @@ class ReplayPack:
         Restricted motion can correlate kept and dropped phases. In a transverse PGSE replay of restricted
         cylinders, the observed change exceeded the estimate by roughly a tenth. For comparisons with
         exact solutions, read all stored bands and modes with ``tol=None`` and no explicit count limits.
-        This gives zero cutoff error. The pack's certificate addresses bands beyond storage, and ``.se``
-        gives the walker sampling error.
+        This gives zero cutoff error. The pack's certificate also addresses bands beyond storage.
 
         ``waveform`` is a :class:`~dmipy_replay.acquisition.scanner_sequence.ScannerSequence`: its ``G_eff``, the
         effective gradient, is what this route integrates, and its RF schedule says where the 180 is (a schedule
@@ -1442,7 +1445,8 @@ class ReplayPack:
                                  axial_diffusion=axial_diffusion) for wave in waveform]
             dtype = np.complex128 if complex_signal else np.float64
             return planned(np.asarray([p[0] for p in parts], dtype=dtype), tuple(p.plan for p in parts),
-                           se=np.asarray([p.se[0] for p in parts]))
+                           se=np.asarray([p.se[0] for p in parts]),
+                           unstored_phase_error=np.asarray([p.unstored_phase_error[0] for p in parts]))
         if isinstance(waveform, dict) and "pulse_shape" in waveform:
             from .orbit import walker_estimate
 
@@ -1463,7 +1467,8 @@ class ReplayPack:
             if carried is not None:
                 source_plan["exterior_step_error"] = carried
             se = walker_estimate(w, ew, rows).se
-            return planned(signal if complex_signal else np.abs(signal), source_plan, se=se)
+            return planned(signal if complex_signal else np.abs(signal), source_plan, se=se,
+                           unstored_phase_error=np.zeros(signal.shape))
         if _integrals.only(self.meta):
             raise ValueError("position_integral_lobe_shape: allowed shape is square; this pack stores no sine bands")
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
@@ -1474,7 +1479,8 @@ class ReplayPack:
             parts = [self.replay(seq, **kw) for seq in waveform]
             return planned(waveform.scatter(parts), tuple(p.plan for p in parts),
                            estimator=tuple(p.estimator for p in parts), se=waveform.scatter([p.se for p in parts]),
-                           cutoff_error=waveform.scatter([p.cutoff_error for p in parts]))
+                           cutoff_error=waveform.scatter([p.cutoff_error for p in parts]),
+                           unstored_phase_error=waveform.scatter([p.unstored_phase_error for p in parts]))
         view = self._at_tissue(tissue)
         if view is not self:
             return view.replay(waveform, tissue=tissue, scanner=scanner, orientation=orientation,
@@ -1520,12 +1526,14 @@ class ReplayPack:
                         plan = _replace_dataclass(plan, estimator_note=P["not_averaged"])
                     if P.get("free_axial_note") is not None and isinstance(plan, ReadPlan):
                         plan = _replace_dataclass(plan, estimator_note=P["free_axial_note"])
-                    return planned(S if complex_signal else np.abs(S), plan, estimator=name, se=se)
+                    return planned(S if complex_signal else np.abs(S), plan, estimator=name, se=se,
+                                   unstored_phase_error=self._unstored_phase_error(waveform))
         if estimator not in ("auto", "naive"):
             raise ValueError(f"{estimator}: this pose distribution needs the pose expansion")
         S = self.pose_response(waveform, tissue=tissue, scanner=scanner, compartment=compartment).compose(dist)
         return planned(S if complex_signal else np.abs(S), self._full_plan("the pose expansion reads every band and mode"),
-                       estimator="pose", se=np.full(S.shape, np.nan))
+                       estimator="pose", se=np.full(S.shape, np.nan),
+                       unstored_phase_error=self._unstored_phase_error(waveform))
 
     def _symmetry_read(self, waveform, P, requested, fod, read, plan_args, *, axial_diffusion):
         """Try the existing scope and symmetry contracts on the prepared scalar read."""
@@ -2165,7 +2173,7 @@ class ReplayPack:
     def study(self, study, *, estimator="auto"):
         """The signal for every pair of a :class:`~dmipy_replay.replay.study.Study`, ``(pairs, n_meas)``: the
         acquisitions read with the pair's tissue and scanner. ``estimator`` has the same meaning as in :meth:`replay`.
-        The result carries ``.se`` and ``.cutoff_error`` in the same shape as the signal, and ``.plan`` and
+        The result carries ``.se``, ``.cutoff_error`` and ``.unstored_phase_error`` in the same shape as the signal, and ``.plan`` and
         ``.estimator`` have one entry per acquisition within each pair."""
         from .study import study_signals
         return study_signals(self, study, estimator=estimator)
@@ -2752,19 +2760,34 @@ class ReplayPack:
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
         if _echo_guard:
             self._assert_echo_within_walk(waveform)
-        T, windows = self._span(_duration(waveform))
         D = self.diffusivity
         if D is None:
             raise ValueError("the pack records no diffusivity, so the band a waveform needs cannot be judged")
         if tol is None:
             tol = self.truncation_budget["budget"]
+        G, T, stored = self._waveform_band_inputs(waveform)
+        bands, error = waveform_band_need(G, float(waveform.dt), T, stored, D, float(tol))
+        return bands / (2.0 * T), bands, float(error.max())
+
+    def _waveform_band_inputs(self, waveform):
+        T, windows = self._span(_duration(waveform))
         G = np.asarray(waveform.G_eff, np.float64)
         echo = int(waveform.echo_idx)
-        if echo < G.shape[1] - 1:                 # the band the read needs: nothing past the echo counts
+        if echo < G.shape[1] - 1:                 # nothing past the echo counts
             G = G.copy()
             G[:, echo:, :] = 0.0
-        bands, error = waveform_band_need(G, float(waveform.dt), T, self.K * windows, D, float(tol))
-        return bands / (2.0 * T), bands, float(error.max())
+        return G, T, self.K * windows
+
+    def _unstored_phase_error(self, waveform):
+        """The per-measurement signal error estimate at the stored band count."""
+        from .compression import band_phase_variances
+
+        D = self.diffusivity
+        if D is None:
+            return np.full(waveform.n_meas, np.nan)
+        G, T, stored = self._waveform_band_inputs(waveform)
+        per_band, total = band_phase_variances(G, float(waveform.dt), T, stored, D)
+        return 0.5 * np.maximum(total - per_band.sum(axis=1), 0.0)
 
     def _span(self, T_acq):
         """``(T, windows)``: the stretch of this walk an acquisition of duration ``T_acq`` (s, from the walk's start)
