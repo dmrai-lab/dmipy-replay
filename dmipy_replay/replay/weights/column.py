@@ -76,8 +76,8 @@ REFUSALS = {
                                      "only",
     "weights_horizon_beyond_column": "the read lasts longer than the steps the column's band edges cover (a reference "
                                      "walked to a shorter horizon states its edges cut at the walk's end)",
-    "weights_column_absent": "the replay pack carries no weight column: it serves the permeability it was walked at "
-                             "only (its plain replay)",
+    "weights_column_absent": "the object read carries no weight column, so no permeability can be stated on it (a view of a "
+                             "columnar pack carries none: state it on the pack itself)",
     "weights_column_inconsistent": "the replay pack's weight column, its channel block and its tier flag disagree, or "
                                    "the column is not of this walk (named)",
     "weights_reference_impermeable": "every rung of the column's reference is 0: no read at another permeability is "

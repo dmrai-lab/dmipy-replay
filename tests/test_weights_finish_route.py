@@ -90,3 +90,36 @@ def test_single_target_keeps_each_walkers_prediction_at_each_read_end():
     np.testing.assert_allclose(actual.log_w[0], expected.log_w, rtol=0, atol=1e-12)
     for name in ("bound", "qexp", "delta"):
         np.testing.assert_allclose(getattr(actual, name)[0], getattr(expected, name), rtol=1e-12, atol=0)
+
+
+def _long_one(a_t, a_k, logf, counts=400):
+    """The one-group sum term by term, in logarithms, far past every load used here."""
+    import math
+
+    from scipy.special import gammaln, logsumexp
+    j = np.arange(counts)
+    mix = logsumexp(logf[:, None] - a_k[:, None] + j * np.log(np.maximum(a_k, 1e-300))[:, None], axis=0)
+    terms = -2.0 * a_t + 2.0 * j * math.log(a_t) - gammaln(j + 1) - mix
+    return math.log(math.fsum(np.exp(terms)))
+
+
+def test_the_short_sum_answers_only_where_the_rest_is_below_rounding():
+    pytest.importorskip("scipy")
+    from dmipy_replay.replay.weights.finish_variance import _short_one
+    logf, a_k = np.log([0.2, 0.5, 0.3]), np.array([0.02, 0.3, 1.1])
+    loads = np.linspace(0.01, 1.0, 400)
+    value, settled = _short_one(loads, np.tile(a_k, (len(loads), 1)), logf)
+    assert settled[:100].all() and not settled[-100:].any()          # both answers occur
+    exact = np.array([_long_one(a, a_k, logf) for a in loads[settled]])
+    np.testing.assert_allclose(np.exp(value[settled] - exact), 1.0, rtol=0, atol=2e-14)
+
+
+def test_two_loaded_groups_are_never_summed_as_one():
+    from dmipy_replay.replay.weights.finish_variance import _merged_single_group
+    logf = np.log([0.4, 0.6])
+    w = np.array([0, 0, 1, 1, 2, 2])
+    tval = np.array([1.0, 2.0, 1.0, 1.0, 1.0, 2.0])
+    a_t = np.array([0.1, 0.2, 0.1, 0.2, 0.1, 0.0])
+    a_k = np.array([[0.1, 0.3], [0.2, 0.4], [0.1, 0.3], [0.2, 0.4], [0.1, 0.3], [0.0, 0.0]])
+    _, done = _merged_single_group(w, 3, a_t, a_k, tval, logf)
+    assert done.tolist() == [False, True, True]       # two loaded targets; one target twice; a loaded one beside an empty one

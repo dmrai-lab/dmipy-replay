@@ -1446,12 +1446,13 @@ class ColumnarPack:
                         allow_uncertified=False, max_walkers=DEFAULT_WEIGHTED_WALKERS):
         """Read the layout's stored weights at `tissue.kappa_target` in m/s.
 
-        Returns the same `WeightedVoxels` as `ReplayPack.replay_weighted_voxels`, in layout index order.
+        Returns the same `WeightedVoxels` as `ReplayPack.replay_weighted_voxels`, its voxel axis in the order asked (the layout's
+        own when `voxels` is None) and named in its `voxels`.
         Select a voxel by its (i, j, k) triple or pass a list of triples. By default read every indexed voxel.
         All selected walkers are held in memory at once, and time and memory grow with their number. More than
         `max_walkers` are refused before any row is read, with the count; None reads any number. Voxels are
         independent: a large pack is read in a loop over its voxels.
-        `strata`, when supplied, labels the selected walkers in that same row order. Every selected voxel
+        `strata`, when supplied, labels the selected walkers in the layout's row order, whatever the order asked. Every selected voxel
         must be served, and a refusal names the affected coordinates. `K`, `modes` and `tol` have the meaning
         they have in `ReplayPack.replay_weighted`. The layout may fetch an entire stored band or mode group.
         """
@@ -1527,10 +1528,11 @@ class ColumnarPack:
         wr = weights._replay_weights(selected, table, duration, probe, outside=outside)
         w, ew, E = walker_signals(view, waveform, tissue=plain, scanner=scanner, orientation=orientation,
                                   tol=tol, K=K, modes=modes)
-        return _weighted_voxel_result(w, ew, E, wr, labels, len(selected), v_budget=v_budget, weights_tol=weights_tol,
+        read = _weighted_voxel_result(w, ew, E, wr, labels, len(selected), v_budget=v_budget, weights_tol=weights_tol,
                                       strata=strata, complex_signal=complex_signal, outside=outside,
                                       uncertified=uncertified, limit=limit, limit_src=source, line_limit=line_limit,
                                       voxel_names=selected)
+        return read if voxels is None else read.in_order_of(weights._voxel_list(voxels)[0])
 
     # ---- the image loop
     def image(self, seq, *, tissue=None, scanner=None, settings=None, tol=0.25, voxels=None, chunk_rows=None,

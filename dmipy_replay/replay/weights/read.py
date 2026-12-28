@@ -989,7 +989,8 @@ class WeightedVoxels:
     (``1/sqrt(ESS)`` of its own weights); ``weight_sum`` ``(n_voxels,)`` each voxel's ``S_v = sum_v W x mean_v(w)`` and
     ``cell_norm`` the cell's ``T = sum W x mean(w)`` (``w`` the spin weights), by which the voxels' reads combine into the
     cell's (:func:`combine_voxels`); ``read_plan`` and ``weights`` as :class:`WeightedReplay`'s (``weights.v_raw_groups``
-    the voxels' variance factors)."""
+    the voxels' variance factors). ``voxels`` names the ``(i, j, k)`` of each entry of the voxel axis, in its order, where the
+    pack states a grid of them; the rows of ``weights`` are the walkers in the pack's own order."""
     signal: np.ndarray
     plans: tuple
     n_walkers: np.ndarray
@@ -998,6 +999,18 @@ class WeightedVoxels:
     cell_norm: float
     read_plan: object
     weights: WeightsRead
+    voxels: tuple | None = None
+
+    def in_order_of(self, voxels) -> WeightedVoxels:
+        """The same read with its voxel axis in the order of ``voxels``, a permutation of :attr:`voxels`."""
+        place = {ijk: v for v, ijk in enumerate(self.voxels or ())}
+        order = [place[ijk] for ijk in voxels]
+        if sorted(order) != list(range(len(place))):
+            raise ValueError(f"voxels {list(voxels)} are not the {len(place)} of this read")
+        groups = self.weights.v_raw_groups
+        return replace(self, signal=self.signal[order], plans=tuple(self.plans[v] for v in order), n_walkers=self.n_walkers[order],
+                       ess_floor=self.ess_floor[order], weight_sum=self.weight_sum[order], voxels=tuple(voxels),
+                       weights=self.weights if groups is None else replace(self.weights, v_raw_groups=groups[order]))
 
 
 def voxel_counts_refusal(voxel, n_voxels, strata=None, *, voxel_names=None):
@@ -1198,4 +1211,5 @@ def _weighted_voxel_result(w, ew, E, wr, vox, G, *, v_budget, weights_tol, strat
     wsum = np.array([float(np.sum(W[vox == v]) * np.mean(w[vox == v])) for v in range(G)])
     T = float(np.sum(W) * np.mean(w))
     return WeightedVoxels(S if complex_signal else np.abs(S), tuple(tuple(p) for p in per), n_v, ess, wsum, T,
-                          replace(E.plan, uncertified=uncertified), wr)
+                          replace(E.plan, uncertified=uncertified), wr,
+                          None if voxel_names is None else tuple(voxel_names))

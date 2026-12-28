@@ -788,7 +788,18 @@ def test_weighted_layout_signal_and_error_match_whole_files(tmp_path, layout, we
     ijks = [voxels(layout)[v][0] for v in (0, 1)]
     kw = dict(tissue=Tissue(kappa_target=1e-5), v_budget=10.0, weights_tol=0.25, complex_signal=True)
     got = pack.replay_weighted(LIMIT_SEQ, voxels=ijks[::-1], **kw)
-    np.testing.assert_array_equal(got.n_walkers, [28, 24])
+    assert got.voxels == tuple(ijks[::-1])                          # the order asked, not the layout's
+    np.testing.assert_array_equal(got.n_walkers, [24, 28])
+    laid = pack.replay_weighted(LIMIT_SEQ, **kw)
+    assert laid.voxels[:2] == tuple(ijks)
+    for asked, place in ((0, 1), (1, 0)):
+        for name in ("signal", "n_walkers", "ess_floor", "weight_sum"):
+            np.testing.assert_array_equal(getattr(got, name)[asked], getattr(laid, name)[place], err_msg=name)
+        assert got.plans[asked][0][0].v_raw == laid.plans[place][0][0].v_raw
+        assert got.weights.v_raw_groups[asked] == laid.weights.v_raw_groups[place]
+    with pytest.raises(ValueError, match="are not the 2 of this read"):
+        got.in_order_of(ijks[:1])
+    got = got.in_order_of(ijks)
     for v, ijk in enumerate(ijks):
         whole = _whole_file_voxel(tmp_path, layout, weights, v)
         want = whole.replay_weighted(LIMIT_SEQ, **kw)
@@ -810,6 +821,37 @@ def test_weighted_layout_signal_and_error_match_whole_files(tmp_path, layout, we
     opening_sealed = dict(kw, tissue=Tissue(kappa_target=[1e-5, 1e-5, 1e-5]), allow_uncertified=True)
     with pytest.raises(WeightsRefusal, match="^weights_target_outside_declared_range: .*sealed object"):
         pack.replay_weighted(LIMIT_SEQ, voxels=ijks[0], **opening_sealed)
+
+
+@pytest.mark.parametrize("asked, stored", [(None, 4), (3, 3), (0, 1)])
+def test_a_field_reaches_the_one_call_with_its_modes(tmp_path, monkeypatch, asked, stored):
+    """The layout here holds no field: a declared one of four modes must be asked of the view and of the read, never left out."""
+    from dmipy_replay.replay import replay as core
+
+    pack = ColumnarPack(certified_layout(tmp_path, 0.9))
+    monkeypatch.setattr(core, "field_term", lambda *_: core.FieldTerm(B0=3.0, chi_iso=1e-7))
+    monkeypatch.setattr(ColumnarPack, "susceptibility_field", "present")
+    monkeypatch.setattr(pack, "path_groups", (2, 4), raising=False)
+    seen = {}
+
+    class View:
+        def _plan_for_read(self, *_, **kw):
+            seen["planned"] = kw["modes"]
+
+    def view(**kw):
+        seen["held"] = kw["modes"]
+        return View()
+
+    def signals(*_, **kw):
+        seen["read"] = kw["modes"]
+        raise InterruptedError
+    monkeypatch.setattr(pack, "view", view)
+    monkeypatch.setattr(wcol, "walker_signals", signals)
+    monkeypatch.setattr(type(pack._columnar_weights), "_replay_weights", lambda *_, **__: None)
+    with pytest.raises(InterruptedError):
+        pack.replay_weighted(LIMIT_SEQ, voxels=voxels(pack)[0][0], tissue=Tissue(kappa_target=1e-5), v_budget=10.0,
+                             weights_tol=0.25, modes=asked)
+    assert seen == dict(held=stored, planned=asked, read=asked)
 
 
 def test_weighted_layout_rejects_empty_voxel_and_missing_column(tmp_path):
