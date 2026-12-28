@@ -596,10 +596,19 @@ def _start_rows(pack, compartment):
     return labels[selected], lambda: first.r0[selected]
 
 
+_FIRST_STARTS = 256          #: starts looked at before all of them
+
+
 def _isolated_in_pool(pool, walls, objects, leaking, domain, starts):
-    """Prove that every start belongs to one sealed enclosure of this pool."""
+    """Prove that every start belongs to one sealed enclosure of this pool. One start that does not decides: a few are
+    looked at before all of them."""
     if any(wall.outside_pool == pool and leaking[indices].any() for wall, indices in zip(walls, objects)):
         return False
+    return all(_all_enclosed(pool, walls, objects, leaking, domain, part) for part in np.split(starts, [_FIRST_STARTS]) if len(part))
+
+
+def _all_enclosed(pool, walls, objects, leaking, domain, starts):
+    """Every one of ``starts`` lies in exactly one enclosure of the pool, a sealed one."""
     memberships = np.zeros(len(starts), dtype=np.intp)
     in_sealed = np.zeros(len(starts), dtype=bool)
     for wall, indices in zip(walls, objects):
@@ -615,7 +624,8 @@ def _isolated_in_pool(pool, walls, objects, leaking, domain, starts):
 
 
 def _reachable_objects(pack, spec, walls, objects, leaking, suspect, pools, compartment, start_rows):
-    """Find suspect objects the selected starts could reach through exchanging pools."""
+    """Suspect objects the selected starts could reach through exchanging pools: complete where there are none, else those
+    of the first pool that reaches any. Pools no sealed wall encloses come first, since they need no start position."""
     if objects is None:
         return suspect if any(pools.intersection((w.inside_pool, w.outside_pool)) for w in walls) else np.zeros_like(suspect)
     if start_rows is None and getattr(pack, "_can_read_start_rows", False):
@@ -628,10 +638,12 @@ def _reachable_objects(pack, spec, walls, objects, leaking, suspect, pools, comp
         pools = set(labels)
     reachable = np.zeros_like(suspect)
     open_walls = [(wall, indices) for wall, indices in zip(walls, objects) if np.any(leaking[indices])]
-    for pool in pools:
-        enclosed = any(wall.inside_pool == pool and not leaking[indices].all()
-                       for wall, indices in zip(walls, objects))
-        if enclosed and starts is not None:
+    enclosed = {pool: any(wall.inside_pool == pool and not leaking[indices].all() for wall, indices in zip(walls, objects))
+                for pool in pools}
+    for pool in sorted(pools, key=lambda p: enclosed[p]):
+        if reachable.any():
+            break
+        if enclosed[pool] and starts is not None:
             try:
                 isolated = _isolated_in_pool(pool, walls, objects, leaking, spec.domain, starts()[labels == pool])
             except (ValueError, KeyError, OSError):

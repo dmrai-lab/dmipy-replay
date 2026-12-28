@@ -302,6 +302,28 @@ def test_a_selected_sealed_lumen_can_be_read_beside_leaking_ones(pack):
         with pytest.raises(ValueError, match="^read_needs_permeability:"):
             weights_read.check_plain_permeability(view)
 
+    # one walker outside decides: no start position is asked for, whatever the order of the pools
+    outside = np.array([wall.inside_pool, wall.inside_pool, wall.outside_pool])
+
+    def no_starts():
+        raise AssertionError("a start position was read")
+    with pytest.raises(ValueError, match="^read_needs_permeability:"):
+        weights_read.check_plain_permeability(view, start_rows=lambda: (outside, no_starts))
+
+
+@pytest.mark.parametrize("odd_one, looked_at", [(None, [256, 744]), (3, [256]), (900, [256, 744])])
+def test_a_few_starts_are_looked_at_before_all_of_them(monkeypatch, odd_one, looked_at):
+    starts, seen = np.zeros((1000, 3)), []
+    if odd_one is not None:
+        starts[odd_one] = 1.0
+
+    def enclosed(*args):
+        seen.append(len(args[-1]))
+        return not args[-1].any()
+    monkeypatch.setattr(weights_read, "_all_enclosed", enclosed)
+    assert weights_read._isolated_in_pool(1, [], [], np.zeros(1, bool), None, starts) == (odd_one is None)
+    assert seen == looked_at
+
 
 def test_a_remote_plain_refusal_reads_only_the_rung_table(ladder_file, seq):
     with _serve(ladder_file.read_bytes()) as (url, handler):
