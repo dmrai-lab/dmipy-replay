@@ -23,7 +23,8 @@ format's weight column, Sec. 9.5.15): beside the layout, the steps and the predi
 ``step_s`` (the units of ``u`` and of the band edges), the writer's declarations (``coin_bits``, ``p_rel_error``,
 ``bounce_budget``, ``stochastic_rounding`` ``{seed}``, ``sealed_objects``) and the ``reference``: per design the walkers it draws,
 the nodes of its reference density ``rungs`` (K, n_objects) in ``kappa*`` (each walker walked at one node, so the marginal weight
-over the nodes is an exact sum), their probabilities ``fractions`` and, for K > 1, the ``seed`` of the keyed hash rule
+over the nodes is an exact sum), their probabilities ``fractions`` (a fraction of 0 is allowed: a rung that was offered and never drawn; a negative one, or
+fractions that do not sum to 1, are refused) and, for K > 1, the ``seed`` of the keyed hash rule
 (weights-format Sec. 7.1: :func:`own_reference`). A design that draws per (walker, object) states its ``rule``
 (:data:`OBJECT_NODE_RULE`: the simulator's integer node rule, its thresholds and the stable index of the design's first
 walker), and its ``fractions`` are the realised node masses those thresholds define; a design per walker may state a
@@ -75,8 +76,8 @@ REFUSALS = {
                                      "only",
     "weights_horizon_beyond_column": "the read lasts longer than the steps the column's band edges cover (a reference "
                                      "walked to a shorter horizon states its edges cut at the walk's end)",
-    "weights_column_absent": "the replay pack carries no weight column: it serves the permeability it was walked at "
-                             "only (its plain replay)",
+    "weights_column_absent": "the object read carries no weight column, so no permeability can be stated on it (a view of a "
+                             "columnar pack carries none: state it on the pack itself)",
     "weights_column_inconsistent": "the replay pack's weight column, its channel block and its tier flag disagree, or "
                                    "the column is not of this walk (named)",
     "weights_reference_impermeable": "every rung of the column's reference is 0: no read at another permeability is "
@@ -302,6 +303,9 @@ def check_header(h):
     if not isinstance(ds, list) or not ds:
         raise CodecRefusal("weights_header_field_invalid", "reference.designs: a non-empty list")
     sets = has_walker_sets(h)
+    tables: dict[int, np.ndarray] = {}
+    checked_fractions: set[tuple] = set()
+    checked_nodes: set[tuple] = set()
     edge = 0
     for i, d in enumerate(ds):
         path = f"reference.designs[{i}]"
@@ -323,19 +327,34 @@ def check_header(h):
                 raise CodecRefusal("weights_header_field_invalid",
                                    f"reference.designs[{i}].walkers: the designs must tile the walkers in order")
             edge = b
-        try:
-            rungs = np.asarray(d["rungs"], np.float64)
-        except (ValueError, TypeError, OverflowError) as error:
-            raise CodecRefusal("weights_header_field_invalid", f"{path}.rungs: a numeric table") from error
-        if rungs.ndim != 2 or rungs.shape[1] != n_obj or rungs.shape[0] < 1 or not np.all(np.isfinite(rungs)) \
-                or np.any(rungs < 0):
-            raise CodecRefusal("weights_header_field_invalid",
-                               f"reference.designs[{i}].rungs: (K, n_objects) non-negative")
+        table_id = id(d["rungs"])
+        first = table_id not in tables
+        if first:
+            try:
+                rungs = np.asarray(d["rungs"], np.float64)
+            except (ValueError, TypeError, OverflowError) as error:
+                raise CodecRefusal("weights_header_field_invalid", f"{path}.rungs: a numeric table") from error
+            if (rungs.ndim != 2 or rungs.shape[1] != n_obj or rungs.shape[0] < 1
+                    or not np.all(np.isfinite(rungs)) or np.any(rungs < 0)):
+                raise CodecRefusal("weights_header_field_invalid",
+                                   f"{path}.rungs: (K, n_objects) non-negative")
+            tables[table_id] = rungs
+        else:
+            rungs = tables[table_id]
         fractions = d["fractions"]
-        if (not _numeric_vector(fractions, rungs.shape[0]) or any(x < 0 for x in fractions)
-                or abs(np.asarray(fractions, np.float64).sum() - 1.0) > 1e-9):
-            raise CodecRefusal("weights_header_field_invalid",
-                               f"reference.designs[{i}].fractions: (K,) non-negative, summing to 1 to 1e-9")
+        # Designs in many shards can state the same probabilities. Cache
+        # only plain numeric sequences, so equality cannot hide a type error.
+        key = None
+        if isinstance(fractions, (list, tuple)) and len(fractions) == rungs.shape[0] \
+                and set(map(type, fractions)) <= {int, float}:
+            key = tuple(fractions)
+        if key is None or key not in checked_fractions:
+            if (not _numeric_vector(fractions, rungs.shape[0]) or any(x < 0 for x in fractions)
+                    or abs(np.asarray(fractions, np.float64).sum() - 1.0) > 1e-9):
+                raise CodecRefusal("weights_header_field_invalid",
+                                   f"{path}.fractions: (K,) non-negative, summing to 1 to 1e-9")
+            if key is not None:
+                checked_fractions.add(key)
         if d["kind"] not in KINDS or (rungs.shape[0] == 1 and d["kind"] != "walker"):
             raise CodecRefusal("weights_header_field_invalid",
                                f"reference.designs[{i}].kind: one of {KINDS}; 'walker' for one rung")
@@ -345,11 +364,11 @@ def check_header(h):
             raise CodecRefusal("weights_header_field_invalid", f"reference.designs[{i}].seed: stated for one rung")
         if "seed" in d and (not _is_int(d["seed"]) or d["seed"] < 0):
             raise CodecRefusal("weights_header_field_invalid", f"reference.designs[{i}].seed = {d['seed']!r}: an integer >= 0")
-        if np.any(rungs[:, sealed] != 0):
+        if first and np.any(rungs[:, sealed] != 0):
             raise CodecRefusal("weights_header_field_invalid",
                                f"reference.designs[{i}].rungs: not 0 on the sealed objects {sealed}")
         if d["kind"] == "walker_object":
-            check_object_node_rule(d, f"reference.designs[{i}]")
+            check_object_node_rule(d, path, checked_nodes=checked_nodes, fraction_key=key)
     if sets:
         walker_set_spans(ds, n)
     elif edge != n:
@@ -357,7 +376,7 @@ def check_header(h):
     return h
 
 
-def check_object_node_rule(d, path):
+def check_object_node_rule(d, path, *, checked_nodes=None, fraction_key=None):
     """Refused by name (``weights_header_field_invalid``) unless the design ``d`` (per (walker, object), K > 1 nodes)
     states its ``rule`` exactly as :data:`OBJECT_NODE_RULE` and its ``fractions`` are the masses the rule's thresholds
     realise, bit for bit: ``fractions[i] == (tau_i - tau_{i-1}) 2^-53`` (``tau_{-1} = 0``, ``tau_{K-1} = 2^53``). The
@@ -374,17 +393,31 @@ def check_object_node_rule(d, path):
                            f"{path}.rule.index_first = {rule['index_first']!r}: an integer >= 0")
     K = len(d["fractions"])
     tau = rule["thresholds"]
+    node_key = None
+    if isinstance(tau, list) and len(tau) == K - 1 and set(map(type, tau)) <= {int} and fraction_key is not None:
+        node_key = tuple(tau), fraction_key
+        if checked_nodes is not None and node_key in checked_nodes:
+            return
     if (not isinstance(tau, list) or len(tau) != K - 1 or not all(_is_int(t) and 0 <= t <= 2 ** 53 for t in tau)
             or any(b < a for a, b in zip(tau[:-1], tau[1:]))):
         raise CodecRefusal("weights_header_field_invalid",
                            f"{path}.rule.thresholds: K - 1 = {K - 1} non-decreasing integers in [0, 2^53]")
     edges = [0] + [int(t) for t in tau] + [2 ** 53]
-    for j, (a, b) in enumerate(zip(edges[:-1], edges[1:])):
+    realised = np.ldexp(np.diff(np.asarray(edges, dtype=np.int64)).astype(np.float64), -53)
+    if fraction_key is None:
+        numeric = np.fromiter(map(_is_number, d["fractions"]), dtype=bool, count=K)
+        values = np.asarray([float(f) if valid else np.nan for f, valid in zip(d["fractions"], numeric)])
+    else:
+        values = np.asarray(fraction_key, np.float64)
+    wrong = np.flatnonzero(values != realised)
+    if wrong.size:
+        j = int(wrong[0])
         f = d["fractions"][j]
-        if not _is_number(f) or float(f) != np.ldexp(float(b - a), -53):
-            raise CodecRefusal("weights_header_field_invalid",
-                               f"{path}.fractions[{j}] = {f!r}: not the realised mass (tau_{j} - tau_{j - 1}) 2^-53 = "
-                               f"{np.ldexp(float(b - a), -53)!r} of rule.thresholds")
+        raise CodecRefusal("weights_header_field_invalid",
+                           f"{path}.fractions[{j}] = {f!r}: not the realised mass (tau_{j} - tau_{j - 1}) 2^-53 = "
+                           f"{realised[j]!r} of rule.thresholds")
+    if checked_nodes is not None and node_key is not None:
+        checked_nodes.add(node_key)
 
 
 def predict_modes(q1, rho, steps):

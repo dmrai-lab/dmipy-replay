@@ -1,4 +1,4 @@
-"""One tissue for the walk and for a solver: ``tissue=`` taken as the solver's dictionary (``dmipy_analytic.substrate``).
+"""One tissue for the walk and for a solver: ``tissue=`` taken as the tissue dictionary, in the file's own names.
 
 The dictionary is translated ONCE, by :func:`~dmipy_replay.spec.tissue.takes_tissue_dictionary` on every pack read, into the
 settings a read already has (``Tissue`` and ``scanner=``). Here: each setting read through the dictionary equals, to the bit, the

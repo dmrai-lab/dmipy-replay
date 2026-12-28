@@ -63,7 +63,7 @@ from . import finish as fin
 from . import pack as wpack
 from .column import CodecRefusal, Encoded, _is_int, check_header, check_lane, walker_chunks
 from .read import (
-    DEFAULT_READ_CHUNK_WALKERS, LEVEL_ORDER, WeightsColumn, WeightsHorizons, WeightsNeeds, _refuse_similarity_view,
+    DEFAULT_READ_CHUNK_WALKERS, LEVEL_ORDER, WeightsColumn, WeightsHorizons, WeightsNeeds, WeightsRead, _refuse_similarity_view,
 )
 
 #: the format of ``weights.json`` this reader reads
@@ -269,18 +269,19 @@ class ColumnarWeights:
     :attr:`header` the header a read holds (its rung tables read from the reference table files, held to their digests),
     ``voxel_start`` the voxels' row edges, held to the layout's ``index.json``. :attr:`bytes_read` counts every byte pulled."""
 
-    def __init__(self, src):
+    def __init__(self, src, *, pack=None):
         self.src = src
         from ..columnar import _admit_object_fidelity, refuse_unsupported_format
-        from ..features import refuse_unsupported_features
+        from ..features import COLUMNAR_ROUTE, refuse_unsupported_features
         from ..replay import refuse_class_route
 
         where = getattr(src, "uri", src)
         manifest = loads_header(src.text("manifest.json"))
         refuse_unsupported_format(manifest, where)
         meta = manifest["meta"]
-        refuse_unsupported_features(meta, where)
-        _admit_object_fidelity(meta, where, manifest.get("format"))
+        refuse_unsupported_features(meta, where, route=None if pack is None else COLUMNAR_ROUTE)
+        if pack is None or pack.certified:
+            _admit_object_fidelity(meta, where, manifest.get("format"))
         refuse_class_route(meta, "columnar")
         if not check_weight_declaration(src, meta):
             raise ColumnarWeightsRefusal("columnar_weights_absent", f"{where}: no C5 declaration")
@@ -314,7 +315,7 @@ class ColumnarWeights:
         self.voxel_start = np.asarray(edges, np.int64)
         self._voxel = {tuple(int(x) for x in r["ijk"]): v for v, r in enumerate(rows)}
         self._ijk = [tuple(int(x) for x in r["ijk"]) for r in rows]
-        self._pack = None
+        self._pack = pack
         self._header = None
         if int(h["n_walkers"]) != int(self.voxel_start[-1]):
             raise ColumnarWeightsRefusal("columnar_weights_not_this_layout", f"the header states {h['n_walkers']} walkers, the "
@@ -532,6 +533,35 @@ class ColumnarWeights:
         vg = np.stack([r.v_raw for r in reads], axis=1)
         return WeightsHorizons(needs, d, cat("log_w"), cat("bound"), cat("qexp"), cat("delta"), v_raw, reads[0].n_modes, vg, vw)
 
+    def _replay_weights(self, selected, table, duration, probe, *, outside):
+        """Read a single target, using FINISH when it is constant over the reached bands."""
+        bands, segments = probe._reach(duration)
+        if outside or not segments:
+            return self.read_horizons(selected, table, [duration]).at(0)
+        end = min((segments[-1] + 1) * probe.bands_per_segment, probe.n_bands)
+        reached = table[:end]
+        if np.any(reached != reached[:1]):
+            return self.read_horizons(selected, table, [duration]).at(0)
+
+        level = fin._target_level(probe, (table,), segments, self.header)
+        tables = fin.build_tables(self.header, level, (table,), bands)
+        fields: list[list[np.ndarray]] = [[], [], [], []]
+        moments = []
+        bytes_read = 0
+        for ijk in selected:
+            block = self.weights_block(ijk, levels=[level], segments=segments)
+            column = block.column(self.header)
+            needs = column._needs(level, duration)
+            result = fin._read_with_tables(column, (needs,), tables)
+            for values, name in zip(fields, ("log_w", "bound", "qexp", "delta")):
+                values.append(getattr(result, name)[0, 0])
+            moments.append(result.v_w[0, 0])
+            bytes_read += needs.bytes_read
+        needs = WeightsNeeds(level, segments, bands, bytes_read, self._stored_bytes())
+        log_w, bound, qexp, delta = (np.concatenate(values) for values in fields)
+        return WeightsRead(needs, log_w, bound, qexp, delta, float(np.concatenate(moments).mean()),
+                           probe.n_modes, np.array([v.mean() for v in moments]))
+
     def finish_horizons(self, voxels, targets, durations_s, *, blocks=None, tables_store=None):
         """Read every placement in `targets` at the given durations through FINISH.
 
@@ -591,6 +621,7 @@ class ColumnarWeights:
         if self._pack is None:
             from ..columnar import ColumnarPack
             self._pack = ColumnarPack(getattr(self.src, "uri", None), src=self.src, _weights_checked=True)
+            self._pack._columnar_weights = self
         return self._pack
 
     def source_shards(self):

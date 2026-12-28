@@ -1723,12 +1723,11 @@ def check_resolves(col, header, kappa_table):
     for i, d in enumerate(h["reference"]["designs"]):
         if d["kind"] == "walker_object" and col.obj is None:
             raise CodecRefusal("weights_level_too_coarse", f"{col.level}: design {i} draws a rung per (walker, object)")
-    if has_walker_sets(h):
-        for d in h["reference"]["designs"]:
-            check_rungs_resolve(col, d["rungs"], nb)
-    else:
-        for d in distinct_designs(h):                     # identical designs' rung tables are checked once
-            check_rungs_resolve(col, d.rungs, nb)
+    # Resolving a table depends on its rungs alone, regardless of which
+    # walkers drew from it or the probabilities of drawing each rung.
+    tables = {id(d["rungs"]): d["rungs"] for d in h["reference"]["designs"]}
+    for rungs in tables.values():
+        check_rungs_resolve(col, rungs, nb)
     return kt
 
 
@@ -2017,6 +2016,20 @@ class Density:
     share: float
 
 
+def _density_spans(header):
+    """The distinct densities of a checked header, with their original spans."""
+    out = []
+    for d in header["reference"]["designs"]:
+        rungs, f = np.asarray(d["rungs"], np.float64), np.asarray(d["fractions"], np.float64)
+        same = [i for i, (kind, r, ff, _) in enumerate(out)
+                if kind == d["kind"] and r.shape == rungs.shape and (r is rungs or np.array_equal(r, rungs)) and np.array_equal(ff, f)]
+        if same:
+            out[same[0]][3].append(d["walkers"])
+        else:
+            out.append((d["kind"], rungs, f, [d["walkers"]]))
+    return out
+
+
 def distinct_designs(header, design_a=None):
     """The header's designs with identical densities merged, in the order of their first design: designs that state the
     same ``kind``, the same ``rungs`` and the same ``fractions`` (exact equality; their ``seed`` may differ) draw from one
@@ -2028,15 +2041,7 @@ def distinct_designs(header, design_a=None):
     if has_walker_sets(h) and design_a is None:
         raise CodecRefusal("design_mask_mismatch", "seeded reference requires its verified packed mask")
     n = h["n_walkers"]
-    out = []
-    for d in h["reference"]["designs"]:
-        rungs, f = np.asarray(d["rungs"], np.float64), np.asarray(d["fractions"], np.float64)
-        same = [i for i, (kind, r, ff, _) in enumerate(out)
-                if kind == d["kind"] and r.shape == rungs.shape and (r is rungs or np.array_equal(r, rungs)) and np.array_equal(ff, f)]
-        if same:
-            out[same[0]][3].append(d["walkers"])
-        else:
-            out.append((d["kind"], rungs, f, [d["walkers"]]))
+    out = _density_spans(h)
     dens = []
     for kind, rungs, f, spans in out:
         mask = np.zeros(n, bool)
@@ -2051,6 +2056,13 @@ def distinct_designs(header, design_a=None):
     return dens
 
 
+def _pooled_rungs(rungs, fractions, shares):
+    """The walker density's nodes at the original design shares."""
+    sh = np.asarray(shares, np.float64)
+    share = sh.sum()
+    return (np.concatenate(rungs), np.concatenate([s * f for s, f in zip(sh, fractions)]) / share, float(share))
+
+
 def canonical_designs(header, design_a=None):
     """The pack's mixture in the form the variance predictor takes, over :func:`distinct_designs` (identical designs one
     density): the densities that draw a rung per walker are one reference density (its nodes the densities' ``rungs``,
@@ -2063,13 +2075,11 @@ def canonical_designs(header, design_a=None):
     pw = [d for d in ds if d.kind == "walker"]
     out = []
     if pw:
-        sh = np.array([d.share for d in pw])
         mask = np.zeros(n, bool)
         for d in pw:
             mask |= d.mask
-        out.append(("walker", np.concatenate([d.rungs for d in pw]),
-                    np.concatenate([sh[i] * d.fractions for i, d in enumerate(pw)]) / sh.sum(),
-                    mask, float(sh.sum())))
+        rungs, f, share = _pooled_rungs([d.rungs for d in pw], [d.fractions for d in pw], [d.share for d in pw])
+        out.append(("walker", rungs, f, mask, share))
     for d in ds:
         if d.kind == "walker_object":
             out.append(("walker_object", d.rungs, d.fractions, d.mask.copy(), d.share))

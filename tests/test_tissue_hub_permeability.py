@@ -225,7 +225,7 @@ def test_a_view_whose_weights_are_stored_apart_serves_no_permeability(seq):
         apart.replay(seq, tissue=leak(WALKED))
     with pytest.raises(ValueError, match=message) as refused:
         apart.replay(seq)
-    assert "open_weights" in str(refused.value)
+    assert "replay_weighted(..., " in str(refused.value)
 
 
 def reference_view(pack, rungs, *, sealed=(), fractions=None):
@@ -581,3 +581,49 @@ def test_the_answer_says_how_many_objects_took_the_number_and_how_many_stayed_cl
     column.header = dict(column.header, sealed_objects=sealed)
     table = weights_read._weighted_target(column, Tissue(kappa_target=4e-5), 2e-9)
     assert weights_read._leaking(table, column) == 4 - len(sealed)
+
+
+# ----- a view at another length scale ---------------------------------------------------------------------------------
+# A view at length scale s has the walls' permeability s times the walk's (m/s: lengths times s, the clock the same), and the
+# file's wall states it so; the weights' rungs are in the walk's own units, so the permeability the view was walked at is
+# the rung's, times D_view / length_m (D_view = s^2 D), over s: s times the walked one.
+@pytest.mark.parametrize("s", [0.5, 2.0])
+def test_a_pack_walked_at_its_files_permeability_is_read_plainly_at_another_length_scale(pack, seq, s):
+    view = pack.at_length_scale(s)
+    assert float(view.substrate.walls[0].permeability.in_to_out) == pytest.approx(s * WALKED, rel=1e-12)
+    assert weights_read.walked_permeabilities(view) is None
+    served = view.replay(seq)
+    with pytest.MonkeyPatch.context() as patch:                    # the same bits as the read that asks nothing of the walls
+        patch.setattr(weights_read, "check_plain_permeability", lambda *a, **k: None)
+        assert np.array_equal(served, view.replay(seq))
+
+
+@pytest.mark.parametrize("s", [0.5, 2.0])
+def test_a_view_at_another_length_scale_names_the_permeability_it_has_times_s(ladder_file, seq, s):
+    """The ladder 2e-5 to 8e-5 m/s is, at length scale s, 2e-5 s to 8e-5 s m/s; each read of it is refused, by that range."""
+    view = dr.read_rpk(ladder_file, allow_uncertified=True).at_length_scale(s)
+    low, high = weights_read.walked_permeabilities(view)
+    assert (low, high) == pytest.approx((RUNGS[0] * s, RUNGS[2] * s), rel=1e-9)
+    message = rf"^read_needs_permeability: this pack was walked at many permeabilities, from {low:.4g} to {high:.4g} m/s"
+    for read in (view.replay, view.plan):
+        with pytest.raises(ValueError, match=message):
+            read(seq)
+
+
+def test_a_view_of_a_pack_walked_off_its_file_value_is_refused_at_s_times_that_value(pack, seq):
+    """Walked at 5.1e-5 m/s where the file states 5e-5: at s = 2 it was walked at 1.02e-4 m/s and the file states 1e-4."""
+    view = reference_view(pack, [[[5.1e-5] * 3]])
+    view.meta = {**pack.meta, "provenance": {"length_scaled": {"s": 2.0}}}
+    view.substrate = pack.at_length_scale(2.0).substrate
+    view.diffusivity = 4 * pack.diffusivity                         # D s^2, as the view's own
+    assert weights_read.walked_permeabilities(view) == pytest.approx((2 * 5.1e-5,) * 2, rel=1e-12)
+    with pytest.raises(ValueError, match=r"^read_needs_permeability: this pack was walked at 0\.000102 m/s, which differs"):
+        weights_read.check_plain_permeability(view)
+
+
+def test_displacement_moments_asks_the_permeability_check_itself(ladder_file):
+    """Its refusal of such a pack did not come from the permeability but from its pool labels changing in time."""
+    p = dr.read_rpk(ladder_file, allow_uncertified=True)
+    for compartment in (None, 1):
+        with pytest.raises(ValueError, match="^read_needs_permeability: this pack was walked at many permeabilities"):
+            p.displacement_moments(0.001, 0.01, compartment=compartment)
