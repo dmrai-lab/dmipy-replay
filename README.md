@@ -55,20 +55,17 @@ a value per membrane object, or a table indexed by band and object. `pack.replay
 voxels. A columnar pack opens its own weight column and returns a weighted result for each requested voxel.
 More than 500,000 walkers in one call are refused with their count (`max_walkers=` moves the line): read a large pack voxel by voxel.
 With a susceptibility the call reads the field modes its plan needs, or the number in `modes=`, and `read_plan` states both.
-This example reads one voxel of myelin-mosaic-10k-p30.
+One voxel at a wall permeability of 1e-6 m/s, from a columnar pack that carries the weight column:
 
 ```python
 import dmipy_replay as dr
-pack = dr.ReplayPack.open("hf://SubstrateCommons/myelin-mosaic-10k-p30/columnar", revision="9e6c6a64732305c5934ae50379019ee22b0beb2f")
+pack = dr.ReplayPack.open("my-pack/columnar")
 seq = dr.pgse([[1, 0, 0]], 0.009, 0.020, bvalues=7.5e9, slew_rate=229)
-print(pack.replay_weighted(seq, tissue=dr.Tissue(kappa_target=1e-6), voxels=(2, 7, 0), v_budget=8, weights_tol=0.25, K=pack.bands_for(seq)[0]).signal[0, 0].round(9))
+result = pack.replay_weighted(seq, tissue=dr.Tissue(kappa_target=1e-6), voxels=(2, 7, 0), v_budget=8, weights_tol=0.25, K=pack.bands_for(seq)[0])
+print(result.signal[0, 0])
 ```
 
-```text
-0.571819543
-```
-
-The example prints the magnitude. `WeightedVoxels.plans[v][m]` holds the real and imaginary plans for measurement `m`
+`signal` is the magnitude. `WeightedVoxels.plans[v][m]` holds the real and imaginary plans for measurement `m`
 in voxel `v`, including each part's standard error. Use `complex_signal=True` to return the complex signal.
 When `voxels=` is omitted, the call reads all indexed voxels. Voxels come back in the order asked, all of them in index order, and `voxels` of the result names them.
 A path-only view can use its parent pack's weighted replay with the same voxel selection.
