@@ -54,6 +54,7 @@ certified `.rpk` pack (whose header states no limit) or an uncertified pack, `2 
 a value per membrane object, or a table indexed by band and object. `pack.replay_weighted_voxels` groups walkers by their starting
 voxels. A columnar pack opens its own weight column and returns a weighted result for each requested voxel.
 More than 500,000 walkers in one call are refused with their count (`max_walkers=` moves the line): read a large pack voxel by voxel.
+With a susceptibility the call reads the field modes its plan needs, or the number in `modes=`, and `read_plan` states both.
 This example reads one voxel of myelin-mosaic-10k-p30.
 
 ```python
@@ -69,7 +70,7 @@ print(pack.replay_weighted(seq, tissue=dr.Tissue(kappa_target=1e-6), voxels=(2, 
 
 The example prints the magnitude. `WeightedVoxels.plans[v][m]` holds the real and imaginary plans for measurement `m`
 in voxel `v`, including each part's standard error. Use `complex_signal=True` to return the complex signal.
-When `voxels=` is omitted, the call reads all indexed voxels. Both selections return rows in index order.
+When `voxels=` is omitted, the call reads all indexed voxels. Voxels come back in the order asked, all of them in index order, and `voxels` of the result names them.
 A path-only view can use its parent pack's weighted replay with the same voxel selection.
 
 For direct access to stored weight blocks, including FINISH weights in source walker order, use

@@ -25,6 +25,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from dataclasses import replace
 from functools import cached_property
 
 import numpy as np
@@ -44,6 +45,7 @@ EVENT_COUNT_SUFFIX = "_events_count"        #: the per-row column of an events s
 RETRIES = 6
 DEFAULT_IMAGE_MEMORY_BUDGET = 2_000_000_000  #: bytes (2 GB)
 DEFAULT_WEIGHTED_WALKERS = 500_000            #: walkers that one weighted read takes without being asked for more
+WEIGHTED_FIELD_BYTES = 2_000_000_000          #: bytes of decoded field modes one weighted read takes likewise; its peak is some three times that
 SLAB_ROWS = 1 << 15         #: rows whose exponential is formed at once in the numpy voxel sums
 _ROWS, _SEGS = 1 << 16, 256                                     # rows and voxel runs padded to multiples: few compiled shapes
 
@@ -699,11 +701,17 @@ class ColumnarPack:
         when :func:`~dmipy_replay.replay.replay.field_term` resolves the pair to no field term), by the rule of
         :mod:`~dmipy_replay.replay.planning` (:func:`~dmipy_replay.replay.planning.mode_tail`) on the manifest's per-mode
         variance, held to ``tol`` x :meth:`planning_floor` (``floor`` the caller's, where stated)."""
+        from .planning import fewest
+        tail = self._mode_errors(seq, scanner, tissue)
+        return (0, 0.0) if tail is None else fewest(tail, self.path_groups, tol * self.planning_floor(floor)[0])
+
+    def _mode_errors(self, seq, scanner, tissue):
+        """The estimated error of keeping the first ``j`` field modes, for every ``j``; None where there is no field term."""
         from .replay import field_term
-        from .planning import mode_tail, fewest
+        from .planning import mode_tail
         f = field_term(self.susceptibility_field, tissue, scanner)
         if not f.active:
-            return 0, 0.0
+            return None
         if not self.path_groups:
             raise ValueError("this pair has a field term and the layout stores no field modes (C3 path channel)")
         gate = seq.effective_gate if seq.gate is None else seq.gate
@@ -711,8 +719,7 @@ class ColumnarPack:
             gate = gate.copy()
             gate[seq.echo_idx:] = 0.0
         var = np.asarray(self.meta["columnar"]["path_mode_variance"], np.float64).sum(axis=0)
-        tail = mode_tail(gate, seq.dt, self._planning_windows(), self.path_groups[-1], var, f.B0, abs(f.chi_iso) + abs(f.chi_aniso))
-        return fewest(tail, self.path_groups, tol * self.planning_floor(floor)[0])
+        return mode_tail(gate, seq.dt, self._planning_windows(), self.path_groups[-1], var, f.B0, abs(f.chi_iso) + abs(f.chi_aniso))
 
     def _tiers_of(self, tissue):
         contact = tissue is not None and (tissue.rho2 is not None or tissue.rho1 is not None)
@@ -1452,11 +1459,17 @@ class ColumnarPack:
         All selected walkers are held in memory at once, and time and memory grow with their number. More than
         `max_walkers` are refused before any row is read, with the count; None reads any number. Voxels are
         independent: a large pack is read in a loop over its voxels.
+        With a susceptibility the field modes are planned before any is read, from the variances the layout states: the
+        fewest whose estimated error is at most `tol` (0.25 when not stated) of the voxel floor, as `image` plans them.
+        `modes` states the number instead. `read_plan` says how many of how many were read, and the estimated error of
+        the rest. More than 2 GB of them (walkers x modes x channels x 8 bytes) are refused before any row is read, unless
+        `max_walkers` is None. Several poses at once need every mode.
         `strata`, when supplied, labels the selected walkers in the layout's row order, whatever the order asked. Every selected voxel
-        must be served, and a refusal names the affected coordinates. `K`, `modes` and `tol` have the meaning
+        must be served, and a refusal names the affected coordinates. For the bands `K` and `tol` have the meaning
         they have in `ReplayPack.replay_weighted`. The layout may fetch an entire stored band or mode group.
         """
         from ..phantom.partition import whole_cell_grid
+        from .planning import PLAN_TOL, fewest, planned
         from .replay import ReplayPack, _duration, field_envelope_of, field_term
         from .weights.column import CodecRefusal
         from .weights.columnar import ColumnarWeights, ColumnarWeightsRefusal, walker_signals
@@ -1467,6 +1480,8 @@ class ColumnarPack:
         )
         from .weights.reader import WeightsRefusal
 
+        if max_walkers is not None and not (isinstance(max_walkers, (int, float, np.integer, np.floating)) and max_walkers >= 1 and max_walkers % 1 == 0):
+            raise ValueError(f"max_walkers = {max_walkers!r}: a whole number of walkers, or None for any number")
         _check_weighted_certificate(self, floor_max)
         if (self.meta.get("replay_envelope") or {}).get(FLAG) is not True:
             raise CodecRefusal("weights_column_absent", "this replay pack is read at its walked permeability by image()")
@@ -1520,14 +1535,39 @@ class ColumnarPack:
         if field.active and modes is not None and not 0 <= int(modes) <= field_modes:
             raise ValueError(f"modes = {modes} is outside 0 .. {field_modes}, the field modes this pack stores")
         contact, relax = self._tiers_of(plain)
-        view_modes = 0
-        if field.active:
-            view_modes = field_modes if modes is None or all_poses else max(modes, 1)
+        view_modes, left_out, chosen, held_to = 0, 0.0, "planned", {}
+        if field.active and all_poses:
+            view_modes, chosen = field_modes, "full"
+        elif field.active:
+            errors = self._mode_errors(waveform, scanner, plain)
+            if modes is None:
+                floor, why = (self.planning_floor() if self.floor is not None else (floor_max, "floor_max= (the caller's)"))
+                if floor is None:
+                    raise ValueError("plan_needs_voxel_floor: this layout states no voxel floor to plan its field modes on: "
+                                     "state modes= or floor_max=")
+                share = PLAN_TOL if tol is None else float(tol)
+                modes, left_out = fewest(errors, self.path_groups, share * floor)
+                held_to = dict(tol=share, floor=float(floor), floor_source=why)
+            else:
+                left_out, chosen = float(errors[int(modes)]), "explicit"
+            view_modes = max(int(modes), 1)
+        channels = len(self.meta["columnar"]["path_mode_variance"]) if field.active else 0
+        held = int(counts.sum()) * view_modes * channels * 8
+        if max_walkers is not None and held > WEIGHTED_FIELD_BYTES:
+            raise ValueError(f"weighted_read_large: {counts.sum():,} walkers x {view_modes:,} field modes x {channels} channels x 8 "
+                             f"bytes = {held / 1e9:.1f} GB, above {WEIGHTED_FIELD_BYTES / 1e9:.0f} GB, and memory grows to some "
+                             f"three times that. Read fewer voxels at a time with voxels=, or fewer modes with modes=, or "
+                             f"pass max_walkers=None")
         view = self.view(voxels=selected, K=None if all_poses else K, contact=contact, relaxation=relax, modes=view_modes)
         view._plan_for_read(waveform, tissue=plain, scanner=scanner, orientation=orientation, tol=tol, K=K, modes=modes)
         wr = weights._replay_weights(selected, table, duration, probe, outside=outside)
         w, ew, E = walker_signals(view, waveform, tissue=plain, scanner=scanner, orientation=orientation,
                                   tol=tol, K=K, modes=modes)
+        if field.active and not all_poses:              # the view held the planned modes only: the plan says what it left
+            E = planned(np.asarray(E), replace(
+                E.plan, modes=int(modes), modes_stored=int(field_modes), mode_error=left_out, modes_chosen=chosen,
+                mode_variance="stored: header columnar.path_mode_variance (worst case over channels)",
+                cutoff_error=tuple(e - E.plan.mode_error + left_out for e in E.plan.cutoff_error), **held_to))
         read = _weighted_voxel_result(w, ew, E, wr, labels, len(selected), v_budget=v_budget, weights_tol=weights_tol,
                                       strata=strata, complex_signal=complex_signal, outside=outside,
                                       uncertified=uncertified, limit=limit, limit_src=source, line_limit=line_limit,

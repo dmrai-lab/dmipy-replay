@@ -823,15 +823,26 @@ def test_weighted_layout_signal_and_error_match_whole_files(tmp_path, layout, we
         pack.replay_weighted(LIMIT_SEQ, voxels=ijks[0], **opening_sealed)
 
 
-@pytest.mark.parametrize("asked, stored", [(None, 4), (3, 3), (0, 1)])
-def test_a_field_reaches_the_one_call_with_its_modes(tmp_path, monkeypatch, asked, stored):
-    """The layout here holds no field: a declared one of four modes must be asked of the view and of the read, never left out."""
+def a_declared_field(monkeypatch, pack, errors):
+    """The layout here holds no field: declare one of four modes in two groups, the error of keeping ``j`` of them ``errors[j]``."""
     from dmipy_replay.replay import replay as core
 
-    pack = ColumnarPack(certified_layout(tmp_path, 0.9))
+    pack.meta["columnar"]["path_mode_variance"] = [[1.0] * 4] * 12
     monkeypatch.setattr(core, "field_term", lambda *_: core.FieldTerm(B0=3.0, chi_iso=1e-7))
     monkeypatch.setattr(ColumnarPack, "susceptibility_field", "present")
     monkeypatch.setattr(pack, "path_groups", (2, 4), raising=False)
+    monkeypatch.setattr(pack, "_mode_errors", lambda *_: np.array(errors))
+
+
+@pytest.mark.parametrize("asked, tol, stored, how", [(None, None, 2, "planned"), (None, 0.01, 4, "planned"),
+                                                    (3, None, 3, "explicit"), (0, None, 0, "explicit")])
+def test_a_field_is_planned_first_and_reaches_the_one_call(tmp_path, monkeypatch, asked, tol, stored, how):
+    """Only the modes the plan needs are asked of the view, the read takes them all, and the answer says what was left out."""
+    pack = ColumnarPack(certified_layout(tmp_path, 0.9))
+    ijk = voxels(pack)[0][0]
+    real = wcol.walker_signals(pack.view(voxels=[ijk]), LIMIT_SEQ)
+    errors = [share * pack.floor for share in (0.5, 0.3, 0.2, 0.1, 0.0)]
+    a_declared_field(monkeypatch, pack, errors)
     seen = {}
 
     class View:
@@ -844,14 +855,47 @@ def test_a_field_reaches_the_one_call_with_its_modes(tmp_path, monkeypatch, aske
 
     def signals(*_, **kw):
         seen["read"] = kw["modes"]
-        raise InterruptedError
+        return real
     monkeypatch.setattr(pack, "view", view)
     monkeypatch.setattr(wcol, "walker_signals", signals)
-    monkeypatch.setattr(type(pack._columnar_weights), "_replay_weights", lambda *_, **__: None)
-    with pytest.raises(InterruptedError):
-        pack.replay_weighted(LIMIT_SEQ, voxels=voxels(pack)[0][0], tissue=Tissue(kappa_target=1e-5), v_budget=10.0,
-                             weights_tol=0.25, modes=asked)
-    assert seen == dict(held=stored, planned=asked, read=asked)
+    got = pack.replay_weighted(LIMIT_SEQ, voxels=ijk, tissue=Tissue(kappa_target=1e-5), v_budget=10.0, weights_tol=0.25,
+                               modes=asked, tol=tol)
+    assert seen == dict(held=max(stored, 1), planned=stored, read=stored)
+    plan = got.read_plan
+    assert (plan.modes, plan.modes_stored, plan.mode_error, plan.modes_chosen) == (stored, 4, errors[stored], how)
+    assert "path_mode_variance" in plan.mode_variance
+    assert asked is not None or (plan.mode_error <= plan.limit == (tol or 0.25) * pack.floor and "per_voxel" in plan.floor_source)
+
+
+def test_many_field_modes_are_refused_by_their_bytes_before_a_row_is_read(tmp_path, monkeypatch):
+    import dmipy_replay.replay.columnar as columnar
+
+    pack = ColumnarPack(certified_layout(tmp_path, 0.9))
+    n = int(np.diff(pack._columnar_weights.voxel_start)[0])
+    kw = dict(voxels=voxels(pack)[0][0], tissue=Tissue(kappa_target=1e-5), v_budget=10.0, weights_tol=0.25, modes=3)
+    a_declared_field(monkeypatch, pack, [0.0] * 5)
+
+    class ARowWasRead(Exception):
+        pass
+
+    def view(**_):
+        raise ARowWasRead
+    monkeypatch.setattr(pack, "view", view)
+    monkeypatch.setattr(columnar, "WEIGHTED_FIELD_BYTES", n * 3 * 12 * 8)
+    with pytest.raises(ARowWasRead):
+        pack.replay_weighted(LIMIT_SEQ, **kw)
+    monkeypatch.setattr(columnar, "WEIGHTED_FIELD_BYTES", n * 3 * 12 * 8 - 1)
+    with pytest.raises(ValueError, match=rf"^weighted_read_large: {n} walkers x 3 field modes x 12 channels x 8 bytes"):
+        pack.replay_weighted(LIMIT_SEQ, **kw)
+    with pytest.raises(ARowWasRead):
+        pack.replay_weighted(LIMIT_SEQ, max_walkers=None, **kw)
+
+
+@pytest.mark.parametrize("line", ["500000", 0, -3, 2.5, float("nan"), float("inf")])
+def test_a_line_that_is_no_number_of_walkers_is_refused_in_a_sentence(tmp_path, line):
+    pack = ColumnarPack(certified_layout(tmp_path, 0.9))
+    with pytest.raises(ValueError, match="^max_walkers = .*a whole number of walkers, or None"):
+        pack.replay_weighted(LIMIT_SEQ, tissue=Tissue(kappa_target=1e-5), v_budget=10.0, weights_tol=0.25, max_walkers=line)
 
 
 def test_weighted_layout_rejects_empty_voxel_and_missing_column(tmp_path):
