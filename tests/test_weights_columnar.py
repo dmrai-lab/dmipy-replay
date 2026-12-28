@@ -867,6 +867,56 @@ def test_a_field_is_planned_first_and_reaches_the_one_call(tmp_path, monkeypatch
     assert asked is not None or (plan.mode_error <= plan.limit == (tol or 0.25) * pack.floor and "per_voxel" in plan.floor_source)
 
 
+def test_the_modes_are_planned_at_the_whole_susceptibility_and_field(tmp_path, monkeypatch):
+    """The error of what is left out grows as the square of field times susceptibility: held to the planner's own rule at the
+    stated numbers, and to what the call hands on."""
+    from dmipy_replay.replay.planning import mode_tail
+
+    pack = ColumnarPack(certified_layout(tmp_path, 0.9))
+    pack.meta["columnar"]["path_mode_variance"] = [[4.0, 2.0, 1.0, 0.5]] * 12
+    monkeypatch.setattr(ColumnarPack, "susceptibility_field", "present")
+    monkeypatch.setattr(pack, "path_groups", (2, 4), raising=False)
+    tissue = Tissue(kappa_target=1e-5, chi_iso=-1e-7, chi_aniso=1.5e-7)
+    gate = np.array(LIMIT_SEQ.effective_gate if LIMIT_SEQ.gate is None else LIMIT_SEQ.gate, float)
+    assert LIMIT_SEQ.echo_idx == len(gate) - 1                     # nothing after the echo to leave out
+    want = mode_tail(gate, LIMIT_SEQ.dt, pack._planning_windows(), 4, np.array([48.0, 24.0, 12.0, 6.0]), 3.0, 2.5e-7)
+    got = pack._mode_errors(LIMIT_SEQ, 3.0, tissue)
+    assert want[0] > 0
+    np.testing.assert_allclose(got, want, rtol=1e-12)
+    np.testing.assert_allclose(pack._mode_errors(LIMIT_SEQ, 1.5, tissue), want / 4, rtol=1e-12)
+
+    class Asked(Exception):
+        pass
+
+    def asked(waveform, scanner, plain):
+        assert (scanner, plain.chi_iso, plain.chi_aniso) == (3.0, -1e-7, 1.5e-7)
+        raise Asked
+    monkeypatch.setattr(pack, "_mode_errors", asked)
+    with pytest.raises(Asked):
+        pack.replay_weighted(LIMIT_SEQ, voxels=voxels(pack)[0][0], tissue=tissue, scanner=3.0, v_budget=10.0, weights_tol=0.25,
+                             allow_uncertified=True)
+
+
+def test_several_poses_at_once_read_every_mode(tmp_path, monkeypatch):
+    from dmipy_replay.replay.so3 import Distribution
+
+    pack = ColumnarPack(certified_layout(tmp_path, 0.9))
+    a_declared_field(monkeypatch, pack, [1.0, 0.0, 0.0, 0.0, 0.0])
+    seen = {}
+
+    class Held(Exception):
+        pass
+
+    def view(**kw):
+        seen.update(kw)
+        raise Held
+    monkeypatch.setattr(pack, "view", view)
+    with pytest.raises(Held):
+        pack.replay_weighted(LIMIT_SEQ, voxels=voxels(pack)[0][0], tissue=Tissue(kappa_target=1e-5), v_budget=10.0,
+                             weights_tol=0.25, orientation=object.__new__(Distribution), K=1)
+    assert seen["modes"] == 4 and seen["K"] is None
+
+
 def test_many_field_modes_are_refused_by_their_bytes_before_a_row_is_read(tmp_path, monkeypatch):
     import dmipy_replay.replay.columnar as columnar
 

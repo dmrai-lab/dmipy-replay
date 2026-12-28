@@ -1462,7 +1462,7 @@ class ColumnarPack:
         With a susceptibility the field modes are planned before any is read, from the variances the layout states: the
         fewest whose estimated error is at most `tol` (0.25 when not stated) of the voxel floor, as `image` plans them.
         `modes` states the number instead. `read_plan` says how many of how many were read, and the estimated error of
-        the rest. More than 2 GB of them (walkers x modes x channels x 8 bytes) are refused before any row is read, unless
+        the rest (`mode_error`), which stands beside a plan's `floor` and is not in it. More than 2 GB of them (walkers x modes x channels x 8 bytes) are refused before any row is read, unless
         `max_walkers` is None. Several poses at once need every mode.
         `strata`, when supplied, labels the selected walkers in the layout's row order, whatever the order asked. Every selected voxel
         must be served, and a refusal names the affected coordinates. For the bands `K` and `tol` have the meaning
