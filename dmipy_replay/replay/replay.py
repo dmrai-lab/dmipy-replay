@@ -826,7 +826,9 @@ class ReplayPack:
     def _block_ends(self, T_w):
         """The block ends of a window of ``T_w`` seconds from its opening instant, ``(n,)`` s: where a reader samples
         the stored functions on the walk's own block (``walk_params.block.h``)."""
-        return np.arange(int(round(float(T_w) / self.dt)) + 1) * self.dt
+        ends = np.arange(int(round(float(T_w) / self.dt)) + 1) * self.dt
+        ends[-1] = T_w
+        return ends
 
     def _assert_windows_reach(self, T_acq):
         """Refuse, by name, an acquisition of duration ``T_acq`` (s, from the walk's start) that needs a window
@@ -1297,11 +1299,12 @@ class ReplayPack:
 
     def positions(self):
         """Every walker's position at the walk's block ends, ``(n_walkers, n_t, 3)`` float64: the stored function (the
-        exact endpoints and the bands of each window) evaluated there, the windows joined on their shared instant --
+        exact endpoints and the smoothed interior of each window) evaluated there, the windows joined on their shared instant --
         what the vector-Bloch route propagates through. A reader's sampling, never a stored form."""
         from .compression import positions_at, require_position_method
         require_position_method(self.method)
-        parts = [positions_at(w.arrays, dict(T=T_w), self._block_ends(T_w)) for w, _, T_w in self._windows()]
+        parts = [positions_at(w.arrays, dict(T=T_w), self._block_ends(T_w), smoothed=True)
+                 for w, _, T_w in self._windows()]
         return np.concatenate([p if j == 0 else p[:, 1:] for j, p in enumerate(parts)], axis=1)
 
     def _by_pool(self, values, what):
@@ -2104,7 +2107,7 @@ class ReplayPack:
             k0 = int(round(t0 / dt))
             ends = self._block_ends(T_s)
             n_s = ends.shape[0]
-            pos = positions_at(seg.arrays, dict(T=T_s), ends)
+            pos = positions_at(seg.arrays, dict(T=T_s), ends, smoothed=True)
             local = [e - k0 for e in echoes if (k0 < e <= k0 + n_s - 1) or (k0 == 0 and e == 0)]
             kw = dict(weights=P["ew"] / P["norm"], t0=t0, M_init=M, return_state=True,
                       echo_steps=(local or None), echo_per_walker=bool(per_walker and local))
@@ -2121,9 +2124,9 @@ class ReplayPack:
                     kw.update(bound_frac=f_bound, T2_bound=float(T2_b), T1_bound=float(T1_b),
                               off_resonance_bound=float(delta_omega_b) / (2.0 * np.pi))
             if surface is not None:
-                meta = dict(ch.get("boundary_local_time") or {})
+                meta = dict(ch["boundary_local_time"], T=T_s)
                 meta.setdefault("K", _cx_bands_K(seg.arrays, meta))
-                B = local_time_at(seg.arrays, meta, ends)
+                B = local_time_at(seg.arrays, meta, ends, smoothed=True)
                 kw.update(dlog_boundary_unit=np.diff(B, axis=1, prepend=B[:, :1]), **surface)
             extra = None
             if P["B0"] is not None:
@@ -2917,7 +2920,7 @@ class ReplayPack:
     def contact(self):
         """The C2 channel read on the walk's block ends, ``(n_walkers, n_t)``: the wall contact (at ``rho2 / D = 1``)
         each block accrued, the first entry 0 (the walk's start ends no block). Each window's cumulative local time is
-        its stored function -- the exact endpoints and the bands -- evaluated at the window's block ends
+        its stored function (the exact endpoints and the smoothed interior) evaluated at the window's block ends
         (:func:`~dmipy_replay.replay.compression.local_time_at`), and the windows are joined on their shared instant. Its
         ``cumsum`` along the block ends is the boundary local time ``L(t)`` a surface relaxivity weights, ``S(t) =
         <exp((rho2/D) L(t))>``. ``None`` when the pack carries no C2 channel."""
@@ -2928,7 +2931,7 @@ class ReplayPack:
         parts = []
         for j, (w, _, T_w) in enumerate(self._windows()):
             m = dict(cm, T=T_w); m.setdefault("K", _cx_bands_K(w.arrays, m))
-            B = local_time_at(w.arrays, m, self._block_ends(T_w))
+            B = local_time_at(w.arrays, m, self._block_ends(T_w), smoothed=True)
             ell = np.diff(B, axis=1, prepend=B[:, :1])
             parts.append(ell if j == 0 else ell[:, 1:])
         return np.concatenate(parts, axis=1).astype(np.float32)

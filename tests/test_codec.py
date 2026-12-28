@@ -376,3 +376,27 @@ def test_an_embedded_coded_pack_carries_the_fixed_width_container(tmp_path):
     for k, t in fixed.arrays.items():
         assert np.array_equal(tensors[f"substrate0/{k}"], np.asarray(t)), k
     assert not any("codec" in r for r in subs[0]["pack_meta"]["compression"]["container"])
+
+
+@pytest.mark.parametrize("channel", ["position", "local_time"])
+def test_window_interior_requires_smoothed_bridge(channel):
+    T = 2.0
+    if channel == "position":
+        read = cx.positions_at
+        arrays = {f"pos_{axis}": np.array([[0.0, 0.0, 0.0], [1.0, 2.0, 0.5]]) for axis in "xyz"}
+        expected = np.array([[[1.0] * 3, [3.0] * 3]])
+        middle = np.array([[[2.5] * 3]])
+    else:
+        read = cx.local_time_at
+        arrays = {"blt_start": np.array([0.0, -1.0]), "blt_endpoint": np.array([-1.0, -3.0]),
+                  "blt_bridge_dst": np.array([[0.0], [0.5]])}
+        expected = np.array([[-1.0, -3.0]])
+        middle = np.array([[-1.5]])
+    meta = {"T": T}
+    walkers = slice(1, 2)
+    np.testing.assert_array_equal(read(arrays, meta, [0.0, T], walkers), expected)
+    with pytest.raises(ValueError, match=rf"{read.__name__}: an interior instant requires smoothed=True"):
+        read(arrays, meta, [0.0, T / 2, T], walkers)
+    result = read(arrays, meta, [T, T / 2, 0.0], walkers, smoothed=True)
+    np.testing.assert_array_equal(result[:, [2, 0]], expected)
+    np.testing.assert_array_equal(result[:, 1:2], middle)
