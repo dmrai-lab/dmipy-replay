@@ -207,12 +207,15 @@ def study_signals(pack, study, *, estimator="auto"):
     signal = np.empty((len(study), study.protocol.n_meas))
     se = np.empty_like(signal)
     cutoff_error = np.empty_like(signal)
+    unstored_phase_error = np.empty_like(signal)
     plans, estimators = [], []
     for k, (tissue, scanner) in enumerate(pairs):
         parts = [pack.replay(a.waveform, tissue=tissue, scanner=scanner, orientation=a.orientation,
                              estimator=estimator) for a in study.protocol]
         for sl, part in zip(study.protocol.slices, parts):
             signal[k, sl], se[k, sl], cutoff_error[k, sl] = part, part.se, part.cutoff_error
+            unstored_phase_error[k, sl] = part.unstored_phase_error
         plans.append(tuple(part.plan for part in parts))
         estimators.append(tuple(part.estimator for part in parts))
-    return planned(signal, tuple(plans), estimator=tuple(estimators), se=se, cutoff_error=cutoff_error)
+    return planned(signal, tuple(plans), estimator=tuple(estimators), se=se, cutoff_error=cutoff_error,
+                   unstored_phase_error=unstored_phase_error)

@@ -450,23 +450,54 @@ def bridge_at(C, times, T):
     return out
 
 
-def positions_at(arrays, meta, times, walkers=None):
-    """Every walker's position at the instants ``times`` (s from the window's start) of a window of ``meta["T"]``
-    seconds, ``(n_w, n, 3)`` float64, from the stored endpoints and bands (of the slice ``walkers`` when given)."""
-    C = read_position_coeffs(arrays, dtype=np.float64)
-    return bridge_at(C if walkers is None else C[walkers], times, float(meta["T"]))
+def _interior_times(times, T, smoothed, name):
+    times = np.asarray(times, np.float64).reshape(-1)
+    if np.any(~((times >= 0.0) & (times <= T))):
+        raise ValueError(f"{name}: times must be within the window [0, {T}] s")
+    interior = (times > 0.0) & (times < T)
+    if not smoothed and interior.any():
+        raise ValueError(f"{name}: an interior instant requires smoothed=True to read the stored bridge")
+    return times, interior
 
 
-def local_time_at(arrays, meta, times, walkers=None):
-    """The cumulative boundary local time ``B(t)`` (at ``rho2 / D = 1``, non-positive) of every walker at the instants
-    ``times`` (s from the window's start), ``(n_w, n)`` float64, from the contact channel's exact endpoints and its
-    bands (:func:`bridge_bands`; of the slice ``walkers`` when given). The contact over an interval is the
-    difference of two of these."""
+def positions_at(arrays, meta, times, walkers=None, *, smoothed=False):
+    """Read positions at seconds from the window start, as (n_w, n, 3) float64.
+
+    The stored endpoints at 0 and meta["T"] are exact. Interior instants require smoothed=True
+    and return the truncated bridge, an approximation of the walk. Walkers selects the rows.
+    """
+    T = float(meta["T"])
+    times, interior = _interior_times(times, T, smoothed, "positions_at")
+    C = read_position_coeffs(arrays, dtype=np.float64, bands=None if interior.any() else 0)
+    if walkers is not None:
+        C = C[walkers]
+    out = np.empty((C.shape[0], times.size, C.shape[2]))
+    out[:, times == 0.0] = C[:, None, 0]
+    out[:, times == T] = C[:, None, 0] + C[:, None, 1]
+    if interior.any():
+        out[:, interior] = bridge_at(C, times[interior], T)
+    return out
+
+
+def local_time_at(arrays, meta, times, walkers=None, *, smoothed=False):
+    """Read cumulative boundary local time at seconds from the window start, as (n_w, n) float64.
+
+    The stored values at 0 and meta["T"] are exact. Interior instants require smoothed=True
+    and return the truncated contact bridge, an approximation of the walk's cumulative local time.
+    Walkers selects the rows. The difference gives the contact over an interval at rho2 / D = 1.
+    """
+    T = float(meta["T"])
+    times, interior = _interior_times(times, T, smoothed, "local_time_at")
     sl = slice(None) if walkers is None else walkers
-    a = np.asarray(arrays["blt_start"], np.float64)[sl]
-    e = np.asarray(arrays["blt_endpoint"], np.float64)[sl]
-    vec = np.concatenate([a[:, None], (e - a)[:, None], bridge_bands(arrays, meta)[sl]], axis=1)
-    return bridge_at(vec, times, float(meta["T"]))
+    a = np.asarray(arrays["blt_start"], np.float64)[sl, None]
+    e = np.asarray(arrays["blt_endpoint"], np.float64)[sl, None]
+    out = np.empty((a.shape[0], times.size))
+    out[:, times == 0.0] = a
+    out[:, times == T] = e
+    if interior.any():
+        vec = np.concatenate([a, e - a, bridge_bands(arrays, meta)[sl]], axis=1)
+        out[:, interior] = bridge_at(vec, times[interior], T)
+    return out
 
 
 def has_c2(arrays):

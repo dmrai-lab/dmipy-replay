@@ -429,3 +429,25 @@ def test_the_columnar_plan_names_a_spent_cap_the_same_way(tmp_path):
     assert lay.truncation_budget["budget"] == 0.0
     with pytest.raises(ValueError, match=r"they exhaust the cap and leave zero allowance for truncation error"):
         lay.plan(seqs(dr)["pgse_short"])
+
+
+def test_replay_reports_the_unstored_phase_of_each_measurement(contact_pack):
+    # The fixture has a 2 um radius. Spatial similarity gives a 5 um cylinder.
+    pack = dr.read_rpk(contact_pack.source, allow_uncertified=True).at_length_scale(2.5)
+    waveform = dr.ogse([[1, 0, 0]] * 3, [100.0, 4000.0, 100.0], 0.010,
+                       shape="cosine", gradient_strengths=[0.02, 0.30, 0.03], slew_rate=np.inf, n_t=1600)
+
+    result = pack.replay(waveform, estimator="naive")
+    phase = result.unstored_phase_error
+    assert phase.shape == result.se.shape == result.shape
+    assert np.all(phase[[0, 2]] < 1e-5)
+    assert phase[1] >= 0.0012
+    assert result.se[1] < phase[1] / 10
+    expected = [pack.waveform_band(waveform.select([row]))[2] for row in range(waveform.n_meas)]
+    np.testing.assert_allclose(phase, expected, rtol=1e-8, atol=1e-14)
+    np.testing.assert_array_equal(result[[2, 0]].unstored_phase_error, phase[[2, 0]])
+
+    from dmipy_replay.acquisition.scanner_sequence import Protocol
+
+    split = Protocol([waveform.select([1]), waveform.select([2, 0])], rows=([1], [2, 0]))
+    np.testing.assert_allclose(pack.replay(split, estimator="naive").unstored_phase_error, phase)

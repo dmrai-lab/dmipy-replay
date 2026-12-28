@@ -410,7 +410,10 @@ class RemotePack:
         S = view.replay(waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
                         complex_signal=complex_signal, K=plan.K, modes=(plan.modes if field else None),
                         estimator=estimator, axial_diffusion=axial_diffusion)
-        return planned(S, plan, estimator=S.estimator, se=S.se)
+        phase_error = S.unstored_phase_error
+        if view.K != self.K:
+            phase_error = self._skeleton._at_tissue(tissue)._unstored_phase_error(waveform)
+        return planned(S, plan, estimator=S.estimator, se=S.se, unstored_phase_error=phase_error)
 
     # ---- the weight column
     def _reference_loader(self):
