@@ -49,6 +49,7 @@ def pathway_weight(sequence):
         if rf and rf[-1].t_s > end + tol:
             rf = RFSchedule(e for e in rf if e.t_s <= end + tol)
             stimulated = rf.mixing_time[1]
+    RFSchedule(rf).refuse_pathway_sum()
     if stimulated:
         flips = {}
         for e in rf:

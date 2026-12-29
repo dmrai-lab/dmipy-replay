@@ -656,11 +656,13 @@ class RFEvent:
 
 
 #: a labelled pulse is what its label says, whatever its flip -- a stimulated echo's store may be 60 degrees
-_ROLE_OF_LABEL = {"Mz→Mxy": "excite", "excitation": "excite", "store": "store", "recall": "recall",
+_ROLE_OF_LABEL = {"Mz→Mxy": "excite", "excite": "excite", "excitation": "excite", "store": "store", "recall": "recall",
                   "refocus": "refocus", "refocusing": "refocus", "spoiled_read": "excite"}
 _SPOILED_EXCITATION = "spoiled_excitation"
 _SPOILED_READ = "spoiled_read"          # the measured excitation closing a VFA spoiled train
 _LONGITUDINAL_PREPARATIONS = {"inversion", "saturation", _SPOILED_EXCITATION}
+_STEADY_STATE = "bssfp"                  # every pulse of a balanced train
+_KNOWN_LABELS = frozenset(_ROLE_OF_LABEL) | _LONGITUDINAL_PREPARATIONS | {_STEADY_STATE}
 
 
 def role_of(event):
@@ -833,6 +835,37 @@ class RFSchedule(tuple):
                     echoes.append(max(t, t_ref))
                 roles.append((e, "refocus"))
         return roles, TM, stores, echoes
+
+    def refuse_unknown_roles(self):
+        """Raise ``rf_role_unknown`` for a pulse whose role in the sequence is not stated: a label this module does
+        not know, or no label and a flip other than 90 or 180 degrees. Whether the gradient leaves a net winding across
+        the voxel follows from the roles, so a guessed role is a guessed signal."""
+        for e in self:
+            if e.flip_deg == 0.0 or e.label in _KNOWN_LABELS:
+                continue
+            if e.label:
+                what = f"has the unknown label {e.label!r}"
+            elif int(round(e.flip_deg)) not in (90, 180):
+                what = "has no label, and only 90 and 180 degrees are read without one"
+            else:
+                continue
+            raise ValueError(f"rf_role_unknown: the {e.flip_deg:g} degree pulse at {e.t_s * 1e3:g} ms {what}. State its role as "
+                             "RFEvent(t_s, flip_deg, label). Known are 'Mz→Mxy', 'excite' and 'excitation' (an excitation, also "
+                             "every pulse of a steady-state train), 'refocus' and 'refocusing', 'store', 'recall', "
+                             "'inversion', 'saturation', and the builders' own 'spoiled_excitation', 'spoiled_read' and 'bssfp'")
+
+    def refuse_pathway_sum(self):
+        """Raise for a schedule whose readout is not the one coherence pathway a phase integral follows: ``rf_role_unknown``
+        (:meth:`refuse_unknown_roles`), or ``rf_pathway_sum`` for a pulse the coherence bookkeeping cannot follow, such
+        as a second excitation while the magnetisation is transverse."""
+        self.refuse_unknown_roles()
+        followed = {id(e) for e, _ in self._roles()[0]}
+        for e in self:
+            if id(e) in followed or e.flip_deg == 0.0 or e.label in _LONGITUDINAL_PREPARATIONS:
+                continue
+            raise ValueError(f"rf_pathway_sum: the {e.flip_deg:g} degree pulse {e.label!r} at {e.t_s * 1e3:g} ms splits the "
+                             "magnetisation, so the readout is a sum over coherence pathways and not one phase per walker. "
+                             "Use replay_bloch, which plays every pulse")
 
     def transverse_gate(self, n_t, dt):
         """The transverse gate of the schedule's PHASE on an ``n_t``-sample grid of ``dt``: 1 while the
