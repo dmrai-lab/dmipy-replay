@@ -499,6 +499,19 @@ class ScannerSequence:
         q_echo, qmax = self._moment_at_readout(self.G_eff)
         return bool(np.any(np.max(np.abs(q_echo), axis=1) > REFOCUS_ATOL * qmax + self._imposed_sample))
 
+    def wound_between_pulses(self, rf):
+        """``(n_meas, n_pulses + 1, 3)`` in rad/m: the winding the played gradient leaves over each interval between the pulses
+        of ``rf``, from the start to the first pulse and from the last one to the readout included. A train that keeps several
+        coherence pathways is wound by each of them, whatever they add up to at the readout. Zero where the grid cannot tell
+        the interval's moment from zero (as :attr:`unbalanced` reads it)."""
+        G, end = np.asarray(self.G, dtype=np.float64), self.echo_idx
+        q = np.concatenate([np.zeros_like(G[:, :1]), np.cumsum(G[:, :end] * self.dt, axis=1)], axis=1)
+        at = np.clip([0.0, *(e.t_s / self.dt for e in rf), end], 0.0, end)
+        low = np.minimum(at.astype(int), max(end - 1, 0))
+        moment = np.diff(q[:, low] + (at - low)[None, :, None] * (q[:, np.minimum(low + 1, end)] - q[:, low]), axis=1)
+        floor = REFOCUS_ATOL * np.max(np.abs(q), axis=(1, 2)) + self._imposed_sample
+        return GAMMA * np.where(np.abs(moment) > floor[:, None, None], moment, 0.0)
+
     @property
     def voxel_declared(self):
         """Whether the voxel-scale winding is carried outside the contraction -- a declared ``crusher``, or
@@ -527,16 +540,20 @@ class ScannerSequence:
         if self.voxel_declared or not self.unbalanced:
             return np.ones(self.n_meas)
         k = self.net_moment
+        self._require_voxel(k, "the effective gradient leaves a net moment at the readout")
+        L = np.asarray(self.prescription.voxel_size_m, dtype=np.float64)
+        return np.prod(np.sinc(k * L[None, :] / (2.0 * np.pi)), axis=1)
+
+    def _require_voxel(self, k, what):
+        """Raise where the winding ``k`` (rad/m) needs the voxel's extent and none is stated; ``what`` says where it stands."""
         if self.prescription is None:
             k_max = float(np.abs(k).max())
             raise ValueError(
-                f"the effective gradient leaves a net moment at the readout ({k_max:.3g} rad/m, "
+                f"{what} ({k_max:.3g} rad/m, "
                 f"{k_max * 1e-3 / (2.0 * np.pi):.2f} turns per millimetre) and no voxel size is declared. A pack's "
                 f"substrate is microns across and cannot wind that geometrically; the voxel can, and the voxel's "
                 f"signal is the substrate's times its average of exp(i k . r), which needs the voxel's extent. "
                 f"Give with_prescription(Prescription(voxel_size_m=..., matrix=...)), or balance the encoding")
-        L = np.asarray(self.prescription.voxel_size_m, dtype=np.float64)
-        return np.prod(np.sinc(k * L[None, :] / (2.0 * np.pi)), axis=1)
 
     # ── validity ───────────────────────────────────────────────────────────────────────────────────
     def validate(self):

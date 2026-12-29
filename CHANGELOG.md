@@ -22,6 +22,10 @@ the project follows [Semantic Versioning](https://semver.org/).
 - Orbit and orientation-distribution reads take `axial_diffusion="free"`: the motion along a sealed straight fibre is read as free diffusion in continuous time inside the angle average, replacing the walk's own axial motion, so no step law is asked of the header.
 - The default CPU thread cap only lowers: with no argument and no `DMIPY_REPLAY_CPU_THREADS`, each BLAS pool and torch keeps the smaller of the default and the threads it has now, so `OMP_NUM_THREADS=1` stays at one thread through the first read; an explicit count, by argument or by the variable, holds up or down.
 
+### Fixed
+
+- `replay_bloch` places the walkers in the voxel for a train of pulses whenever the gradient leaves a moment between two of its pulses, also when the lobes cancel at the readout. A steady-state train whose gradient changes sign from period to period came back as if the voxel were one point: 0.0150 for 0.0004 with 40 pulses of 60 degrees. Without a stated voxel size such a read is refused. A balanced train, a spin echo and a stimulated echo read as before.
+
 ### Upgrading from 0.3.5
 
 If you replay saved packs, check composite RF pulses, echo times and the estimator before comparing saved signals.

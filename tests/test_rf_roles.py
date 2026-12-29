@@ -35,6 +35,24 @@ def _train(flip, label):
     return [(k, flip, label) for k in range(PERIODS)]
 
 
+def _alternating(pack, first, **kw):
+    """Four lobes of alternating sign, no net moment at the readout, a pulse before each: the first period plays none."""
+    seq = _sequence(pack, _train(60, EXCITE), **kw)
+    lobe = np.abs(seq.G[:, :N])
+    return replace(seq, G=np.concatenate([0 * lobe, *(first * (-1) ** k * lobe for k in range(4)), seq.G[:, -1:]], axis=1))
+
+
+def _spread_over_the_voxel(first, turns, n=100_000):
+    """The same train on molecules at rest, evenly over the voxel (hard pulses about x, no relaxation): this test's own."""
+    phase = 2 * np.pi * turns * (np.arange(n) + 0.5) / n
+    x, y, z = np.zeros(n), np.zeros(n), np.ones(n)
+    c, s = np.cos(np.pi / 3), np.sin(np.pi / 3)
+    for sign in (0, first, -first, first, -first):
+        y, z = y * c - z * s, y * s + z * c
+        x, y = x * np.cos(sign * phase) - y * np.sin(sign * phase), x * np.sin(sign * phase) + y * np.cos(sign * phase)
+    return abs(np.mean(x + 1j * y))
+
+
 PHASE_ROUTES = {
     "replay": lambda pack, seq: pack.replay(seq),
     "naive": lambda pack, seq: pack.replay(seq, estimator="naive"),
@@ -73,6 +91,56 @@ def test_the_bloch_route_refuses_a_pulse_without_a_role_and_plays_it_with_one(pa
         pack.replay_bloch(_sequence(pack, _train(60, label)))
     stated = _sequence(pack, _train(60, EXCITE))
     assert stated.unbalanced and np.isfinite(pack.replay_bloch(stated)).all()
+
+
+@pytest.mark.parametrize("first", [1, -1])
+def test_a_train_whose_lobes_cancel_at_the_readout_is_still_wound_across_the_voxel(pack, first):
+    seq = _alternating(pack, first)
+    assert not seq.unbalanced
+    each = pack.replay_bloch(seq, per_walker=True, complex_signal=True)
+    exact, at_one_place = _spread_over_the_voxel(first, 2.0), _spread_over_the_voxel(first, 0.0)
+    scatter = np.std(each) / np.sqrt(len(each))
+    assert abs(at_one_place - exact) > 10 * scatter, "the test must tell the two apart"
+    assert abs(abs(each.mean()) - exact) < 4 * scatter
+    np.testing.assert_allclose(pack.replay_bloch(_alternating(pack, first, voxel_scale="declared")), at_one_place, rtol=1e-3)
+
+
+def test_a_wound_train_without_a_voxel_size_is_refused_and_a_balanced_one_is_not_moved(pack):
+    seq = replace(_alternating(pack, 1), prescription=None)
+    with pytest.raises(ValueError, match="between two pulses of a train .* no voxel size is declared"):
+        pack.replay_bloch(seq)
+    pack.replay_bloch(replace(seq, voxel_scale="declared"))
+    shares = np.r_[0.1, 0.2, 0.3, 0.4, -0.4, -0.3, -0.2, -0.1][None, :, None]    # a period without a moment, but for the rounding
+    balanced = replace(seq, G=np.concatenate([shares * seq.G[:, N:N + 1]] * PERIODS + [seq.G[:, -1:]], axis=1))
+    assert not np.any(balanced.wound_between_pulses(balanced.rf))
+    np.testing.assert_array_equal(pack.replay_bloch(balanced, complex_signal=True),
+                                  pack.replay_bloch(replace(balanced, voxel_scale="declared"), complex_signal=True))
+
+
+@pytest.mark.parametrize("pulses", [[(0, 90, EXCITE), (2.5, 120, "refocus")], [(0, 90, EXCITE), (1, 60, "store"), (3, 60, "recall")]])
+def test_one_pathway_whose_lobes_refocus_is_not_moved(pack, pulses):
+    """Its unwanted pathways need a declared crusher, as before."""
+    seq = _sequence(pack, pulses)
+    G = np.zeros_like(seq.G)
+    again = 3 * N + 2
+    G[:, 2:4] = G[:, again:again + 2] = seq.G[:, :1]
+    seq = replace(seq, G=G)
+    assert not seq.unbalanced and np.any(seq.wound_between_pulses(seq.rf))
+    np.testing.assert_array_equal(pack.replay_bloch(seq, complex_signal=True),
+                                  pack.replay_bloch(replace(seq, voxel_scale="declared"), complex_signal=True))
+
+
+def test_the_played_gradient_winds_a_stored_period_too(pack):
+    seq = _sequence(pack, _train(90, ""))
+    assert seq.rf.splitting_pulse is None and not np.all(np.any(seq.G_eff[0, :-1].reshape(PERIODS, N, 3), axis=(1, 2)))
+    assert np.all(seq.wound_between_pulses(seq.rf)[0, 1:, 0])
+
+
+def test_the_moment_between_pulses_that_fall_inside_a_step(pack):
+    seq = _alternating(pack, 1)
+    rf = RFSchedule(RFEvent((k * N + 2.25) * seq.dt, 60, EXCITE) for k in range(1, 5))
+    step = GAMMA * float(seq.G[0, N, 0]) * seq.dt
+    np.testing.assert_allclose(seq.wound_between_pulses(rf)[0, :, 0] / step, [2.25, -0.5, 0.5, -0.5, -1.75], rtol=1e-6)
 
 
 def test_a_role_that_decides_nothing_is_not_asked_for(pack):
