@@ -1985,7 +1985,8 @@ class ReplayPack:
         unweighted, instead of the ensemble mean (single-readout sequences).
 
         A sequence's ``crusher`` is applied here (dmipy-sim#305), and so is the voxel itself for an encoding
-        that leaves a net moment at the readout (dmipy-sim#375): each walker is placed at its own drawn
+        that leaves a net moment at the readout (dmipy-sim#375), or for a train of pulses with a moment between any two of
+        them, though the lobes cancel at the readout: each walker is placed at its own drawn
         offset in the prescribed voxel, which is what a played spoiler winds across; a declared ``crusher`` is
         for a winding the waveform does not play in ``G``. The declared one is the voxel-scale spoiler, which a
         micron cell cannot produce geometrically -- a gradient cannot wind much beyond 2 pi across it -- so it
@@ -2099,7 +2100,14 @@ class ReplayPack:
                 per_block_all = np.asarray(gate_weights(rate / P["dt_wf"], P["dt_wf"], n_t, dt), np.float64).reshape(-1, n_t)[0] * dt
                 u = np.random.default_rng(int(crusher_seed)).permutation((np.arange(n_w) + 0.5) / n_w)
         r_v = None
-        if waveform.unbalanced and not waveform.voxel_declared:
+        wound = waveform.unbalanced
+        if not wound and rf.splitting_pulse is not None and not waveform.voxel_declared:
+            # a train is a sum over pathways: one whose lobes cancel at the readout is still wound between its pulses
+            between = waveform.wound_between_pulses(rf)
+            wound = bool(np.any(between))
+            if wound:
+                waveform._require_voxel(between, "the gradient leaves a moment between two pulses of a train")
+        if wound and not waveform.voxel_declared:
             # dmipy-sim#375: an encoding that leaves a net moment at the readout winds across the VOXEL, and a
             # micron-scale substrate cannot. Each walker is put at its own drawn place in the voxel -- the walk
             # translated by r_v, which adds exactly gamma int G . r_v dt to its phase, per measurement, with the

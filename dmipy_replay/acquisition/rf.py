@@ -854,15 +854,22 @@ class RFSchedule(tuple):
                              "every pulse of a steady-state train), 'refocus' and 'refocusing', 'store', 'recall', "
                              "'inversion', 'saturation', and the builders' own 'spoiled_excitation', 'spoiled_read' and 'bssfp'")
 
-    def refuse_pathway_sum(self):
-        """Raise for a schedule whose readout is not the one coherence pathway a phase integral follows: ``rf_role_unknown``
-        (:meth:`refuse_unknown_roles`), or ``rf_pathway_sum`` for a pulse the coherence bookkeeping cannot follow, such
-        as a second excitation while the magnetisation is transverse."""
-        self.refuse_unknown_roles()
+    @property
+    def splitting_pulse(self):
+        """The first pulse the coherence bookkeeping cannot follow, such as a second excitation while the magnetisation is
+        transverse, or ``None`` where the readout is one coherence pathway."""
         followed = {id(e) for e, _ in self._roles()[0]}
         for e in self:
-            if id(e) in followed or e.flip_deg == 0.0 or e.label in _LONGITUDINAL_PREPARATIONS:
-                continue
+            if id(e) not in followed and e.flip_deg != 0.0 and e.label not in _LONGITUDINAL_PREPARATIONS:
+                return e
+        return None
+
+    def refuse_pathway_sum(self):
+        """Raise for a schedule whose readout is not the one coherence pathway a phase integral follows: ``rf_role_unknown``
+        (:meth:`refuse_unknown_roles`), or ``rf_pathway_sum`` for a :attr:`splitting_pulse`."""
+        self.refuse_unknown_roles()
+        e = self.splitting_pulse
+        if e is not None:
             raise ValueError(f"rf_pathway_sum: the {e.flip_deg:g} degree pulse {e.label!r} at {e.t_s * 1e3:g} ms splits the "
                              "magnetisation, so the readout is a sum over coherence pathways and not one phase per walker. "
                              "Use replay_bloch, which plays every pulse")
