@@ -2028,6 +2028,8 @@ class ReplayPack:
         end = _duration(waveform)
         tol = min(1e-12, 1e-6 * float(waveform.dt))
         rf = RFSchedule(e for e in waveform.rf if e.window[0] <= end + tol)
+        if not waveform.voxel_declared and np.any(waveform.G):       # the voxel's winding is judged from the roles
+            rf.refuse_unknown_roles()
         ch, dt = P["ch"], P["dt"]
         n_t = int(self.n_t)
         # A finite pulse can start before readout with its centre outside the propagated interval.
