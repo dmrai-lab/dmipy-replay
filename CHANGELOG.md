@@ -21,6 +21,7 @@ the project follows [Semantic Versioning](https://semver.org/).
 - A pack may store the ordinary position bands beside the column (the column is the default, the bands are stored when asked for): an idealised sequence reads the column, a finite gradient the bands exactly as in the same pack without the column, the result's plan names the source that answered, and every view moves both halves together.
 - Orbit and orientation-distribution reads take `axial_diffusion="free"`: the motion along a sealed straight fibre is read as free diffusion in continuous time inside the angle average, replacing the walk's own axial motion, so no step law is asked of the header.
 - The default CPU thread cap only lowers: with no argument and no `DMIPY_REPLAY_CPU_THREADS`, each BLAS pool and torch keeps the smaller of the default and the threads it has now, so `OMP_NUM_THREADS=1` stays at one thread through the first read; an explicit count, by argument or by the variable, holds up or down.
+- Reading the places or the contact of the walkers at many instants, as `replay_bloch` does for a finite pulse, takes one matrix product for all bands in place of a sum over them: 12 to 25 times faster on one thread for 256 bands (1,000 walkers at 8,000 instants: 24 s to 2 s). Places move by 2e-20 m at most.
 
 ### Fixed
 

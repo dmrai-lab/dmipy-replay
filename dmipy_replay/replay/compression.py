@@ -446,7 +446,9 @@ def bridge_at(C, times, T):
     tail = (1,) * (C.ndim - 2)
     out = C[:, None, 0] + C[:, None, 1] * tau.reshape((1, -1) + tail)
     if C.shape[1] > 2:
-        out = out + np.einsum("wk...,kn->wn...", C[:, 2:], S)
+        # one matrix product over every walker and axis
+        series = np.moveaxis(C[:, 2:], 1, -1)
+        out += np.moveaxis((series.reshape(-1, S.shape[0]) @ S).reshape(*series.shape[:-1], S.shape[1]), -1, 1)
     return out
 
 

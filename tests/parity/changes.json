@@ -555,6 +555,27 @@
    "reason": "The default reads every stored band; the reference left out the bands within a quarter of the pack's floor, and this call takes no tolerance.",
    "version": "unreleased",
    "atol": 0.0014
+  },
+  {
+   "group": "g08_phantom",
+   "key": "frames/replay_bloch/1",
+   "reason": "The walkers' places come from one matrix product in place of a sum over the bands; the signal moves in its last bits.",
+   "version": "unreleased",
+   "atol": 1e-15
+  },
+  {
+   "group": "g10_jax_twins",
+   "key": "replay_bloch/numpy",
+   "reason": "The walkers' places come from one matrix product in place of a sum over the bands; the signal moves in its last bits.",
+   "version": "unreleased",
+   "atol": 1e-15
+  },
+  {
+   "group": "g10_jax_twins",
+   "key": "replay_bloch/jax",
+   "reason": "The walkers' places come from one matrix product in place of a sum over the bands; the signal moves in its last bits.",
+   "version": "unreleased",
+   "atol": 1e-15
   }
  ]
 }
