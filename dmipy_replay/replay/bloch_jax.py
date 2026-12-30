@@ -76,6 +76,11 @@ def replay_bloch_jax(trajectory, h, G, dt_wf, rf_events, *,
     return (M_all, out) if return_state else out
 
 
+#: The most turns of one piece written out one after another. A finite pulse that began before the window being read puts all its
+#: earlier turns into the first piece (30 in one test); written out, 16 of them took XLA two minutes and 30 had no end.
+_WRITTEN_OUT = 4
+
+
 @functools.lru_cache(maxsize=None)
 def _bloch_scan_batch():
     """The jitted batch of measurements of :func:`replay_bloch_jax` (below), built once per process: module state, so
@@ -104,8 +109,11 @@ def _bloch_scan_batch():
 
             def step(M, x):
                 fl, ax, dphi_t, e2, e1, sf, r1 = x
-                for j in range(n_ev):
-                    M = _rf_increment(M, fl[j] * b1, ax[j], xp=jnp)
+                if n_ev <= _WRITTEN_OUT:
+                    for j in range(n_ev):
+                        M = _rf_increment(M, fl[j] * b1, ax[j], xp=jnp)
+                else:                                              # written out, the compile time grows ninefold for every two turns
+                    M = jax.lax.scan(lambda M, turn: (_rf_increment(M, turn[0] * b1, turn[1], xp=jnp), None), M, (fl, ax))[0]
                 c, s = jnp.cos(dphi_t), jnp.sin(dphi_t)
                 Mx = (c * M[0] - s * M[1]) * sf * e2
                 My = (s * M[0] + c * M[1]) * sf * e2
