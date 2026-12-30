@@ -37,7 +37,7 @@ import functools
 import json
 import warnings
 
-from dataclasses import dataclass, replace as _replace_dataclass
+from dataclasses import dataclass, fields, replace as _replace_dataclass
 
 from functools import cached_property
 from typing import Any, Callable
@@ -806,6 +806,8 @@ class ReplayPack:
         meta.setdefault("provenance", {})["window"] = dict(index=i, of=n, parent_id=self.meta.get("id"))
         with _host_dither.window_of_checked():                    # this pack's header was checked when it was opened
             out = type(self)(self._window_arrays(i), meta, source=self.source)
+        if self._has_walked_binding() and not out._has_walked_binding():
+            meta["provenance"]["binding_already_walked"] = True
         out.arrays.decoded = self.arrays.decoded                  # one budget, and a window decoded once, for all of them
         out.certificate_limit = self.certificate_limit
         self._carry_reference(out)
@@ -1964,6 +1966,263 @@ class ReplayPack:
         Psi, names = _path_field_channels(P, waveform)
         aniso = chi_aniso if (_has_aniso(gm, names) and chi_aniso) else 0.0
         return contract(Psi, b0_dir, B0=float(B0), chi_iso=chi_i, chi_aniso=aniso)[:, None]
+
+    def _has_walked_binding(self):
+        channels = (self.meta.get("compression") or {}).get("channels") or {}
+        compartment = channels.get("compartment") or {}
+        provenance = self.meta.get("provenance") or {}
+        return (provenance.get("binding_already_walked") is True
+                or any(column["name"] == "bound" and column["kind"] == "events"
+                       for column in compartment.get("columns") or ())
+                or any(key.rsplit("/", 1)[-1].startswith("bound_events_") for key in self.arrays))
+
+    def _assert_binding_read(self, tissue=None):
+        if self._has_walked_binding():
+            raise ValueError("binding_already_walked: the walk already carries bound events")
+        weights = self.arrays.get("spin_weights")
+        if weights is not None:
+            weights = np.asarray(weights)
+            if weights.size and not np.all(weights == weights.flat[0]):
+                raise ValueError("binding_geometry_unproven: varying spin weights; nearest served case: "
+                                 "uniform volume water in one sealed cylinder")
+        provenance = self.meta.get("provenance") or {}
+        scaling = provenance.get("diffusivity_scaled") or {}
+        permeability = scaling.get("permeability") or {}
+        if any(pair["walked"] != pair["replayed"] for pair in permeability.values()):
+            raise ValueError("binding_with_changed_permeability: the permeability view changes the walked value")
+        if tissue is not None and tissue.kappa_target is not None:
+            target = np.asarray(tissue.kappa_target)
+            spec = self.substrate
+            if spec is None:
+                raise ValueError("binding_with_changed_permeability: the walked permeability is absent")
+            actual: list[float | list] = []
+            for wall in spec.walls:
+                if wall.outside_pool is not None:
+                    permeability = wall.permeability if wall.permeability_table is None else wall.permeability_table
+                    actual.extend((permeability.in_to_out, permeability.out_to_in))
+            if not actual:
+                actual = [0.0]  # lab: fallback-ok no crossing is possible through an impermeable boundary
+            try:
+                unchanged = all(bool(np.all(target == np.asarray(value))) for value in actual)
+            except ValueError:
+                unchanged = False
+            if not unchanged:
+                raise ValueError("binding_with_changed_permeability: kappa_target differs from the walked value")
+
+        if tissue is not None:
+            unsupported = [field.name for field in fields(tissue)
+                           if field.name != "kappa_target" and getattr(tissue, field.name) is not None
+                           and not (field.name == "chi_aniso" and tissue.chi_aniso == 0)]
+            if unsupported:
+                raise ValueError(f"binding_tissue_unsupported: {', '.join(unsupported)}")
+
+    def _binding_diffusivity(self):
+        spec = self.substrate
+        D = self.diffusivity
+        if spec is not None:
+            water = {D if pool.D is None else pool.D for pool in spec.pools if pool.water_fraction is not None and pool.water_fraction > 0}
+            if len(water) > 1 or (water and D not in water):
+                raise ValueError("binding_diffusivity_ambiguous: contact curve needs one stored water diffusivity")
+        return D
+
+    def _binding_contact_band(self, *windows):
+        from .compression import c2_bands_K, has_c2
+
+        band = 0.0  # lab: fallback-ok accumulator before visiting the stored windows
+        for pack, _, duration in windows:
+            channels = (pack.meta.get("compression") or {}).get("channels") or {}
+            channel = channels.get("boundary_local_time")
+            if not has_c2(pack.arrays):
+                raise ValueError("binding_contact_absent: binding requires banded wall contact")
+            count = c2_bands_K(pack.arrays, channel)
+            if count <= 0:
+                raise ValueError("binding_contact_absent: the contact bridge stores no bands")
+            band = max(band, duration / count)
+        return band
+
+    def _binding_events(self, *, kappa, tau, seed, acquisition_end):
+        from .binding_contact import contact_bridges, binding_events
+
+        D = self._binding_diffusivity()
+        end = float(acquisition_end)
+        horizon = self.T_window * self.n_windows
+        if not np.isfinite(end) or not 0 <= end <= np.nextafter(horizon, np.inf):
+            raise ValueError("binding_acquisition_invalid: acquisition_end lies outside the stored walk")
+        end = min(end, horizon)
+        self._assert_windows_reach(end)
+        n_walkers = self.n_walkers
+        windows = self._windows()
+        self._binding_contact_band(*windows[:1])
+        bridges = [] if kappa == 0 else contact_bridges(windows, n_walkers, end)
+        return binding_events(bridges, n_walkers, kappa=kappa, tau=tau, D=D,
+                              seed=seed, acquisition_end=end)
+
+    def replay_binding(self, *, times, kappa, tau, seed, T1_free, T2_free, T1_bound, T2_bound,
+                       rf=(), initial_mz=1.0, route="contact", recover_longitudinal=False,
+                       longitudinal=None, rf_step_s=None, start="free", window=None,
+                       K=None, error_floor=None, walker_block_size=128, tissue=None, rf_step_error=None, delta_omega_b=None):
+        """Read free, bound and total magnetisation without gradients.
+
+        This vector read carries no surface relaxation or susceptibility field phase.
+        Times increase from zero in seconds. Set longitudinal="recover" to include regrowth
+        in both pools. A bound or equilibrium start samples the stored local time of a
+        window (seconds) that leaves room for the acquisition. For an exchange-free start
+        pass kappa=0 and the equilibrium length K (metres). The error floor, when supplied,
+        is the maximum componentwise standard error in any reported signal. Finite RF
+        chooses a step from the train-wide M_z error estimate, with an absolute
+        tolerance of rf_step_error (default 1e-4). An explicit rf_step_s sets the step limit.
+        If both are supplied, the step must meet the specified tolerance.
+        The signed M_z offset estimate is coarse minus refined, mixed by the
+        reported free and bound water shares at each sample. Walker blocks limit
+        intermediate memory and leave each walker's timeline intact.
+        """
+        from .binding import (BINDING_EFFECTIVE_WALKERS_LIMIT, BindingRead, _CYLINDER, _SHARE, _PULSES,
+                              _STARTS, _unproven, binding_coverage, binding_parameters, binding_rf_accuracy,
+                              binding_signal, contact_band_offset, contact_resolution, read_binding_bloch)
+        from .binding_contact import bound_start, contact_bridges, binding_events
+
+        self._assert_binding_read(tissue)
+        if route == "candidates":
+            raise ValueError("binding_record_unsupported: nearest served route is banded wall contact")
+        if route != "contact":
+            _unproven(f"route {route!r}", "banded wall contact on " + _CYLINDER)
+        if delta_omega_b is not None and delta_omega_b != 0:
+            raise ValueError("binding_bound_offset_unsupported: the bound pool must have zero frequency offset")
+        kappa, tau = binding_parameters(kappa, tau)
+        times = np.asarray(times, np.float64)
+        if (times.ndim != 1 or not times.size or not np.all(np.isfinite(times))
+                or times[0] != 0 or np.any(times[1:] <= times[:-1])):
+            raise ValueError("binding_acquisition_invalid: times must increase from zero")
+        horizon = self.T_window * self.n_windows
+        if times[-1] > np.nextafter(horizon, np.inf):
+            raise ValueError("binding_acquisition_invalid: requested times exceed the stored walk")
+        read_times = np.minimum(times, horizon)
+        end = float(read_times[-1])
+        self._assert_windows_reach(end)
+        if start not in _STARTS:
+            _unproven(f"start {start!r}", _CYLINDER + ", free start")
+        if start == "free" and (window is not None or K is not None):
+            unused = ", ".join(name for name, value in (("window", window), ("K", K)) if value is not None)
+            raise ValueError(f"binding_start_unsupported: {unused} requires a bound or equilibrium start")
+        if error_floor is not None and (not np.isfinite(error_floor) or error_floor <= 0):
+            raise ValueError("binding_error_floor_invalid: expected a positive finite standard error")
+
+        rf = tuple(rf)
+        D = self._binding_diffusivity()
+        evidence, diffusion_s = binding_coverage(self.substrate, D, kappa, start, _PULSES if rf else _SHARE)
+        windows = self._windows()
+        through = end
+        if start != "free":
+            available = horizon - end
+            if (window is None or not np.isfinite(window) or window <= 0 or available <= 0
+                    or window + end > np.nextafter(horizon, np.inf)):
+                raise ValueError(f"binding_window_invalid: window must be in (0, {available:g}] s")
+            window = min(window, available)
+            through += window
+            self._assert_windows_reach(through)
+        band_s = self._binding_contact_band(*(item for item in windows if item[1] < through or item[1] == 0))
+        if recover_longitudinal and longitudinal is not None and longitudinal != "recover":
+            raise ValueError("binding_longitudinal_conflict: longitudinal and recover_longitudinal disagree")
+        if longitudinal is None:
+            longitudinal = "recover" if recover_longitudinal else "decay"
+        if not np.isfinite(initial_mz):
+            raise ValueError("binding_initial_mz_invalid: initial_mz must be finite")
+        step, pool_offsets, rf_error = binding_rf_accuracy(
+            rf, read_times, self.dt, relaxation=(T1_free, T2_free, T1_bound, T2_bound),
+            initial_mz=initial_mz, longitudinal=longitudinal, rf_step_s=rf_step_s,
+            rf_step_error=1e-4 if rf_step_error is None else rf_step_error,
+        )
+        if rf_step_s is not None:
+            if step is None:
+                raise ValueError("binding_rf_step_unused: rf_step_s requires a finite pulse")
+            if rf_step_error is not None and rf_error > rf_step_error:
+                raise ValueError("binding_rf_error_above_budget: rf_step_s exceeds rf_step_error")
+
+        def propagate(events):
+            return read_binding_bloch(events, read_times, rf, self.dt, T1_free=T1_free,
+                                      T2_free=T2_free, T1_bound=T1_bound, T2_bound=T2_bound,
+                                      initial_mz=initial_mz,
+                                      longitudinal=longitudinal, rf_step_s=step, walker_block_size=walker_block_size)
+
+        free_events = None
+        if start != "bound":
+            free_events = self._binding_events(kappa=kappa, tau=tau, seed=seed, acquisition_end=end)
+
+        walkers = self.n_walkers
+        unit = np.ones(walkers)
+        if free_events is not None:
+            free_vectors, free_mask = propagate(free_events)
+
+        def summarize(vectors, mask, weights):
+            return (binding_signal(vectors * ~mask[:, :, None], weights),
+                    binding_signal(vectors * mask[:, :, None], weights),
+                    binding_signal(vectors, weights),
+                    binding_signal(mask, weights))
+
+        variance = window_lt = normalization = None
+        if start == "free":
+            window = None
+            results = summarize(free_vectors, free_mask, unit)
+        else:
+            if kappa == 0:
+                if tau != np.inf:
+                    raise ValueError("binding_dwell_invalid: an exchange-free bound start requires tau=inf")
+                if K is None or not np.isfinite(K) or K <= 0:
+                    raise ValueError("binding_equilibrium_length_missing: kappa=0 requires positive finite K")
+            elif K is None:
+                K = kappa * tau
+            else:
+                raise ValueError("binding_equilibrium_length_invalid: supply K only with kappa=0")
+            if not np.isfinite(K) or K <= 0:
+                raise ValueError("binding_equilibrium_length_invalid: kappa * tau must be positive and finite")
+            surface_to_volume = self.meta["walk_params"].get("surface_to_volume_m_inv")
+            normalization = "ensemble" if surface_to_volume is None else "surface_to_volume"
+            bridges = contact_bridges(windows, walkers, end + window)
+
+            def read_window(length, contacts):
+                origins, levels, weights, var, mean = bound_start(contacts, walkers, length, D=D, K=K, seed=seed)
+                events = binding_events(contacts, walkers, kappa=kappa, tau=tau, D=D, seed=seed,
+                                        acquisition_end=end, bound_origins=origins, bound_levels=levels)
+                vectors, mask = propagate(events)
+                values = (vectors * ~mask[:, :, None], vectors * mask[:, :, None], vectors, mask)
+                combined = [v * weights.reshape((walkers,) + (1,) * (v.ndim - 1)) for v in values]
+                if start == "equilibrium":
+                    combined[0] += free_vectors * ~free_mask[:, :, None]
+                    combined[1] += free_vectors * free_mask[:, :, None]
+                    combined[2] += free_vectors
+                    combined[3] += free_mask
+                    weights = weights + 1
+                return tuple(binding_signal(v, weights) for v in combined), var, mean
+
+            results, variance, mean_lt = read_window(window, bridges)
+            window_lt = mean_lt if surface_to_volume is None else D * float(surface_to_volume) * window
+
+        if error_floor is not None and any(not np.all(s.se <= error_floor) for s in results[:3]):
+            suggestion = "no longer window is available on this walk"
+            if window is not None:
+                length = window
+                while length < available:
+                    length = min(2 * length, available)
+                    self._assert_windows_reach(end + length)
+                    tested, _, _ = read_window(length, contact_bridges(windows, walkers, end + length))
+                    if all(np.all(s.se <= error_floor) for s in tested[:3]):
+                        suggestion = f"window {length} s meets the requested floor"
+                        break
+                    suggestion = f"no tested window through {length:g} s meets the requested floor"
+            raise ValueError(f"binding_error_above_floor: {suggestion}")
+
+        free, bound, total, share = results
+        resolved, cohort_error = contact_resolution(
+            times, rf, band_s=band_s, diffusion_s=diffusion_s,
+            early_error=evidence.geometry == _CYLINDER and evidence.strength <= 1,
+        )
+        pool_offset_difference = pool_offsets[:, 1] - pool_offsets[:, 0]
+        rf_offset = pool_offsets[:, 0] + share.signal * pool_offset_difference
+        rf_offset_se = share.se * np.abs(pool_offset_difference)
+        return BindingRead(times, free, bound, total, share.signal, seed, kappa, tau,
+                           share.se, start, window, variance, window_lt, normalization, resolved, cohort_error,
+                           step, rf_offset, rf_offset_se, rf_error, BINDING_EFFECTIVE_WALKERS_LIMIT,
+                           contact_band_offset(band_s / diffusion_s), evidence.measurement)
 
     @takes_tissue_dictionary
     def replay_bloch(self, waveform, *, b1_scale=None, off_resonance_T=None, tissue=None, scanner=None,
