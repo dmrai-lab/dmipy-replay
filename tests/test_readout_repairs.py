@@ -232,7 +232,8 @@ def test_a_sequence_ending_at_its_echo_is_bit_for_bit_unchanged():
         assert tuple(seq.readout) == (seq.n_t - 1,)          # the grid ends at its echo
         assert complex(np.asarray(p.replay(seq, tol=0.25, **kw)).ravel()[0]) == want_scalar
         kwb = dict(kw, complex_signal=True)
-        assert complex(np.asarray(p.replay_bloch(seq, **kwb)).ravel()[0]) == want_vector
+        # the places are one matrix product, whose last bit is the linear-algebra library's
+        assert abs(complex(np.asarray(p.replay_bloch(seq, **kwb)).ravel()[0]) - want_vector) < 1e-15
     # the per-walker route, first walker, on the two weighted cases (base literals)
     w, ew, E = pack.walker_signals(cases[1][1], tissue=tissue, tol=0.25)
     assert complex(np.asarray(E).ravel()[0]) == 0.9999529774466704 - 0.009697571631011988j
