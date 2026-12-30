@@ -2,10 +2,14 @@
 
 import numpy as np
 import pytest
-from scipy.linalg import expm
 
 from dmipy_replay.replay.replay import ReplayPack
 from dmipy_replay.spec.substrate import Domain, PoolSpec, Seeding, SubstrateSpec, Surface, Validity, Wall
+
+
+def expm(matrix):
+    """The matrix exponential of the references; the reader itself needs no scipy."""
+    return pytest.importorskip("scipy.linalg").expm(matrix)
 
 
 def reflecting_spec(kind="plane", radius=0.5):
@@ -629,7 +633,7 @@ def test_binding_rf_offset_uses_both_pools_and_chooses_step_from_train_error():
 
 def reference_binding_train(events, times, rf, dt, cuts, *, T1_free, T2_free, T1_bound, T2_bound,
                             initial_mz, longitudinal, rf_step_s):
-    from scipy.spatial.transform import Rotation
+    Rotation = pytest.importorskip("scipy.spatial.transform").Rotation
 
     timeline = [(float(t), 1, int(label)) for t, label in zip(events.t, events.label)]
     timeline.extend((float(t), 2, i) for i, t in enumerate(times))
@@ -669,7 +673,7 @@ def reference_binding_train(events, times, rf, dt, cuts, *, T1_free, T2_free, T1
 
 def train_by_integration(events, times, rf, options):
     """One walker's magnetisation in the water frame, the Bloch equation integrated in time piece by piece."""
-    from scipy.integrate import solve_ivp
+    solve_ivp = pytest.importorskip("scipy.integrate").solve_ivp
 
     rates = 1 / np.array([[options["T1_free"], options["T2_free"]], [options["T1_bound"], options["T2_bound"]]])
     windows = [(p, *p.window) for p in rf]
