@@ -2110,7 +2110,17 @@ class ReplayPack:
             wound = bool(np.any(between))
             if wound:
                 waveform._require_voxel(between, "the gradient leaves a moment between two pulses of a train")
-        if wound and not waveform.voxel_declared:
+        selects = False
+        if not wound and waveform.prescription is not None and not waveform.voxel_declared:
+            # a pulse of finite length under a gradient selects a slice, also where the gradient balances at the readout: the
+            # walkers stand across the stated voxel, not all in the slice's middle
+            h = P["dt_wf"]
+            for e in rf:
+                if not e.is_hard:
+                    a, b = e.window
+                    first, last = max(0, int(np.floor(a / h + 1e-9))), min(waveform.echo_idx, int(np.ceil(b / h - 1e-9)))
+                    selects = selects or (last > first and bool(np.any(P["G"][:, first:last])))
+        if (wound or selects) and not waveform.voxel_declared:
             # dmipy-sim#375: an encoding that leaves a net moment at the readout winds across the VOXEL, and a
             # micron-scale substrate cannot. Each walker is put at its own drawn place in the voxel -- the walk
             # translated by r_v, which adds exactly gamma int G . r_v dt to its phase, per measurement, with the
