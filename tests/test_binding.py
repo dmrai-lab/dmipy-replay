@@ -361,7 +361,7 @@ def test_binding_resolution_holds_up_to_the_first_instant_of_the_next_pulse():
     assert contact_resolution(ends, rf, band_s=0.004, diffusion_s=0.02)[0] == (False,) * count
 
 
-def test_binding_pulse_train_is_bitwise_independent_of_walker_blocks():
+def test_binding_pulse_train_does_not_depend_on_walker_blocks():
     from dmipy_replay.acquisition.rf import RFEvent
 
     pack = contact_pack([0, 100, 8, 24, 0, 44], [0] * 6)
@@ -375,10 +375,10 @@ def test_binding_pulse_train_is_bitwise_independent_of_walker_blocks():
     for size in (2, 6):
         actual = pack.replay_binding(**options, walker_block_size=size)
         for pool in ("free", "bound", "total"):
-            np.testing.assert_array_equal(getattr(actual, pool).signal, getattr(expected, pool).signal)
-            np.testing.assert_array_equal(getattr(actual, pool).se, getattr(expected, pool).se)
-        np.testing.assert_array_equal(actual.bound_share, expected.bound_share)
-        np.testing.assert_array_equal(actual.bound_share_se, expected.bound_share_se)
+            np.testing.assert_allclose(getattr(actual, pool).signal, getattr(expected, pool).signal, rtol=0, atol=1e-12)
+            np.testing.assert_allclose(getattr(actual, pool).se, getattr(expected, pool).se, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(actual.bound_share, expected.bound_share, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(actual.bound_share_se, expected.bound_share_se, rtol=0, atol=1e-12)
 
 
 def test_binding_accepts_one_rounding_step_past_walk_end():
@@ -449,6 +449,12 @@ def test_binding_distinguishes_changed_permeability_from_permeable_walls():
         pack.replay_binding(**options, tissue=Tissue(kappa_target=walked))
 
 
+def same_events(actual, expected, duration):
+    """Whether the same walkers bind equally often, at times equal to rounding, which another block length or processor does otherwise."""
+    return (np.array_equal(actual.offsets, expected.offsets) and np.array_equal(actual.label, expected.label)
+            and np.allclose(actual.t, expected.t, rtol=0, atol=1e-12 * duration))
+
+
 def test_binding_contact_reuses_projected_rows_and_preserves_draws_across_blocks(monkeypatch):
     from dmipy_replay.replay import binding_contact
 
@@ -468,7 +474,7 @@ def test_binding_contact_reuses_projected_rows_and_preserves_draws_across_blocks
     projected.clear()
     actual = binding_contact.binding_events(bridges, pack.n_walkers, **options, walker_block_size=3)
     assert projected == list(range(pack.n_walkers))
-    assert actual == expected
+    assert same_events(actual, expected, 0.7)
     np.testing.assert_array_equal(actual.offsets, expected.offsets)
 
 
@@ -560,7 +566,7 @@ def test_route_z_refuses_ambiguous_water_diffusivities():
         pack.replay_binding(**options, route="contact")
 
 
-def test_multiband_binding_events_are_bitwise_independent_of_walker_blocks():
+def test_multiband_binding_events_do_not_depend_on_walker_blocks():
     from dmipy_replay.replay import binding_contact
 
     pack = cylinder_pack().walkers(0, 13)
@@ -570,7 +576,7 @@ def test_multiband_binding_events_are_bitwise_independent_of_walker_blocks():
     actual = binding_contact.binding_events(bridges, pack.n_walkers, **opts, walker_block_size=1)
     expected = binding_contact.binding_events(bridges, pack.n_walkers, **opts, walker_block_size=13)
     assert actual.n_events > 0
-    assert actual == expected
+    assert same_events(actual, expected, end)
 
 
 def test_binding_finite_pulse_cuts_at_each_walkers_own_exchange_event():

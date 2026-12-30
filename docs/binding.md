@@ -14,6 +14,10 @@ free, bound and total magnetisation vectors, bound share, standard errors
 and effective walker counts. Choose `longitudinal="recover"` for recovery
 toward equilibrium in both pools.
 
+The draws depend on `seed` and on a walker's place in the pack alone. Another block
+size or another processor may move a binding time in its last digits (1e-14 of
+the walk), not who binds or how often.
+
 The supported bound-share geometries are reflecting planes, a sealed cylinder
 or sphere, water between concentric reflecting cylinders, packed sealed
 cylinders and spheres (interior or exterior water), and sealed cylinders of
