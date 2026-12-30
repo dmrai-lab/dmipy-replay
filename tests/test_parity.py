@@ -6,6 +6,7 @@ scenarios under ``client_scenarios`` build a ramped sequence whose samples this 
 from the sim's at that commit (every sample whose mid-step lies inside a ramped lobe's span is kept, so no step exceeds
 the slew); their record is this client's replay of its own sequences, so for them the test holds the client to itself,
 not to the sim."""
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,7 +18,14 @@ import dmipy_replay as dr
 from scenarios import SCENARIOS
 
 DATA = Path(__file__).parent / "data"
-REF = np.load(DATA / "reference.npz")
+REF = dict(np.load(DATA / "reference.npz"))
+# The record reads a readout at the nearest end of a stored block. ``replay_bloch`` reads it at its own instant, so the
+# four scenarios whose readout is between block ends carry this client's own numbers (made by
+# ``data/make_reference_readout_instant.py``, pinned here) (the early or late read they no longer have is up to 0.1 per cent here).
+READOUT_INSTANT = DATA / "reference_readout_instant.npz"
+READOUT_INSTANT_SHA256 = "91a657f5c3fcccac57989223a63f28d8e1be07b08a196eb05eb0cfe40ace2be4"
+assert hashlib.sha256(READOUT_INSTANT.read_bytes()).hexdigest() == READOUT_INSTANT_SHA256
+REF.update(np.load(READOUT_INSTANT))
 INDEX = json.loads((DATA / "reference.json").read_text())
 NS = SimpleNamespace(pgse=dr.pgse, pgste=dr.pgste, ogse=dr.ogse, gre=dr.gre, cpmg=dr.cpmg, Tissue=dr.Tissue)
 _PACKS = {}

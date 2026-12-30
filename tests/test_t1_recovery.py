@@ -302,7 +302,8 @@ def test_vfa_spgr_two_dummy_crusher_only_train_reproduces_the_unspoiled_reading(
                        rf_phase_increment_deg=0.0)
     tissue = dr.Tissue(T1={"extra": np.inf, "intra": np.inf}, T2={"extra": T2, "intra": T2})
     got = abs(complex(np.asarray(pack.replay_bloch(seq, tissue=tissue)).ravel()[0]))
-    assert got == pytest.approx(0.129310, abs=2e-6)
+    # 0.129310 before replay_bloch read a readout at its own instant (it read the nearest end of a block, 0.075 per cent off)
+    assert got == pytest.approx(0.129213, abs=2e-6)
     assert got < 0.209408 * 0.65                                # complete spoiling reads 0.209408
 
 
