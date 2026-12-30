@@ -35,6 +35,7 @@ contraction summed -- no new channel, no new walk (dmipy-sim#574).
 
 import functools
 import json
+import warnings
 
 from dataclasses import dataclass, replace as _replace_dataclass
 
@@ -2111,7 +2112,7 @@ class ReplayPack:
             if wound:
                 waveform._require_voxel(between, "the gradient leaves a moment between two pulses of a train")
         selects = False
-        if not wound and waveform.prescription is not None and not waveform.voxel_declared:
+        if not wound and waveform.voxel_scale != "substrate":
             # a pulse of finite length under a gradient selects a slice, also where the gradient balances at the readout: the
             # walkers stand across the stated voxel, not all in the slice's middle
             h = P["dt_wf"]
@@ -2120,6 +2121,12 @@ class ReplayPack:
                     a, b = e.window
                     first, last = max(0, int(np.floor(a / h + 1e-9))), min(waveform.echo_idx, int(np.ceil(b / h - 1e-9)))
                     selects = selects or (last > first and bool(np.any(P["G"][:, first:last])))
+        if selects and (waveform.prescription is None or waveform.voxel_declared):
+            warnings.warn("slice_read_at_its_middle: a pulse of finite length plays under a gradient, and the molecules are not placed in a voxel, so "
+                          "every one is read at the slice's middle and the slice comes back whole. State the voxel's size (with_prescription) "
+                          "without a declared crusher, or voxel_scale='substrate' where the substrate is all there is.", UserWarning,
+                          stacklevel=3)
+            selects = False
         if (wound or selects) and not waveform.voxel_declared:
             # dmipy-sim#375: an encoding that leaves a net moment at the readout winds across the VOXEL, and a
             # micron-scale substrate cannot. Each walker is put at its own drawn place in the voxel -- the walk

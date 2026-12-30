@@ -1,5 +1,7 @@
 """A pulse of finite length under a gradient selects a slice of the stated voxel, also where the gradient balances at the readout: against
 rotations of single spins written out here."""
+import dataclasses
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -77,3 +79,23 @@ def test_without_a_gradient_under_the_pulse_or_without_a_voxel_the_read_is_as_it
     hard = ScannerSequence(seq.G, STEP, rf=[RFEvent((N / 2 + 0.5) * STEP, 90, "excite")])          # between two samples
     both = [pack.replay_bloch(s, complex_signal=True) for s in (hard, _placed(hard, 20e-3))]
     assert both[0].tobytes() == both[1].tobytes()                                # a pulse without length selects nothing
+
+
+def test_a_slice_nobody_is_placed_in_says_so_by_name(pack):
+    seq = _sequence()
+    with pytest.warns(UserWarning, match="^slice_read_at_its_middle: .*with_prescription.*voxel_scale='substrate'"):
+        whole = pack.replay_bloch(seq, complex_signal=True)
+    assert abs(whole[0]) > 0.99
+    crushed = dataclasses.replace(_placed(seq, 20e-3), crusher={"windows_s": [(0.0051, 0.0061)], "n_cycles": 1.0})
+    with pytest.warns(UserWarning, match="^slice_read_at_its_middle: "):
+        pack.replay_bloch(crushed, complex_signal=True)
+
+
+def test_who_states_the_voxel_or_the_substrate_or_plays_no_slice_hears_nothing(pack):
+    seq = _sequence()
+    quiet = ScannerSequence(np.zeros_like(seq.G), STEP, rf=seq.rf)
+    hard = ScannerSequence(seq.G, STEP, rf=[RFEvent((N / 2 + 0.5) * STEP, 90, "excite")])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for s in (_placed(seq, 20e-3), ScannerSequence(seq.G, STEP, rf=seq.rf, voxel_scale="substrate"), quiet, hard):
+            pack.replay_bloch(s, complex_signal=True)
