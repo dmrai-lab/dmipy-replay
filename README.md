@@ -41,6 +41,11 @@ A published, certified pack needs no opt-in.
 `dr.hub.packs("owner/repo")` lists a dataset's packs with their sizes, bands, floors and
 licences.
 
+## Reversible binding
+
+Read reversible wall binding from a reflecting walk with banded contact.
+See [reversible binding from a free walk](docs/binding.md) for the supported cells and worked example.
+
 ## Weighted replay
 
 A pack with a membrane-trial weight column can replay an acquisition at a target permeability in m/s.
