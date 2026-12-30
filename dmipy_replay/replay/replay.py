@@ -2074,7 +2074,7 @@ class ReplayPack:
         If both are supplied, the step must meet the specified tolerance.
         The signed M_z offset estimate is coarse minus refined, mixed by the
         reported free and bound water shares at each sample. Walker blocks limit
-        intermediate memory and leave each walker's timeline intact.
+        intermediate memory; they leave every draw as it is and move a binding time by rounding at most.
         """
         from .binding import (BINDING_EFFECTIVE_WALKERS_LIMIT, BindingRead, _CYLINDER, _SHARE, _PULSES,
                               _STARTS, _unproven, binding_coverage, binding_parameters, binding_rf_accuracy,
