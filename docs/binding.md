@@ -88,8 +88,9 @@ wall. Both pools have zero offset of their own.
 OMP_NUM_THREADS=1 DMIPY_REPLAY_CPU_THREADS=1 JAX_PLATFORMS=cpu python docs/z_spectrum.py
 ```
 
-Binding at a wall that a molecule meets follows the surface
-interactions of Monte Carlo simulators such as MCMRSimulator (Cottaar et al.),
-where a molecule binds during the walk. Giving each molecule its own clock
-along one stored path was used for diffusion before (Néel, Bauer and Fleury,
-Phys. Rev. E 89, 062121, 2014).
+Binding at a wall that a molecule meets follows the surface interactions of
+Monte Carlo simulators such as MCMRSimulator (Cottaar et al.), where a
+molecule binds during the walk. That each walker may follow one path on a time
+of its own is known from the theory of anomalous diffusion, and was used for
+pulsed-gradient signals by Néel, Bauer and Fleury (Phys. Rev. E 89, 062121,
+2014).
