@@ -11,7 +11,7 @@ from dmipy_replay.acquisition.rf import B1Pulse, RFEvent
 from dmipy_analytic.constants import GAMMA
 import pytest
 
-pytest.importorskip("jax")                      # the jax extra
+jax = pytest.importorskip("jax")                      # the jax extra
 
 from dmipy_replay.replay.bloch import replay_bloch            # noqa: E402
 from dmipy_replay.replay.bloch_jax import replay_bloch_jax    # noqa: E402
@@ -151,3 +151,28 @@ def test_a_long_recovery_in_short_pieces_keeps_its_digits_in_single_precision():
     M, _ = replay_bloch_jax(np.zeros((1, n_t, 3), np.float32), h, np.zeros((1, n_t, 3), np.float32), h, [],
                             T1=T1, T2=0.1, M_init=np.zeros((1, 3, 1)), return_state=True)
     assert abs(M[0, 2, 0] - (1.0 - np.exp(-(n_t - 1) * h / T1))) < 5e-6
+
+
+@pytest.mark.parametrize("turns", [4, 5, 30])
+def test_many_turns_in_one_piece_do_not_lengthen_the_program_and_keep_their_order(turns):
+    """A finite pulse that began before the window puts all its earlier turns into the first piece. Written out one after another
+    they made a program that XLA did not finish compiling (16 turns: two minutes); the size of the program is what is held
+    here, for a test of the time would hang."""
+    from dmipy_replay.replay import bloch, bloch_jax
+
+    rng = np.random.default_rng(turns)
+    n_p, n_w = 3, 5
+    flips, axes = rng.uniform(0.1, 0.5, (2, n_p, turns))
+    one, r = np.ones(n_p, np.float32), np.zeros((n_w, n_p, 3), np.float32)
+    args = (np.zeros((1, 2, n_p, 3), np.float32), np.tile(np.array([[[0.0], [0.0], [1.0]]], np.float32), (1, 1, n_w)), r, r,
+            flips.astype(np.float32), axes.astype(np.float32), np.float32(1.0), np.zeros((n_p, 1), np.float32),
+            np.ones((n_p, 1), np.float32), one, one, 0 * one, np.full(n_w, 1.0 / n_w, np.float32))
+    scan = bloch_jax._bloch_scan_batch()
+    size = len(str(jax.make_jaxpr(lambda *a: scan(*a, echo_idx=None, per_walker=True, recover=False))(*args)))
+    assert size < 30000, size                                               # 30 turns written out: far more
+    got = np.asarray(scan(*args, echo_idx=None, per_walker=True, recover=False)[0])[0]
+    M = np.tile(np.array([[0.0], [0.0], [1.0]]), (1, n_w))
+    for i in range(n_p):
+        for j in range(turns):
+            M = bloch._rf_increment(M, flips[i, j], axes[i, j])
+    np.testing.assert_allclose(got, M, rtol=0, atol=3e-6)
