@@ -94,8 +94,9 @@ class _BlochTerms(NamedTuple):
     weights: object             # (n_w,) normalised ensemble weights, or None (plain mean)
     echo_pieces: object         # tuple of piece indices after which the echoes are read, or None
 
-def _bloch_timeline(rf_events, n_t, h, t0=None):
-    """Cut the walk at the block ends and at every RF instant. Returns the edges (sorted, ``(n_p + 1,)``), the
+def _bloch_timeline(rf_events, n_t, h, t0=None, read_times=()):
+    """Cut the walk at the block ends and at every RF instant -- and at each of ``read_times``, the instants (s, on
+    the same clock) a signal is read at, which need not be block ends. Returns the edges (sorted, ``(n_p + 1,)``), the
     rotations opening each piece ``[(piece, flip, axis), ...]`` and the pulse windows
     ``[(pulse_start, pulse_end, offset_hz), ...]`` over which a carrier offset and slice-select off-resonance act.
 
@@ -117,6 +118,9 @@ def _bloch_timeline(rf_events, n_t, h, t0=None):
     ends = start + np.arange(int(n_t)) * float(h)
     inside = (lambda t: (t > start + tol or (start == 0.0 and t >= -tol)) and t <= end + tol)
     rots, instants = [], []
+    for t in read_times:                                                     # a readout cuts a piece, it does not rotate
+        if inside(float(t)):
+            instants.append(min(float(t), end))
     schedule = RFSchedule(rf_events)
     windows = [(*e.window, e.offset_hz) for e in schedule]
     for e, (a, b, offset_hz) in zip(schedule, windows):
@@ -163,7 +167,7 @@ def _bloch_replay_terms(trajectory, h, G, dt_wf, rf_events, *, T2, T1, comp_traj
                         T2_per_comp, T1_per_comp, extra_phase_per_step,
                         dlog_boundary_unit, surface_relaxivity, D, b1_scale, slice_offsets,
                         slice_gradient, bound_frac, T2_bound, T1_bound, off_resonance_bound,
-                        weights, echo_steps=None, t0=None):
+                        weights, echo_steps=None, echo_times=None, t0=None):
     """Resolve the sequence and substrate inputs of :func:`replay_bloch` into per-piece terms.
 
     Both Bloch replays consume this; the numpy loop and the JAX scan then differ only in how they iterate the
@@ -184,7 +188,15 @@ def _bloch_replay_terms(trajectory, h, G, dt_wf, rf_events, *, T2, T1, comp_traj
     G = np.asarray(G, np.float64)
     n_w, n_t, _ = trajectory.shape
     dt = float(h)
-    edges, rotations, windows = _bloch_timeline(rf_events, n_t, dt, t0=t0)
+    if echo_steps is not None and echo_times is not None:
+        raise ValueError("echo_steps (save indices on the block grid) and echo_times (instants, s) are two ways to say the "
+                         "readouts: give one")
+    base = 0.0 if t0 is None else float(t0)
+    # a readout stated as an index is at that block end; stated as an instant it is read THERE: the piece it falls in
+    # is cut at it, so the signal is the state at the readout and not at the nearest end of a block
+    read_at = (None if echo_steps is None and echo_times is None else
+               [base + int(e) * dt for e in echo_steps] if echo_steps is not None else [float(t) for t in echo_times])
+    edges, rotations, windows = _bloch_timeline(rf_events, n_t, dt, t0=t0, read_times=read_at or ())
     w_lo, w_hi, k = piece_phase_weights(G, dt_wf, edges, n_t, dt, t0=t0)       # (n_meas, n_p, 3), (n_p,)
     n_p = k.size
     start = 0.0 if t0 is None else float(t0)
@@ -284,17 +296,16 @@ def _bloch_replay_terms(trajectory, h, G, dt_wf, rf_events, *, T2, T1, comp_traj
         wn = np.asarray(weights, np.float64)
         wn = wn / wn.sum()
     echo_pieces = None
-    if echo_steps is not None:
+    if read_at is not None:
         ends = edges[1:]
         # The piece an echo is read after: the LAST piece ending at the echo instant, so that a pulse
         # acting exactly at the walk's end (it opens the empty terminal piece the timeline appends) has
         # acted before the read -- the state after the pulse, as the walk leaves it, not before it.
-        echo_pieces = tuple(int(ends.size - 1 - np.argmin(np.abs(ends - (start + int(e) * dt))[::-1]))
-                            for e in echo_steps)
+        echo_pieces = tuple(int(ends.size - 1 - np.argmin(np.abs(ends - t)[::-1])) for t in read_at)
     return _BlochTerms(k, w_lo, w_hi, flips, axes, b1, dphi_extra, surf, E2, E1, R1, wn, echo_pieces)
 
-def _bloch_replay_output(sig_last, M_last, echo_out, echo_steps, return_walker_signals):
-    if echo_steps is not None:
+def _bloch_replay_output(sig_last, M_last, echo_out, echo_pieces, return_walker_signals):
+    if echo_pieces is not None:                  # readouts were stated, as block indices or as instants
         return echo_out
     if return_walker_signals:
         return M_last, sig_last
@@ -304,7 +315,7 @@ def replay_bloch(trajectory, h, G, dt_wf, rf_events, *,
                  T2=None, T1=None, comp_traj=None,
                  T2_per_comp=None, T1_per_comp=None, extra_phase_per_step=None,
                  dlog_boundary_unit=None, surface_relaxivity=None, D=None,
-                 echo_steps=None, echo_per_walker=False,
+                 echo_steps=None, echo_times=None, echo_per_walker=False,
                  weights=None, return_walker_signals=False,
                  b1_scale=None, slice_offsets=None, slice_gradient=0.0,
                  bound_frac=None, T2_bound=None, T1_bound=None,
@@ -356,7 +367,9 @@ def replay_bloch(trajectory, h, G, dt_wf, rf_events, *,
     b1_scale : transmit (B1+) scale of every flip; per walker for an inhomogeneous field.
     slice_offsets, slice_gradient : slice-select off-resonance ``gamma G_slice z_w`` during finite pulses.
     weights : (n_w,) ensemble weights of the walker mean.
-    echo_steps, echo_per_walker : record ``Mxy`` at these SAVE indices, per walker if asked.
+    echo_steps, echo_times, echo_per_walker : record ``Mxy`` at these SAVE indices (block ends), or at these INSTANTS
+        (``echo_times``, s on the schedule's clock: the piece an instant falls in is cut there, so the walker is read in
+        the state it has AT the readout, not at the end of the block), per walker if asked. One of the two.
     t0, M_init, return_state : ``trajectory`` as ONE WINDOW of a longer walk (RPK.md 4.3): its first block end sits
         at ``t0`` on the sequence's clock, every walker starts the window at ``M_init`` ``(n_meas, 3, n_w)`` (the
         state the previous window left it in; equilibrium when None), and with ``return_state`` the state every
@@ -366,7 +379,7 @@ def replay_bloch(trajectory, h, G, dt_wf, rf_events, *,
     Returns
     -------
     signals : (n_meas,) complex walker-mean ``Mx + i My`` at the end, or ``(n_meas, n_echo)`` (``(n_meas,
-        n_echo, n_w)`` with ``echo_per_walker``) when ``echo_steps`` is given, or ``(M_final, signals)`` with the
+        n_echo, n_w)`` with ``echo_per_walker``) when ``echo_steps`` or ``echo_times`` is given, or ``(M_final, signals)`` with the
         per-walker (3, n_w) final magnetisation of the last measurement when ``return_walker_signals``; with
         ``return_state``, ``(M_all, <the above>)``.
     """
@@ -376,7 +389,7 @@ def replay_bloch(trajectory, h, G, dt_wf, rf_events, *,
                              surface_relaxivity=surface_relaxivity, D=D, b1_scale=b1_scale,
                              slice_offsets=slice_offsets, slice_gradient=slice_gradient,
                              bound_frac=bound_frac, T2_bound=T2_bound, T1_bound=T1_bound,
-                             off_resonance_bound=off_resonance_bound, weights=weights, echo_steps=echo_steps, t0=t0)
+                             off_resonance_bound=off_resonance_bound, weights=weights, echo_steps=echo_steps, echo_times=echo_times, t0=t0)
     traj = np.asarray(trajectory, np.float64)
     n_meas = tm.w_lo.shape[0]
     n_w = traj.shape[0]
@@ -419,7 +432,7 @@ def replay_bloch(trajectory, h, G, dt_wf, rf_events, *,
             if echo_out is None:
                 echo_out = np.empty((n_meas, len(rec)) + ((n_w,) if echo_per_walker else ()), np.complex128)
             echo_out[m] = np.asarray(rec)
-    out = _bloch_replay_output(signals, M, echo_out, echo_steps, return_walker_signals)
+    out = _bloch_replay_output(signals, M, echo_out, tm.echo_pieces, return_walker_signals)
     return (M_all, out) if return_state else out
 
 

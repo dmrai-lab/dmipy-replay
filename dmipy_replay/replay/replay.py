@@ -2000,7 +2000,10 @@ class ReplayPack:
         ``backend`` names the propagator, one of :attr:`BLOCH_BACKENDS`: ``"numpy"``, the reference and the default, or
         ``"jax"`` (the ``jax`` extra) where it is stated; both take the same arguments.
 
-        Each piece of the walk (the block grid cut at every RF instant) reads the exact occupancy runs of its own
+        A readout is read at its own instant: the piece of the walk it falls in is cut there, so a readout that is not
+        on a block's end (the sequence's grid is not the pack's) is neither early nor late by up to half a block.
+
+        Each piece of the walk (the block grid cut at every RF instant and every readout) reads the exact occupancy runs of its own
         interval (RPK.md 9.5.7): a walker that changes pool inside a block spends each side of the change in its pool,
         and a block that a pulse splits is split at the pulse. Over each piece the longitudinal magnetisation
         recovers toward 1, ``M_z <- 1 + (M_z - 1) exp(-ell / T1)``, the rate blended by the piece's occupancies; the
@@ -2036,9 +2039,9 @@ class ReplayPack:
         # A finite pulse can start before readout with its centre outside the propagated interval.
         # The window timelines include the part played before the echo.
         _bloch_timeline([e for e in rf if e.t_s <= end + tol], n_t, dt)
-        # the readouts on the pack grid: the sequence's echoes, else its last sample -- the acquisition's own end,
+        # the readouts, at their own instants: the sequence's echoes, else its last sample -- the acquisition's own end,
         # never the walk's, so a shorter acquisition on a longer pack is read at its readout
-        echoes = _echo_blocks(waveform, dt)
+        echoes = _readout_times(waveform)
         single = len(echoes) == 1
         if per_walker and not single:
             raise ValueError("per_walker reads each walker at the readout of a single-echo sequence")
@@ -2126,15 +2129,17 @@ class ReplayPack:
             ends = self._block_ends(T_s)
             n_s = ends.shape[0]
             pos = positions_at(seg.arrays, dict(T=T_s), ends, smoothed=True)
-            local = [e - k0 for e in echoes if (k0 < e <= k0 + n_s - 1) or (k0 == 0 and e == 0)]
+            # each readout at its own instant: the piece it falls in is cut there (not read at the nearest block end)
+            tol_e = 1e-9 * dt
+            local = [t for t in echoes if (t0 + tol_e < t <= t0 + (n_s - 1) * dt + tol_e) or (t0 == 0.0 and t <= tol_e)]
             kw = dict(weights=P["ew"] / P["norm"], t0=t0, M_init=M, return_state=True,
-                      echo_steps=(local or None), echo_per_walker=bool(per_walker and local))
+                      echo_times=(local or None), echo_per_walker=bool(per_walker and local))
             if b1_scale is not None:
                 kw["b1_scale"] = b1_scale
             if relax is not None:
                 # each piece reads the exact occupancy runs of its own interval (RPK.md 9.5.7), the pieces the
                 # propagator will cut: the block grid and every RF instant
-                edges = _bloch_timeline(rf, n_s, dt, t0=t0)[0]
+                edges = _bloch_timeline(rf, n_s, dt, t0=t0, read_times=local)[0]
                 f_comp, f_bound = occupancy_pieces(seg.arrays, col, edges, n_ids, bound_column=bcol,
                                                    event_clock_offset=window_event_t0(seg.meta, t0, T_s) - t0)
                 kw.update(comp_traj=f_comp, **relax)
@@ -3119,9 +3124,10 @@ def _duration(waveform):
     return int(waveform.echo_idx) * float(waveform.dt)
 
 
-def _echo_blocks(waveform, dt_pack):
-    """The stated readouts as block-end indices on the walk's clock."""
-    return [int(round(i * float(waveform.dt) / float(dt_pack))) for i in waveform.readout]
+def _readout_times(waveform):
+    """The stated readouts as instants (s) on the walk's clock: sample ``i`` of the waveform's grid is at ``i dt``,
+    wherever that falls against the pack's blocks."""
+    return [int(i) * float(waveform.dt) for i in waveform.readout]
 
 
 def _refocusing_to_readout(waveform):

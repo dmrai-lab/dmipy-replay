@@ -16,7 +16,7 @@ def replay_bloch_jax(trajectory, h, G, dt_wf, rf_events, *,
                      T2_per_comp=None, T1_per_comp=None,
                      extra_phase_per_step=None,
                      dlog_boundary_unit=None, surface_relaxivity=None, D=None,
-                     echo_steps=None, echo_per_walker=False,
+                     echo_steps=None, echo_times=None, echo_per_walker=False,
                      weights=None, return_walker_signals=False,
                      b1_scale=None, slice_offsets=None, slice_gradient=0.0,
                      bound_frac=None, T2_bound=None, T1_bound=None,
@@ -43,7 +43,7 @@ def replay_bloch_jax(trajectory, h, G, dt_wf, rf_events, *,
                              surface_relaxivity=surface_relaxivity, D=D, b1_scale=b1_scale,
                              slice_offsets=slice_offsets, slice_gradient=slice_gradient,
                              bound_frac=bound_frac, T2_bound=T2_bound, T1_bound=T1_bound,
-                             off_resonance_bound=off_resonance_bound, weights=weights, echo_steps=echo_steps, t0=t0)
+                             off_resonance_bound=off_resonance_bound, weights=weights, echo_steps=echo_steps, echo_times=echo_times, t0=t0)
     n_w, n_t, _ = trajectory.shape
     n_p = tm.k.size
     f32 = jnp.float32
@@ -72,7 +72,7 @@ def replay_bloch_jax(trajectory, h, G, dt_wf, rf_events, *,
     rec = np.concatenate([np.asarray(p[1], np.complex128) for p in parts])
     last = np.concatenate([np.asarray(p[2], np.complex128) for p in parts])
     echo_out = None if tm.echo_pieces is None else rec
-    out = _bloch_replay_output(last, M_all[-1], echo_out, echo_steps, return_walker_signals)
+    out = _bloch_replay_output(last, M_all[-1], echo_out, tm.echo_pieces, return_walker_signals)
     return (M_all, out) if return_state else out
 
 
