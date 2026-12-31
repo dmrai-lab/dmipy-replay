@@ -62,10 +62,11 @@ pulse of 60 ms at 1030 Hz off resonance. One walk read with bands of 0.22,
 0.11, 0.054 and 0.027 `R²/D` gave −0.0075, −0.0032, −0.0021 and −0.0018: the
 part of the bands falls with the square of the band time and is about half of
 the offset at 0.11. The rest, −0.0014 ± 0.0004 over three walks, does not
-depend on their number. It comes from the rounding of the stored contact, which
+depend on their number. Most of it is the rounding of the stored contact, which
 wavers there by half a binding step `D/kappa`: two other walks, rounded in the
 same way, read 0.0012 lower at 1030 Hz and 0.0023 lower at 610 Hz than the same
-walks unrounded, which come out within 0.001. In pulse trains the offset was
+walks unrounded. Unrounded they are 0.0010 ± 0.0003 low at 1030 Hz, for which no
+cause is known. In pulse trains the offset was
 −0.0012 ± 0.0002. At `kappa R/D = 0.2` and dwell `1.5 R²/D` it stayed within
 the standard error in both. Take 0.005 beside the standard error as the error of
 a read at `kappa R/D` up to 1. A coarser band than the reference is reported as
