@@ -27,6 +27,7 @@ class FakeHub:
         self.redirect_self = False     # resolve answers 302 to this host's /blob/ (the Hub's own redirect)
         self.on_request = None         # called with the log entry before the answer is sent
         self.commit_header = None      # a commit to state in X-Repo-Commit instead of the true one
+        self.fault = None              # called with the log entry: None, (status, headers) to answer in its place, or "cut" (half a body)
         self.no_digest = set()         # paths the Hub lists without a sha256 (as for small text files)
         self.url = None
         self._srv = None
@@ -63,6 +64,8 @@ class FakeHub:
         hub = self
 
         class H(http.server.BaseHTTPRequestHandler):
+            cut = False
+
             def log_message(self, *a):
                 pass
 
@@ -79,7 +82,8 @@ class FakeHub:
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 if not head:
-                    self.wfile.write(body)
+                    self.wfile.write(body[:len(body) // 2] if self.cut else body)
+                self.close_connection = True
 
             def refuse(self, code, error, head):
                 self.reply(code, error.encode(), {"X-Error-Code": error}, head)
@@ -95,6 +99,10 @@ class FakeHub:
                 entry = dict(method=self.command, path=self.path, auth=self.headers.get("Authorization"),
                              range=self.headers.get("Range"), kind="other", segs=segs)
                 hub.log.append(entry)
+                fault = hub.fault(entry) if hub.fault else None
+                self.cut = fault == "cut"
+                if fault and not self.cut:
+                    return self.reply(fault[0], b"busy", fault[1], head)
                 if segs[:2] == ["api", "datasets"] and len(segs) == 6 and segs[4] == "revision":
                     entry["kind"] = "api"
                     repo = f"{segs[2]}/{segs[3]}"
