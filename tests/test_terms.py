@@ -46,6 +46,22 @@ def test_the_line_names_the_terms_and_where_a_licence_is_had(caplog):
     assert caplog.records[0].levelno == logging.WARNING                      # shown to a user who set nothing
 
 
+@pytest.mark.parametrize("header, source, line", [
+    ({"pack_license": "CC-BY-NC-4.0"}, "hf://somebody/walks/a.rpk",
+     "This walk is not for commercial use (CC BY-NC 4.0); terms: https://huggingface.co/datasets/somebody/walks"),
+    ({"license": "CC-BY-NC-ND-3.0"}, "/home/someone/a.rpk", "This walk is not for commercial use (CC BY-NC-ND 3.0); terms: in its header"),
+    ({"pack_license": "LicenseRef-House-NC-Terms"}, "hf://somebody/walks/a.rpk",
+     "This walk is not for commercial use (LicenseRef-House-NC-Terms); terms: https://huggingface.co/datasets/somebody/walks"),
+    ({"pack_license": "LicenseRef-Commercial OR CC-BY-NC-4.0"}, "hf://somebody/walks/a.rpk",
+     "This walk is free for research and teaching (CC BY-NC 4.0); use in a product or paid service needs a licence: "
+     "https://huggingface.co/datasets/somebody/walks"),
+])
+def test_a_stranger_s_walk_is_told_of_in_its_own_terms(header, source, line, caplog):
+    """Nobody's walk is offered for sale but by its own header."""
+    terms.say(header, source)
+    assert said(caplog) == [line]
+
+
 def test_the_line_comes_once_for_each_dataset(caplog):
     for path in ("a", "b"):
         terms.say({"pack_license": NC}, f"hf://owner/walks@main/packs/{path}.rpk")

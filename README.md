@@ -355,7 +355,7 @@ teaching (CC BY-NC-SA 4.0), and use in a product or a paid service needs a licen
 walk, `pack.source_license` the licence of the shape that was walked, where the header names one. A header that does not
 state the walk's terms says so in `pack.license`: they are in its dataset.
 
-When a pack is opened, one line on the log says the terms, once a session for each dataset. It blocks nothing. The
+When a pack is opened, one line on the log says the terms of its header, once a session for each dataset. It blocks nothing. The
 environment variable `DMIPY_REPLAY_TERMS=quiet` leaves it out.
 
 ## How this relates to dmipy-sim

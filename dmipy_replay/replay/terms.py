@@ -35,6 +35,13 @@ def source_license(meta):
     return None if other == _stated(meta) else other
 
 
+def _by_name(terms):
+    """The research licence among a header's alternatives, as people write it: ``CC BY-NC-SA 4.0``."""
+    name = next(part for part in terms.split(" OR ") if _research_only(part)).strip()
+    words = name.split("-")
+    return f"CC {'-'.join(words[1:-1])} {words[-1]}" if name.startswith("CC-BY-") else name
+
+
 def _dataset(source):
     """``owner/name`` of a pack read from the Hub, or None."""
     text = str(source)
@@ -46,16 +53,19 @@ def _dataset(source):
 def say(meta, source):
     """Log the terms of a walk, once a session for each dataset. It blocks nothing.
 
-    Free for research alone: said, with where a licence for other use is had. Not stated in a pack from the Hub: said, with the
-    dataset. Any other terms, and a file of one's own without any, are not remarked on."""
+    Free for research alone: said in the header's own terms. That a licence for other use is to be had is said only where the
+    header offers one. Not stated in a pack from the Hub: said, with the dataset. Any other terms, and a file of one's own
+    without any, are not remarked on."""
     if os.environ.get(SETTING) == "quiet":
         return
     terms, dataset = _stated(meta), _dataset(source)
     page = None if dataset is None else f"https://huggingface.co/datasets/{dataset}"
-    if _research_only(terms):
-        where = meta.get("pack_license_url") or page or "LICENSING.md"
-        line = ("This walk is free for research and teaching (CC BY-NC-SA 4.0); use in a product or paid service needs a licence: "
-                f"{where}")
+    offer = meta.get("pack_license_url")
+    if _research_only(terms) and (offer or "LicenseRef-Commercial" in terms):
+        line = (f"This walk is free for research and teaching ({_by_name(terms)}); use in a product or paid service needs a licence: "
+                f"{offer or page or 'LICENSING.md'}")
+    elif _research_only(terms):
+        line = f"This walk is not for commercial use ({_by_name(terms)}); terms: {page or 'in its header'}"
     elif not terms and page is not None:
         line = f"The terms of this walk are not in its file, but in its dataset: {page}"
     else:
