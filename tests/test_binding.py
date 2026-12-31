@@ -72,7 +72,7 @@ def test_binding_contact_grows_and_keeps_each_window_endpoint():
 
 
 def test_rounded_bands_bind_no_water_that_has_met_no_wall():
-    """A shop pack keeps few bits a band. Water that first touches at half time must not bind before, however coarse the rounding."""
+    """A pack may keep few bits a band. Water that first touches at half time must not bind before, however coarse the rounding."""
     from dmipy_replay.replay.binding_contact import bound_start, contact_bridges
 
     n, K = 2000, 64
