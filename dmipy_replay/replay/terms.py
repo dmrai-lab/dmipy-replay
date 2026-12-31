@@ -1,8 +1,8 @@
 """The terms a stored walk may be used under, and the one line that says them when a pack is opened.
 
-Two licences can stand in a header. ``pack_license`` is the walk's own: what a reader of the pack may do with it. ``license`` is
-the one of the shape that was walked, which somebody else may have published. A pack's ``license`` gives the first, its
-``source_license`` the second. A header may also keep the walk's own terms under ``license`` and no others; they are known by
+Two licences can stand in a header. ``pack_license`` is the walk's own: what a reader of the pack may do with it.
+``source_license``, in older headers ``license``, is the one of the shape that was walked, which somebody else may have
+published. A pack's ``license`` gives the first, its ``source_license`` the second. A header may also keep the walk's own terms under ``license`` and no others; they are known by
 what they forbid, so a wide licence there is never taken for the walk's.
 """
 import logging
@@ -31,7 +31,7 @@ def walk_license(meta):
 
 def source_license(meta):
     """The licence of the shape that was walked, or None where the header names none beside the walk's."""
-    other = meta.get("license")
+    other = meta.get("source_license") or meta.get("license")
     return None if other == _stated(meta) else other
 
 

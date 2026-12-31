@@ -35,6 +35,9 @@ def test_the_shape_s_licence_is_never_given_as_the_walk_s():
     both = ReplayPack(arrays, {"license": "MIT", "pack_license": NC})
     assert both.license == NC and both.source_license == "MIT"
     assert ReplayPack(arrays, {"pack_license": NC}).source_license is None
+    new = ReplayPack(arrays, {"pack_license": NC, "source_license": "MIT"})
+    assert new.license == NC and new.source_license == "MIT"
+    assert ReplayPack(arrays, {"source_license": "CC-BY-4.0"}).license == terms.NOT_STATED
     own = ReplayPack(arrays, {"license": NC})                                    # as the published mosaics keep them
     assert own.license == NC and own.source_license is None
 
