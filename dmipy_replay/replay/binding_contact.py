@@ -27,6 +27,9 @@ class _ContactBridge:
         return np.linspace(0, 1, _SAMPLES_PER_BAND * max(1, self.bands.shape[1]) + 1)
 
     def monotone(self, rows):
+        """The nearest growing curve, half way between the largest value so far and the smallest to come, at most the window's own
+        end. It may begin a little below the window's start: the stored bands waver by their rounding, up as often as down,
+        and cutting the dips there would leave the rises as contact of water that has met no wall yet."""
         grid = self.grid
         base = self.base[rows, None]
         end = base + self.slope[rows, None]
@@ -36,13 +39,12 @@ class _ContactBridge:
         spectrum[:, 1:self.bands.shape[1] + 1].imag = -0.5 * self.bands[rows]
         sampled = np.fft.irfft(spectrum, n=2 * intervals, axis=1, norm="forward")[:, :grid.size]
         sampled += base + self.slope[rows, None] * grid
-        np.clip(sampled, base, end, out=sampled)
         sampled[:, :1], sampled[:, -1:] = base, end
         lower = np.maximum.accumulate(sampled, axis=1)
         np.minimum.accumulate(sampled[:, ::-1], axis=1, out=sampled[:, ::-1])
         lower += sampled
         lower *= 0.5
-        return lower
+        return np.minimum(lower, end, out=lower)
 
     def first_crossings(self, contact, rows, level, start, stop):
         """Invert the monotone, piecewise-linear contact from the last stored instant."""
@@ -111,7 +113,7 @@ def bound_start(bridges, n_walkers, window, *, D, K, seed, places=None):
     for walkers in _walker_blocks(relevant, n_walkers):
         contacts = [bridge.monotone(walkers) for bridge in relevant]
         contact = contacts[-1]
-        share = contact[:, left] + (x - left) * (contact[:, left + 1] - contact[:, left])
+        share = np.maximum(contact[:, left] + (x - left) * (contact[:, left + 1] - contact[:, left]), 0)
         increment[walkers] = share
         draw, _, _ = _uniforms(seed, places[walkers], np.full(walkers.size, np.iinfo(np.uint32).max)).T
         level = share * draw

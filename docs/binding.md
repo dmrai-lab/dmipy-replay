@@ -44,6 +44,14 @@ The vector read carries no surface relaxation or susceptibility field phase.
 It requires zero frequency offset for the bound pool and banded contact. It gives
 magnetisation, not positions: a gradient during or after binding is not read.
 
+Bands are stored with few bits, so a stored curve wavers a little, also for a
+molecule that has met no wall yet. The reader keeps the dips below the start as
+it keeps the rises; cutting them off would bind such water. One walk between
+planes at `kappa R/D = 3.1`, with a waver of 0.037 of a binding step `D/kappa`,
+reads 0.0005 low in the early pulses of a train, and 0.0103 low with the cut.
+The error that is left grows with the waver: 0.0038 at 0.11 of a step, 0.0084 at
+0.37.
+
 The contact bands resolve a read from three band times after the start or
 after the last RF pulse. The result flags earlier samples and reports an early
 cohort error where measured. `contact_band_offset` gives the reference offset
