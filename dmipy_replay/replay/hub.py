@@ -18,14 +18,24 @@ manifest) are kept by revision, as before. See :mod:`dmipy_replay.replay.hub_cac
 A token is read
 from ``HF_TOKEN``, then the Hub client's own token file, when present, and is sent only to the Hub's own host (never
 across a redirect to another); public datasets need none.
+
+A busy Hub (HTTP 429, 500, 502, 503, 504) and a connection that breaks are tried again, :data:`TRIES` times in all. The wait
+is what the answer states, else 2, 4, 8 ... seconds; all requests to that host wait together, and one line in the log says
+so. A name that does not resolve and a refused connection are told at once.
 """
+import email.utils
 import hashlib
+import http.client
 import json
+import logging
 import os
+import random
 import re
 import shutil
+import ssl
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -40,9 +50,12 @@ from .terms import source_license, walk_license
 ENDPOINT = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
 MANIFEST = "manifest.json"
 TIMEOUT_S = 60
+#: how often one request is made before it is given up, and the longest wait between two of them (s)
+TRIES, LONGEST_WAIT_S = 6, 120
+_LOG = logging.getLogger("dmipy_replay.hub")
 
 __all__ = ["fetch", "fetch_windows", "fetch_tree", "manifest", "packs", "parse_address", "parse_uri", "pin", "Pinned",
-           "is_hub_uri", "revision_of", "cache_dir", "HubError", "UnknownRevision", "NoSuchFile", "PrivateOrMissing"]
+           "is_hub_uri", "revision_of", "cache_dir", "HubError", "UnknownRevision", "NoSuchFile", "PrivateOrMissing", "HubBusy"]
 
 _SHA = re.compile(r"[0-9a-f]{40}")
 _SAFE_DIR = re.compile(r"[A-Za-z0-9._-]+")
@@ -68,6 +81,10 @@ class NoSuchFile(HubError):
 
 class PrivateOrMissing(HubError):
     """The Hub answers a private dataset and one that does not exist the same way."""
+
+
+class HubBusy(HubError):
+    """The Hub asked to come back later, failed, or broke the connection on each of :data:`TRIES` attempts."""
 
 
 @dataclass(frozen=True)
@@ -210,6 +227,85 @@ class _Redirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_Redirect())
 
 
+# ------------------------------- trying again -------------------------------
+_BUSY = frozenset({429, 500, 502, 503, 504})
+_BROKEN = (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, TimeoutError, http.client.IncompleteRead,
+           ssl.SSLEOFError, ssl.SSLZeroReturnError)
+_sleep, _now = time.sleep, time.monotonic
+_HOLDS: dict[tuple, tuple[float, float]] = {}        # host -> (when the wait was set, when it ends): one for every thread
+_HOLDS_LOCK = threading.Lock()
+
+
+def _stated_wait(headers):
+    """The seconds an answer asks to wait: ``Retry-After`` (seconds, or a date), else the Hub's own ``RateLimit``
+    (``"resolvers";r=0;t=134``: nothing left, 134 s to the next window); None where it states neither."""
+    after = (headers.get("Retry-After") or "").strip() if headers is not None else ""
+    if after:
+        if re.fullmatch(r"\d+(\.\d+)?", after):
+            return float(after)
+        try:
+            return max(0.0, email.utils.parsedate_to_datetime(after).timestamp() - time.time())
+        except (TypeError, ValueError):
+            pass
+    limit = (headers.get("RateLimit") or "") if headers is not None else ""
+    waits = [float(m[1]) for m in re.finditer(r";\s*r=0\s*;\s*t=(\d+)", limit)]
+    return max(waits) if waits else None
+
+
+def _why_again(error):
+    """``(why, the wait the answer states or None)`` of a failure worth another try, or None for one that is final."""
+    if isinstance(error, urllib.error.HTTPError):
+        return (f"HTTP {error.code}", _stated_wait(error.headers)) if error.code in _BUSY else None
+    cause = error.reason if isinstance(error, urllib.error.URLError) else error
+    return (f"the connection broke, {type(cause).__name__}", None) if isinstance(cause, _BROKEN) else None
+
+
+def _plain(url):
+    """``url`` without its query: a redirect's may carry a signature, which belongs in no message."""
+    return urllib.parse.urlsplit(url)._replace(query="", fragment="").geturl()
+
+
+def _wait_out(host):
+    """Wait while ``host`` is on hold; the threads that waited for one hold go on a little apart."""
+    while (left := _HOLDS.get(host, (0.0, float("-inf")))[1] - _now()) > 0:
+        _sleep(left + random.uniform(0, min(2.0, left / 4)))
+
+
+def _hold(host, began, seconds, why, attempt):
+    """Put ``host`` on hold for ``seconds``. A request that began before the present hold was set brings no news: it waits that one out."""
+    with _HOLDS_LOCK:
+        now = _now()
+        set_at, until = _HOLDS.get(host, (float("-inf"), float("-inf")))
+        if began < set_at and until > now:
+            return
+        _HOLDS[host] = now, now + seconds
+    _LOG.warning("%s: %s; waiting %.0f s, then trying again (%d of %d)", host[1], why, seconds, attempt + 2, TRIES)
+
+
+def _persevere(once, url):
+    """``once()``, made again after a wait when the server is busy or the connection breaks."""
+    host = _origin(url)
+    for attempt in range(TRIES):
+        _wait_out(host)
+        began = _now()
+        try:
+            return once()
+        except (OSError, http.client.IncompleteRead) as error:
+            again = _why_again(error)
+            if again is None:
+                raise
+            why, stated = again
+            limited = isinstance(error, urllib.error.HTTPError) and error.code == 429
+            if isinstance(error, urllib.error.HTTPError):
+                error.close()
+        if attempt + 1 < TRIES:
+            wait = 2.0 ** (attempt + 1) * random.uniform(1, 1.25) if stated is None else stated
+            _hold(host, began, min(max(wait, 1.0), LONGEST_WAIT_S), why, attempt)
+    advice = (" The Hub allows fewer requests without a token: a free account's token in HF_TOKEN raises the limit. "
+              + _token_sentence()) if limited else ""
+    raise HubBusy(_plain(url), f"{why} on each of {TRIES} attempts.{advice}")
+
+
 def _urlopen(request):
     return _OPENER.open(request, timeout=TIMEOUT_S)
 
@@ -222,13 +318,32 @@ def _open(url, *, headers=None, method=None, commit=None):
         tok = _token()
         if tok:
             h["Authorization"] = f"Bearer {tok}"
-    r = _urlopen(urllib.request.Request(url, headers=h, method=method))
+    r = _persevere(lambda: _urlopen(urllib.request.Request(url, headers=h, method=method)), url)
     got = getattr(r, "headers", None) and r.headers.get("X-Repo-Commit")
     if commit and got and got != commit:
         r.close()
         raise HubError(f"{url}: the Hub answered from commit {got}, the open is pinned to {commit}; "
                        "a branch moved between two requests of one open, and the two are not mixed")
     return r
+
+
+def _pieces(r):
+    """The body of an open response in pieces; one that ends before the length it stated is a broken connection."""
+    stated = getattr(r, "headers", None) and r.headers.get("Content-Length")
+    got = 0
+    for piece in iter(lambda: r.read(1 << 24), b""):
+        got += len(piece)
+        yield piece
+    if stated is not None and got < int(stated):
+        raise http.client.IncompleteRead(b"", int(stated) - got)
+
+
+def _body(url, **how):
+    """``(body, status)`` of ``url``, whole; read again when the connection breaks on the way."""
+    def once():
+        with _open(url, **how) as r:
+            return b"".join(_pieces(r)), r.status
+    return _persevere(once, url)
 
 
 def _address(repo, revision, path=None):
@@ -264,9 +379,7 @@ def _get(url, *, byte_range=None, where=None):
     if byte_range is not None:
         headers["Range"] = f"bytes={int(byte_range[0])}-{int(byte_range[1])}"
     try:
-        with _open(url, headers=headers, commit=where.sha if where else None) as r:
-            body = r.read()
-            status = r.status
+        body, status = _body(url, headers=headers, commit=where.sha if where else None)
     except urllib.error.HTTPError as e:
         if where is None:
             raise
@@ -286,8 +399,7 @@ def revision_of(repo, revision=None):
     repo, stated = _split_repo(repo)
     revision = _reconcile(repo, stated, revision) or "main"
     try:
-        with _open(f"{ENDPOINT}/api/datasets/{repo}/revision/{urllib.parse.quote(revision, safe='')}") as r:
-            sha = json.loads(r.read())["sha"]
+        sha = json.loads(_body(f"{ENDPOINT}/api/datasets/{repo}/revision/{urllib.parse.quote(revision, safe='')}")[0])["sha"]
     except urllib.error.HTTPError as e:
         raise _refused(e, repo, revision, None, "revision") from None
     if _SHA.fullmatch(revision) and sha != revision:
@@ -340,23 +452,30 @@ def pin(uri, revision=None):
 
 def _download(url, dest, *, where=None, sha256=None):
     """``url`` into ``dest``, written beside it and renamed into place. With ``sha256`` the digest is computed on the way
-    and checked before the rename: a file that differs is refused by name and not kept."""
+    and checked before the rename: a file that differs is refused by name and not kept. A file that breaks off on the way is
+    begun again, and never kept as whole."""
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     tmp = tempfile.NamedTemporaryFile(dir=os.path.dirname(dest), prefix=hub_cache.TMP, delete=False)
-    try:
+    def once():
+        tmp.seek(0)
+        tmp.truncate()
         h = hashlib.sha256()
+        with _open(url, commit=where.sha if where else None) as r:
+            for piece in _pieces(r):
+                h.update(piece)
+                tmp.write(piece)
+        return h.hexdigest()
+
+    try:
         try:
-            with _open(url, commit=where.sha if where else None) as r:
-                for chunk in iter(lambda: r.read(1 << 24), b""):
-                    h.update(chunk)
-                    tmp.write(chunk)
+            digest = _persevere(once, url)
         except urllib.error.HTTPError as e:
             if where is None:
                 raise
             raise _refused(e, where.repo, where.sha, where.path, "file") from None
         tmp.close()
-        if sha256 is not None and h.hexdigest() != sha256:
-            raise ValueError(f"{where.uri if where else url}: the file's sha256 is {h.hexdigest()}, the Hub states "
+        if sha256 is not None and digest != sha256:
+            raise ValueError(f"{where.uri if where else url}: the file's sha256 is {digest}, the Hub states "
                              f"{sha256}; refusing to load it (nothing was kept)")
         os.replace(tmp.name, dest)
     finally:
@@ -395,8 +514,7 @@ def _digests(repo, sha):
         with open(local) as f:
             return json.load(f)
     try:
-        with _open(f"{ENDPOINT}/api/datasets/{repo}/revision/{urllib.parse.quote(sha, safe='')}?blobs=true", commit=sha) as r:
-            body = json.loads(r.read())
+        body = json.loads(_body(f"{ENDPOINT}/api/datasets/{repo}/revision/{urllib.parse.quote(sha, safe='')}?blobs=true", commit=sha)[0])
     except urllib.error.HTTPError as e:
         raise _refused(e, repo, sha, None, "revision") from None
     if body.get("sha") != sha:
