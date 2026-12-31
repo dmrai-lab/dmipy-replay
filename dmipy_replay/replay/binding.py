@@ -31,7 +31,7 @@ _TWO_RADII = "sealed cylinders of different radii"
 _SHARE = "bound share"
 _PULSES = "pulse-train M_z"
 
-# Strength is kappa R / D. The error of a shared measurement is recorded as such.
+# Strength is kappa R / D, R the largest of several radii, and in a sheath the inner one, as it was measured. The error of a shared measurement is recorded as such.
 _BINDING_COVERAGE = (
     _Coverage(_PLANES, _STARTS, _SHARE, 1, "SE at most 0.003"),
     _Coverage(_CYLINDER, _STARTS, _SHARE, 1, "within 3 SE (0.0015)"),
@@ -54,6 +54,12 @@ _BINDING_COVERAGE = (
     _Coverage(_CYLINDER, ("free",), _PULSES, 1, "uneven timing +0.0007 +/- 0.0007; whole cycles -0.0025 +/- 0.0010"),
     _Coverage(_CYLINDER, ("bound",), _PULSES, 1, "uneven timing 0.0004 +/- 0.0005; whole cycles -0.0040 +/- 0.0014"),
     _Coverage(_CYLINDER, ("equilibrium",), _PULSES, 1, "uneven timing 0.0004 +/- 0.0005; whole cycles -0.0019 +/- 0.0012"),
+    _Coverage(_PLANES, _STARTS, _PULSES, 5, "thirty pulses, total before each: kappa R/D = 3.1 at most 0.0047 +/- 0.0033, 5 at most 0.0098 +/- 0.0038"),
+    _Coverage(_CYLINDERS_IN, _STARTS, _PULSES, 1, "pores that share no water: the measurements of one sealed cylinder"),
+    _Coverage(_ANNULUS, _STARTS, _PULSES, 1, "five uneven pulses, total before each: at most 0.0010 +/- 0.0005; thirty at kappa R/D = 1.5e-4 at most 0.0089 +/- 0.0034"),
+    # between many cylinders a train was measured at binding so weak that a molecule's total contact alone counts, whatever the radii
+    _Coverage(_CYLINDERS_OUT, _STARTS, _PULSES, 4.17e-4, "as between cylinders of different radii"),
+    _Coverage(_TWO_RADII, _STARTS, _PULSES, 4.17e-4, "thirty pulses in five packings of up to 0.7 and 1 or 1.4 and 2 um, total before and after each: at most 0.0061 +/- 0.0025"),
 )
 
 
@@ -61,11 +67,34 @@ def _unproven(detail, nearest):
     raise ValueError(f"binding_geometry_unproven: {detail}; nearest served case: {nearest}")
 
 
-def _binding_geometry(spec):
-    """Recognise the reflecting cells by their walls and seeded water."""
+def _water_between_walls(faces):
+    """The served name, smallest and largest radius of the water that touches ``faces``, ``[(wall, its side)]`` of several sealed cylinders; None for another picture."""
+    if any(w.surface.kind != "cylinder" or w.surface.length is not None or w.surface.instances is None for w, _ in faces):
+        return None
+    sides = {side: [np.asarray(w.surface.instances.get(key), float) for w, at in faces if at == side for key in ("radii", "centers")]
+             for side in ("inside", "outside")}
+    inner, outer = sides["outside"], sides["inside"]             # the water lies outside its inner walls and inside its outer ones
+    if inner and outer:
+        a, b = (np.column_stack([np.concatenate(v[1::2]), np.concatenate(v[0::2])]) for v in (inner, outer))
+        a, b = (v[np.lexsort(v.T[:-1])] for v in (a, b))
+        if a.shape == b.shape and np.allclose(a[:, :-1], b[:, :-1], rtol=0, atol=1e-6 * b[:, -1].min()) and np.all(b[:, -1] > a[:, -1]):
+            return _ANNULUS, float(a[:, -1].min()), float(a[:, -1].max())
+        return None
+    radii = np.concatenate((inner or outer)[0::2])
+    one = np.all(radii == radii[0])
+    if radii.size == 1:
+        return (_CYLINDER, float(radii[0]), float(radii[0])) if outer else None
+    return (_CYLINDERS_OUT if inner else _CYLINDERS_IN) if one else _TWO_RADII, float(radii.min()), float(radii.max())
+
+
+def _binding_geometry(spec, water=None):
+    """Recognise the reflecting cell of the seeded water, or of the pool ``water`` of a tissue whose waters do not mix."""
     if spec is None:
         _unproven("the substrate geometry is missing", _CYLINDER)
     walls = spec.walls
+    if water is not None:
+        faces = [(w, side) for w in walls for side, pool in (("inside", w.inside_pool), ("outside", w.outside_pool)) if pool == water]
+        walls = [w for w, _ in faces]
     if any(wall.permeability_table is not None or wall.permeability.in_to_out or wall.permeability.out_to_in
            for wall in walls):
         _unproven("permeable walls", _PLANES if any(w.surface.kind == "plane" for w in walls) else _CYLINDER)
@@ -74,6 +103,10 @@ def _binding_geometry(spec):
     if spec.seeding.rule != "uniform_by_volume":
         _unproven(f"seeding rule {spec.seeding.rule!r}", "uniform volume in " + _CYLINDER)
     seeded = set(spec.seeding.pools)
+    if water is not None:
+        if water not in seeded:
+            _unproven(f"no water was started in pool {water!r}", _CYLINDER)
+        seeded = {water}
     wet = {p.id for p in spec.pools if p.water_fraction is not None and p.water_fraction > 0}
     if not seeded or not seeded <= wet or any(p.on_surface is not None for p in spec.pools):
         _unproven("the seeded pools are not volume water", _CYLINDER)
@@ -81,7 +114,8 @@ def _binding_geometry(spec):
     boundary = tuple(domain.boundary)
     if not walls and len(seeded) == 1 and boundary.count("reflect") == 1:
         axis = boundary.index("reflect")
-        return _PLANES, (domain.box_max[axis] - domain.box_min[axis]) / 2
+        half = (domain.box_max[axis] - domain.box_min[axis]) / 2
+        return _PLANES, half, half
 
     if len(walls) == 1:
         wall = walls[0]
@@ -95,14 +129,14 @@ def _binding_geometry(spec):
             else:
                 radii = surface.instances.get("radii") or []
             if len(radii) == 1 and inside and "reflect" not in boundary:
-                return (_CYLINDER if kind == "cylinder" else _SPHERE), float(radii[0])
+                return (_CYLINDER if kind == "cylinder" else _SPHERE), float(radii[0]), float(radii[0])
             if len(radii) > 1 and (inside or outside) and "reflect" not in boundary:
                 if kind == "sphere" and len(set(radii)) == 1:
-                    return (_SPHERES_IN if inside else _SPHERES_OUT), float(min(radii))
+                    return (_SPHERES_IN if inside else _SPHERES_OUT), float(min(radii)), float(max(radii))
                 if kind == "cylinder":
                     if len(set(radii)) == 1:
-                        return (_CYLINDERS_IN if inside else _CYLINDERS_OUT), float(min(radii))
-                    return _TWO_RADII, float(min(radii))
+                        return (_CYLINDERS_IN if inside else _CYLINDERS_OUT), float(min(radii)), float(max(radii))
+                    return _TWO_RADII, float(min(radii)), float(max(radii))
 
     if len(walls) == 2 and "reflect" not in boundary and all(
         w.surface.kind == "cylinder" and w.surface.instances is None and w.surface.length is None
@@ -114,20 +148,24 @@ def _binding_geometry(spec):
         if (seeded == {outer.inside_pool} == {inner.outside_pool} and b.radius > a.radius
                 and not np.any(np.cross(a.axis, b.axis))
                 and not np.any(np.cross(np.subtract(a.center, b.center), a.axis))):
-            return _ANNULUS, float(a.radius)
+            return _ANNULUS, float(a.radius), float(a.radius)
 
+    if water is not None and "reflect" not in boundary and faces:
+        found = _water_between_walls(faces)
+        if found is not None:
+            return found
     kinds = ", ".join(sorted({wall.surface.kind for wall in walls}))
     _unproven(kinds if kinds else "domain boundaries", _PLANES if not walls or kinds == "plane" else _CYLINDER)
 
 
-def binding_coverage(spec, diffusivity, kappa, start, observable):
+def binding_coverage(spec, diffusivity, kappa, start, observable, water=None):
     """Require a measured cell and return its evidence and diffusion time."""
-    geometry, radius = _binding_geometry(spec)
+    geometry, radius, largest_radius = _binding_geometry(spec, water)
     if not np.isfinite(radius) or radius <= 0:
         _unproven("missing positive radius or half-width", geometry)
     if diffusivity is None or not np.isfinite(diffusivity) or diffusivity <= 0:
         raise ValueError("binding_diffusivity_missing: binding needs a positive stored diffusivity")
-    strength = kappa * radius / diffusivity
+    strength = kappa * largest_radius / diffusivity
     rows = [row for row in _BINDING_COVERAGE if row.geometry == geometry]
     matching = [row for row in rows if row.observable == observable and start in row.starts]
     for row in matching:

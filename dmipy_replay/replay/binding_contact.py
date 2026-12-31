@@ -1,6 +1,6 @@
 """Reversible binding driven by first crossings of the stored contact bridge."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 
 import numpy as np
@@ -84,6 +84,11 @@ def contact_bridges(windows, n_walkers, acquisition_end):
     return bridges
 
 
+def of_walkers(bridges, rows):
+    """The same contact, of the walkers ``rows`` only."""
+    return [replace(b, base=b.base[rows], slope=b.slope[rows], bands=b.bands[rows]) for b in bridges]
+
+
 def _walker_blocks(bridges, n_walkers, block_size=None):
     columns = sum(bridge.grid.size for bridge in bridges)
     budget = max(1, (1 << 20) // max(1, columns))
@@ -92,8 +97,9 @@ def _walker_blocks(bridges, n_walkers, block_size=None):
         yield np.arange(begin, min(begin + size, n_walkers))
 
 
-def bound_start(bridges, n_walkers, window, *, D, K, seed):
-    """Draw starting points with respect to the local-time measure of [0, window]."""
+def bound_start(bridges, n_walkers, window, *, D, K, seed, places=None):
+    """Draw starting points with respect to the local-time measure of [0, window]. ``places`` as in :func:`binding_events`."""
+    places = np.arange(n_walkers) if places is None else places
     if D is None or not np.isfinite(D) or D <= 0:
         raise ValueError("binding_diffusivity_missing: binding needs a positive stored diffusivity")
     relevant = [bridge for bridge in bridges if bridge.origin < window]
@@ -109,7 +115,7 @@ def bound_start(bridges, n_walkers, window, *, D, K, seed):
         contact = contacts[-1]
         share = np.maximum(contact[:, left] + (x - left) * (contact[:, left + 1] - contact[:, left]), 0)
         increment[walkers] = share
-        draw, _, _ = _uniforms(seed, walkers, np.full(walkers.size, np.iinfo(np.uint32).max)).T
+        draw, _, _ = _uniforms(seed, places[walkers], np.full(walkers.size, np.iinfo(np.uint32).max)).T
         level = share * draw
         levels[walkers] = level
         sample = np.where(share > 0, np.inf, 0)
@@ -125,8 +131,10 @@ def bound_start(bridges, n_walkers, window, *, D, K, seed):
 
 
 def binding_events(bridges, n_walkers, *, kappa, tau, D, seed, acquisition_end,
-                   bound_origins=None, bound_levels=None, walker_block_size=None):
-    """Draw exponential level increments and dwells, resuming at the crossed stored instant."""
+                   bound_origins=None, bound_levels=None, walker_block_size=None, places=None):
+    """Draw exponential level increments and dwells, resuming at the crossed stored instant. ``places``: each walker's place in
+    the pack where the bridges hold a part of it. The draws go by that place, so two parts read with one seed share none."""
+    places = np.arange(n_walkers) if places is None else places
     if not np.isfinite(kappa) or kappa < 0:
         raise ValueError("binding_kappa_invalid: kappa must be finite and non-negative")
     if bound_origins is None and (kappa == 0 or acquisition_end == 0):
@@ -141,7 +149,7 @@ def binding_events(bridges, n_walkers, *, kappa, tau, D, seed, acquisition_end,
     for walkers in _walker_blocks(bridges, n_walkers, walker_block_size):
         origins = None if bound_origins is None else bound_origins[walkers]
         levels = None if bound_levels is None else bound_levels[walkers]
-        blocks.append(_contact_block(bridges, walkers, kappa=kappa, tau=tau, D=D, seed=seed,
+        blocks.append(_contact_block(bridges, walkers, places[walkers], kappa=kappa, tau=tau, D=D, seed=seed,
                                      acquisition_end=acquisition_end, bound_origins=origins, bound_levels=levels))
     if not blocks:
         offsets = np.zeros(1, np.int64)
@@ -150,7 +158,7 @@ def binding_events(bridges, n_walkers, *, kappa, tau, D, seed, acquisition_end,
     return blocks[0] if len(blocks) == 1 else EventList.concatenate(blocks)
 
 
-def _contact_block(bridges, walkers, *, kappa, tau, D, seed, acquisition_end, bound_origins, bound_levels):
+def _contact_block(bridges, walkers, places, *, kappa, tau, D, seed, acquisition_end, bound_origins, bound_levels):
     n_walkers = walkers.size
     rows = np.arange(n_walkers)
     level = np.zeros(n_walkers)
@@ -161,7 +169,7 @@ def _contact_block(bridges, walkers, *, kappa, tau, D, seed, acquisition_end, bo
     if bound_origins is not None:
         stored[:] = origin
         level[:] = bound_levels
-        _, _, dwells = _uniforms(seed, walkers, np.full(rows.size, np.iinfo(np.uint32).max)).T
+        _, _, dwells = _uniforms(seed, places, np.full(rows.size, np.iinfo(np.uint32).max)).T
         delay[:] = -np.log(dwells) * tau
         walker_batches.append(rows)
         start_batches.append(np.zeros(n_walkers))
@@ -171,7 +179,7 @@ def _contact_block(bridges, walkers, *, kappa, tau, D, seed, acquisition_end, bo
     contacts = [bridge.monotone(walkers) for bridge in bridges] if kappa > 0 and rows.size else []
     ordinal = 0
     while kappa > 0 and rows.size:
-        increments, _, dwells = _uniforms(seed, walkers[rows], np.full(rows.size, ordinal)).T
+        increments, _, dwells = _uniforms(seed, places[rows], np.full(rows.size, ordinal)).T
         level[rows] += -np.log(increments) * D / kappa
         stop = acquisition_end - delay[rows] + origin[rows]
         hits = np.full(rows.size, np.inf)

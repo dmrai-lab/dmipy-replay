@@ -1978,12 +1978,12 @@ class ReplayPack:
                        for column in compartment.get("columns") or ())
                 or any(key.rsplit("/", 1)[-1].startswith("bound_events_") for key in self.arrays))
 
-    def _assert_binding_read(self, tissue=None):
+    def _assert_binding_read(self, tissue=None, rows=None):
         if self._has_walked_binding():
             raise ValueError("binding_already_walked: the walk already carries bound events")
         weights = self.arrays.get("spin_weights")
         if weights is not None:
-            weights = np.asarray(weights)
+            weights = np.asarray(weights) if rows is None else np.asarray(weights)[rows]
             if weights.size and not np.all(weights == weights.flat[0]):
                 raise ValueError("binding_geometry_unproven: varying spin weights; nearest served case: "
                                  "uniform volume water in one sealed cylinder")
@@ -2018,13 +2018,16 @@ class ReplayPack:
             if unsupported:
                 raise ValueError(f"binding_tissue_unsupported: {', '.join(unsupported)}")
 
-    def _binding_diffusivity(self):
+    def _binding_diffusivity(self, compartment=None):
+        """The diffusivity of the water read (m^2/s): of pool ``compartment``, else the one all the pack's waters share."""
         spec = self.substrate
         D = self.diffusivity
         if spec is not None:
-            water = {D if pool.D is None else pool.D for pool in spec.pools if pool.water_fraction is not None and pool.water_fraction > 0}
-            if len(water) > 1 or (water and D not in water):
+            water = [D if pool.D is None else pool.D for pool in spec.pools
+                     if pool.water_fraction is not None and pool.water_fraction > 0 and compartment in (None, pool.id)]
+            if any(abs(d - water[0]) > 1e-9 * water[0] for d in water) or (water and compartment is None and abs(D - water[0]) > 1e-9 * D):
                 raise ValueError("binding_diffusivity_ambiguous: contact curve needs one stored water diffusivity")
+            D = water[0] if water and compartment is not None else D
         return D
 
     def _binding_contact_band(self, *windows):
@@ -2042,28 +2045,44 @@ class ReplayPack:
             band = max(band, duration / count)
         return band
 
-    def _binding_events(self, *, kappa, tau, seed, acquisition_end):
-        from .binding_contact import contact_bridges, binding_events
+    def _binding_walkers(self, compartment):
+        """The rows that started in pool ``compartment`` and stay there; None for a read of every walker."""
+        if compartment is None:
+            return None
+        labels = self.arrays.get("comp_static")
+        if labels is None:
+            raise ValueError("binding_compartment_unstated: the pack does not store which water each walker belongs to for the whole walk")
+        rows = np.flatnonzero(np.asarray(labels) == compartment)
+        if not rows.size:
+            raise ValueError(f"binding_compartment_empty: no walker belongs to pool {compartment!r}")
+        return rows
 
-        D = self._binding_diffusivity()
+    def _binding_events(self, *, kappa, tau, seed, acquisition_end, rows=None, compartment=None):
+        from .binding_contact import contact_bridges, binding_events, of_walkers
+
+        D = self._binding_diffusivity(compartment)
         end = float(acquisition_end)
         horizon = self.T_window * self.n_windows
         if not np.isfinite(end) or not 0 <= end <= np.nextafter(horizon, np.inf):
             raise ValueError("binding_acquisition_invalid: acquisition_end lies outside the stored walk")
         end = min(end, horizon)
         self._assert_windows_reach(end)
-        n_walkers = self.n_walkers
+        n_walkers = self.n_walkers if rows is None else rows.size
         windows = self._windows()
         self._binding_contact_band(*windows[:1])
-        bridges = [] if kappa == 0 else contact_bridges(windows, n_walkers, end)
+        bridges = [] if kappa == 0 else contact_bridges(windows, self.n_walkers, end)
+        bridges = bridges if rows is None else of_walkers(bridges, rows)
         return binding_events(bridges, n_walkers, kappa=kappa, tau=tau, D=D,
-                              seed=seed, acquisition_end=end)
+                              seed=seed, acquisition_end=end, places=rows)
 
     def replay_binding(self, *, times, kappa, tau, seed, T1_free, T2_free, T1_bound, T2_bound,
                        rf=(), initial_mz=1.0, route="contact", recover_longitudinal=False,
                        longitudinal=None, rf_step_s=None, start="free", window=None,
-                       K=None, error_floor=None, walker_block_size=128, tissue=None, rf_step_error=None, delta_omega_b=None):
+                       K=None, error_floor=None, walker_block_size=128, tissue=None, rf_step_error=None, delta_omega_b=None, compartment=None):
         """Read free, bound and total magnetisation without gradients.
+
+        ``compartment`` reads one water of a tissue whose walls let nothing through, by its pool id: the axons, the sheaths or the
+        water between. ``kappa`` holds at every wall it touches. Loss at those walls goes in as this water's ``T2_free``.
 
         This vector read carries no surface relaxation or susceptibility field phase.
         Times increase from zero in seconds. Set longitudinal="recover" to include regrowth
@@ -2081,9 +2100,10 @@ class ReplayPack:
         from .binding import (BINDING_EFFECTIVE_WALKERS_LIMIT, BindingRead, _CYLINDER, _SHARE, _PULSES,
                               _STARTS, _unproven, binding_coverage, binding_parameters, binding_rf_accuracy,
                               binding_signal, contact_band_offset, contact_resolution, read_binding_bloch)
-        from .binding_contact import bound_start, contact_bridges, binding_events
+        from .binding_contact import bound_start, contact_bridges, binding_events, of_walkers
 
-        self._assert_binding_read(tissue)
+        rows = self._binding_walkers(compartment)
+        self._assert_binding_read(tissue, rows)
         if route == "candidates":
             raise ValueError("binding_record_unsupported: nearest served route is banded wall contact")
         if route != "contact":
@@ -2110,8 +2130,8 @@ class ReplayPack:
             raise ValueError("binding_error_floor_invalid: expected a positive finite standard error")
 
         rf = tuple(rf)
-        D = self._binding_diffusivity()
-        evidence, diffusion_s = binding_coverage(self.substrate, D, kappa, start, _PULSES if rf else _SHARE)
+        D = self._binding_diffusivity(compartment)
+        evidence, diffusion_s = binding_coverage(self.substrate, D, kappa, start, _PULSES if rf else _SHARE, compartment)
         windows = self._windows()
         through = end
         if start != "free":
@@ -2148,9 +2168,9 @@ class ReplayPack:
 
         free_events = None
         if start != "bound":
-            free_events = self._binding_events(kappa=kappa, tau=tau, seed=seed, acquisition_end=end)
+            free_events = self._binding_events(kappa=kappa, tau=tau, seed=seed, acquisition_end=end, rows=rows, compartment=compartment)
 
-        walkers = self.n_walkers
+        walkers = self.n_walkers if rows is None else rows.size
         unit = np.ones(walkers)
         if free_events is not None:
             free_vectors, free_mask = propagate(free_events)
@@ -2177,14 +2197,15 @@ class ReplayPack:
                 raise ValueError("binding_equilibrium_length_invalid: supply K only with kappa=0")
             if not np.isfinite(K) or K <= 0:
                 raise ValueError("binding_equilibrium_length_invalid: kappa * tau must be positive and finite")
-            surface_to_volume = self.meta["walk_params"].get("surface_to_volume_m_inv")
+            surface_to_volume = None if rows is not None else self.meta["walk_params"].get("surface_to_volume_m_inv")
             normalization = "ensemble" if surface_to_volume is None else "surface_to_volume"
-            bridges = contact_bridges(windows, walkers, end + window)
+            bridges = contact_bridges(windows, self.n_walkers, end + window)
+            bridges = bridges if rows is None else of_walkers(bridges, rows)
 
             def read_window(length, contacts):
-                origins, levels, weights, var, mean = bound_start(contacts, walkers, length, D=D, K=K, seed=seed)
+                origins, levels, weights, var, mean = bound_start(contacts, walkers, length, D=D, K=K, seed=seed, places=rows)
                 events = binding_events(contacts, walkers, kappa=kappa, tau=tau, D=D, seed=seed,
-                                        acquisition_end=end, bound_origins=origins, bound_levels=levels)
+                                        acquisition_end=end, bound_origins=origins, bound_levels=levels, places=rows)
                 vectors, mask = propagate(events)
                 values = (vectors * ~mask[:, :, None], vectors * mask[:, :, None], vectors, mask)
                 combined = [v * weights.reshape((walkers,) + (1,) * (v.ndim - 1)) for v in values]
@@ -2206,7 +2227,8 @@ class ReplayPack:
                 while length < available:
                     length = min(2 * length, available)
                     self._assert_windows_reach(end + length)
-                    tested, _, _ = read_window(length, contact_bridges(windows, walkers, end + length))
+                    tested, _, _ = read_window(length, [b if rows is None else of_walkers([b], rows)[0]
+                                                     for b in contact_bridges(windows, self.n_walkers, end + length)])
                     if all(np.all(s.se <= error_floor) for s in tested[:3]):
                         suggestion = f"window {length} s meets the requested floor"
                         break
