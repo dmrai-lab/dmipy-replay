@@ -14,7 +14,8 @@ free, bound and total magnetisation vectors, bound share, standard errors
 and effective walker counts. Choose `longitudinal="recover"` for recovery
 toward equilibrium in both pools.
 
-The draws depend on `seed` and on a walker's place in the pack alone. Another block
+The draws depend on `seed` and on a walker's place in the pack alone, also where one
+water of a tissue is read: two waters read with one seed share no draw. Another block
 size or another processor may move a binding time in its last digits (1e-14 of
 the walk), not who binds or how often.
 
@@ -23,9 +24,20 @@ or sphere, water between concentric reflecting cylinders, packed sealed
 cylinders and spheres (interior or exterior water), and sealed cylinders of
 different radii. Above `kappa R/D = 1` and through 5, bound share is served
 for free starts on planes, a sealed cylinder or sphere, the concentric
-cylinders and equal-radius packed cylinders. Pulse trains are served on
-planes and a single sealed cylinder for free, bound and equilibrium starts
-through `kappa R/D = 1`. Here `R` is the smallest radius or half-width.
+cylinders and equal-radius packed cylinders. Pulse trains are served for free,
+bound and equilibrium starts on planes through `kappa R/D = 5`, and through 1
+in sealed cylinders and between two concentric ones. Between packed cylinders,
+of any number and any radii, they are served through `4.17e-4`: binding so weak
+that only a molecule's total contact counts, and not where or when it touched.
+Measured in five packings with two radii each. Here `R` is the half-width, the
+radius, the inner radius of a sheath, and the largest of several.
+
+A tissue whose walls let nothing through is read one water at a time:
+`compartment` takes the pool id of the axons, the sheaths or the water between.
+`kappa` holds at every wall that water touches. Loss of signal at those walls
+enters as the `T2_free` of the water, `1 / (1/T2 + rho S/V)`, as long as
+`rho R/D` is small. A pack may be walked at a higher diffusivity in a shorter
+time and read by `at_diffusivity`.
 `coverage_measurement` gives the measurement for the cell used by a read.
 
 The vector read carries no surface relaxation or susceptibility field phase.
