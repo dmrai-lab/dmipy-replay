@@ -24,6 +24,7 @@ import numpy as np
 
 from . import hub
 from . import codec as _codec
+from . import terms as _terms
 from .container import DTYPES, loads_header, parse_header, tensor_of
 from .hub import _coalesce, parse_address
 from .planning import planned
@@ -125,6 +126,7 @@ class RemotePack:
             dt = _codec.lane_dtype(c["bits"])
             stubs[fixed] = _Stub((-(-self._stored_bytes(c) // dt.itemsize),), dt)
         self._skeleton = _Skeleton(stubs, self.meta, source=uri)
+        _terms.say(self.meta, uri)
         self._skeleton.remote = self
         self._skeleton._reference_loader = self._reference_loader
         self._skeleton.susceptibility_field                          # refuses a header whose declared field and channels disagree
@@ -194,6 +196,19 @@ class RemotePack:
     @property
     def id(self):
         return self.meta.get("id")
+
+    @property
+    def license(self):
+        """The terms the walk may be used under, or that its file does not state them."""
+        return _terms.walk_license(self.meta)
+
+    @property
+    def source_license(self):
+        """The licence of the shape that was walked, or None."""
+        return _terms.source_license(self.meta)
+
+    def __repr__(self):
+        return _terms.in_words("RemotePack", self.meta, self.n_walkers)
 
     @property
     def K(self):

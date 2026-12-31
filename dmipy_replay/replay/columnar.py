@@ -31,6 +31,7 @@ from functools import cached_property
 import numpy as np
 
 from . import hub
+from . import terms as _terms
 from .container import loads_header
 from .features import COLUMNAR_ROUTE
 from ..phantom.grid import Grid
@@ -540,6 +541,20 @@ class ColumnarPack:
         self.susceptibility_field
         from .columnar_origins import ColumnarOrigins
         self._origins = ColumnarOrigins.open(self)
+        _terms.say(self.meta, uri)
+
+    @property
+    def license(self):
+        """The terms the walk may be used under, or that its header does not state them."""
+        return _terms.walk_license(self.meta)
+
+    @property
+    def source_license(self):
+        """The licence of the shape that was walked, or None."""
+        return _terms.source_license(self.meta)
+
+    def __repr__(self):
+        return _terms.in_words("ColumnarPack", self.meta, self.n_rows)
 
     @property
     def pack_license(self):
