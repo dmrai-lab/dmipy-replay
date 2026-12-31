@@ -31,6 +31,7 @@ cycles = [["dmipy_replay.replay.time_segments", "dmipy_replay.replay.time_segmen
 # is a named, host-derived reason, and the session-level coverage contract (tests/decode_band_coverage.py) fails a run
 # that ends with fewer than two comparisons, so none can hide a vacuous pass.
 assertions = [
+  "tests/test_binding.py::test_binding_contact_clips_before_monotone_projection_and_keeps_each_window_endpoint:f6438ec559 the cut at the start was the fault: test_binding_contact_grows_and_keeps_each_window_endpoint and test_rounded_bands_bind_no_water_that_has_met_no_wall hold what is right",
   "tests/test_binding.py::test_binding_pulse_train_is_bitwise_independent_of_walker_blocks:fb8bd2adee renamed and held to rounding (1e-12): the draws stay exact; an ARM machine sums blocks of another length otherwise in the last bit",
   "tests/test_binding.py::test_multiband_binding_events_are_bitwise_independent_of_walker_blocks:55e1eea041 renamed and held to rounding (1e-12): the draws stay exact; an ARM machine sums blocks of another length otherwise in the last bit",
     "tests/test_weights_columnar.py::test_plain_layout_reads_and_views_refuse_the_walked_mix:c6af9a39fd the columnar layout has the call now and the message names it",

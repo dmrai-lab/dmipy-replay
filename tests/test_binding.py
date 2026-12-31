@@ -45,7 +45,7 @@ def contact_pack(slope, amplitude):
     return ReplayPack(arrays, meta)
 
 
-def test_binding_contact_clips_before_monotone_projection_and_keeps_each_window_endpoint():
+def test_binding_contact_grows_and_keeps_each_window_endpoint():
     from dmipy_replay.replay.binding_contact import contact_bridges
 
     first = contact_pack([1.0, 1.0, 0.0], [-4.0, 4.0, 4.0])
@@ -55,12 +55,12 @@ def test_binding_contact_clips_before_monotone_projection_and_keeps_each_window_
     for bridge, pack in zip(contact_bridges([(first, 0, 1), (second, 1, 1)], 3, 2),
                            (first, second)):
         stored = bridge.monotone(rows)
-        np.testing.assert_array_equal(stored[:, 0], cumulative)
+        assert np.all(stored[:, 0] <= cumulative)
         cumulative = cumulative + pack.arrays["blt_start"] - pack.arrays["blt_endpoint"]
         np.testing.assert_array_equal(stored[:, -1], cumulative)
         assert np.all(np.diff(stored, axis=1) >= 0)
-    # Clipping first pins an overshoot to the endpoint, even in the middle.
-    np.testing.assert_array_equal(stored[:, stored.shape[1] // 2], [3, 1, 0])
+    # An overshoot is pinned to the endpoint, and a dip stays below the start, where no binding level lies.
+    np.testing.assert_array_equal(stored[:, stored.shape[1] // 2], [3, -0.25, -1.75])
 
     # A band can reverse the bridge even after clipping to its exact bounds.
     ringing = contact_pack(1.0, 0.0)
@@ -68,7 +68,35 @@ def test_binding_contact_clips_before_monotone_projection_and_keeps_each_window_
     bridge, = contact_bridges(ringing._windows(), 1, 1)
     projected = bridge.monotone(np.array([0]))
     assert np.all(np.diff(projected, axis=1) >= 0)
-    np.testing.assert_array_equal(projected[:, [0, -1]], [[0, 1]])
+    assert projected[0, 0] <= 0 and projected[0, -1] == 1
+
+
+def test_rounded_bands_bind_no_water_that_has_met_no_wall():
+    """A pack may keep few bits a band. Water that first touches at half time must not bind before, however coarse the rounding."""
+    from dmipy_replay.replay.binding_contact import bound_start, contact_bridges
+
+    n, K = 2000, 64
+    t = np.linspace(0, 1, 8 * K + 1)
+    rng = np.random.default_rng(5)
+    B = rng.uniform(1, 3, n)[:, None] * np.maximum(t - 0.5, 0) * 2
+    B[:200] = 0                                                              # these never touch at all
+    residual = B[:, -1:] * t - B                                             # bands of minus the contact, as a pack holds them
+    bands = np.sqrt(2) * residual @ np.sin(np.pi * t[:, None] * np.arange(1, K + 1)) / (t.size - 1)
+    count = 0.02
+    pack = contact_pack(np.ones(n), np.zeros(n))
+    pack.arrays |= dict(blt_start=np.zeros(n), blt_endpoint=-B[:, -1], blt_bridge_dst=np.rint(bands / count + rng.uniform(-0.5, 0.5, bands.shape)) * count)
+    pack.meta["compression"]["channels"]["boundary_local_time"]["K"] = K
+    bridge, = contact_bridges(pack._windows(), n, 1.0)
+    contact = bridge.monotone(np.arange(n))
+    assert np.all(contact[:200] <= 0)
+    contact, B = contact[200:], B[200:]
+    noise = np.std(contact[:, contact.shape[1] // 4])
+    early = contact[:, contact.shape[1] // 4].mean()
+    assert noise > 0.01 and abs(early) < 0.2 * noise                         # as often below nought as above
+    late = contact[:, 3 * contact.shape[1] // 4].mean()
+    assert late == pytest.approx(B[:, 6 * K].mean(), abs=0.006)          # four errors of the mean
+    _, _, weights, _, _ = bound_start([bridge], n, 0.25, D=1.0, K=0.2, seed=1)       # a window before the first touch: no share below nought
+    assert np.all(weights >= 0)
 
 
 def test_binding_contact_uses_the_projected_curve_for_crossings(monkeypatch):
@@ -746,10 +774,9 @@ def test_contact_sine_transform_matches_direct_sum_at_all_grid_points():
         deviation[:, sl] = np.einsum("wk,kg->wg", bands[rows], phase)
     sampled = base[rows, None] + slope[rows, None] * bridge.grid + deviation
     ends = (base + slope)[rows, None]
-    np.clip(sampled, base[rows, None], ends, out=sampled)
     sampled[:, :1], sampled[:, -1:] = base[rows, None], ends
     expected = (np.maximum.accumulate(sampled, axis=1) + np.minimum.accumulate(sampled[:, ::-1], axis=1)[:, ::-1]) / 2
-    np.testing.assert_allclose(bridge.monotone(rows), expected, rtol=1e-12, atol=0)
+    np.testing.assert_allclose(bridge.monotone(rows), np.minimum(expected, ends), rtol=0, atol=1e-12)
 
 
 def test_binding_rf_step_scales_the_signed_train_offsets_in_both_pools(monkeypatch):
