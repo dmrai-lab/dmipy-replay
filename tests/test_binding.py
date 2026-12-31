@@ -995,7 +995,7 @@ def coverage_pack(geometry):
 ])
 def test_binding_serves_measured_bound_share_rows(geometry, cap, starts):
     pack = coverage_pack(geometry)
-    kappa = cap * (2 if geometry == "annulus" else 1)
+    kappa = cap * {"annulus": 2, "two radii": 1 / 1.5}.get(geometry, 1)           # over the inner radius of the ring, the largest of two
     for start in starts:
         options = binding_settings(kappa=kappa, start=start)
         if start != "free":
@@ -1006,15 +1006,16 @@ def test_binding_serves_measured_bound_share_rows(geometry, cap, starts):
         np.testing.assert_array_equal(result.bound_share, result.bound.signal[:, 2])
 
 
-@pytest.mark.parametrize("geometry", ["planes", "cylinder"])
+@pytest.mark.parametrize("geometry, kappa", [("planes", 5.0), ("cylinder", 1.0), ("annulus", 2.0), ("packed cylinders in", 1.0),
+                                             ("packed cylinders out", 4e-4), ("two radii", 4.17e-4 / 1.5)])
 @pytest.mark.parametrize("start", ["free", "bound", "equilibrium"])
-def test_binding_serves_uneven_pulse_trains_for_all_starts(geometry, start):
+def test_binding_serves_uneven_pulse_trains_for_all_starts(geometry, kappa, start):
     from dmipy_replay.acquisition.rf import RFEvent
 
     pack = coverage_pack(geometry)
     rf = [RFEvent(0.018, 90, duration_s=0.014, offset_hz=33),
           RFEvent(0.075, 115, duration_s=0.019, offset_hz=-64)]
-    options = binding_settings(rf=rf, start=start, longitudinal="recover", rf_step_s=0.001)
+    options = binding_settings(rf=rf, start=start, longitudinal="recover", rf_step_s=0.001, kappa=kappa)
     if start != "free":
         options["window"] = 0.4
     result = pack.replay_binding(**options)
@@ -1030,9 +1031,12 @@ def test_binding_serves_uneven_pulse_trains_for_all_starts(geometry, start):
     ("packed cylinders out", {"pulse": True}, "pulse-train", "exterior water, free start"),
     ("packed spheres in", {"kappa": 1.01}, "kappa R/D", "interior water, free start"),
     ("packed spheres out", {"pulse": True}, "pulse-train", "exterior water, free start"),
-    ("two radii", {"kappa": 1.01}, "kappa R/D", "different radii, free start"),
+    ("two radii", {"kappa": 1.01 / 1.5}, "kappa R/D", "different radii, free start"),
     ("cylinder", {"kappa": 5.01}, "kappa R/D", "one sealed cylinder, free start"),
-    ("planes", {"pulse": True, "kappa": 1.01}, "kappa R/D", "reflecting planes, free start"),
+    ("planes", {"pulse": True, "kappa": 5.01}, "kappa R/D", "reflecting planes, free start"),
+    ("annulus", {"pulse": True, "kappa": 2.02}, "kappa R/D", "concentric reflecting cylinders, free start"),
+    ("packed cylinders in", {"pulse": True, "kappa": 1.01}, "kappa R/D", "interior water, free start"),
+    ("two radii", {"pulse": True, "kappa": 4.18e-4 / 1.5}, "kappa R/D", "different radii, free start"),
 ])
 def test_binding_refuses_cases_beside_the_measured_rows(geometry, options, detail, nearest):
     from dmipy_replay.acquisition.rf import RFEvent
@@ -1062,6 +1066,129 @@ def test_binding_refuses_a_mesh_by_nearest_served_cell():
     pack.meta["substrate"]["walls"][0]["surface"]["kind"] = "mesh"
     with pytest.raises(ValueError, match=r"^binding_geometry_unproven: mesh.*nearest served case: one sealed sphere"):
         pack.replay_binding(**binding_settings())
+
+
+def tissue_pack():
+    """Axons in sheaths and bare axons in one cell, three waters that do not mix, walkers of the three in random order."""
+    rng = np.random.default_rng(8)
+    n = 90
+    pool = rng.permutation(np.repeat([0, 1, 2], 30))
+    pack = contact_pack(rng.uniform(3, 9, n), rng.normal(0, 2, n))             # bent enough that it matters where water is let go
+    centers = [[-2.0, 0.0, 0.0], [2.0, 0.0, 0.0]]
+
+    def wall(name, at, radius, inside, outside):
+        return Wall(name, Surface("cylinder", axis=[0, 0, 1], instances={"centers": at, "radii": [radius] * len(at)}), inside, outside)
+
+    walls = [wall("axolemma", centers, 0.7, 1, 2), wall("sheath", centers, 1.0, 2, 0), wall("membrane", [[0.0, 2.5, 0.0]], 0.7, 1, 0)]
+    spec = SubstrateSpec("test/tissue", Domain([-4] * 3, [4] * 3, ["periodic", "periodic", "open"]),
+                         [PoolSpec(0, "extra", 1.0), PoolSpec(1, "intra", 1.0), PoolSpec(2, "myelin", 1.0)],
+                         walls, Seeding([0, 1, 2]), Validity(0.7, ["gradient"]))
+    pack.meta["substrate"] = spec.to_dict()
+    pack.arrays["comp_static"] = pool.astype(np.int8)
+    pack.arrays["spin_weights"] = np.where(pool == 2, 0.5, 1.0)
+    return pack, pool
+
+
+@pytest.mark.parametrize("water, geometry", [(0, "sealed cylinders of different radii"), (1, "packed sealed cylinders, interior water"),
+                                             (2, "water between concentric reflecting cylinders")])
+def test_one_water_of_a_tissue_is_read_like_a_pack_of_its_own(water, geometry, monkeypatch):
+    from dmipy_replay.replay import binding
+
+    pack, pool = tissue_pack()
+    assert binding._binding_geometry(pack.substrate, water) == (geometry, 0.7, 1.0 if water == 0 else 0.7)
+    options = binding_settings(times=[0, 0.1, 0.4], kappa=0.3, tau=0.1)
+    got = pack.replay_binding(**options, compartment=water)
+    # a pack of this water only, its walkers at the same places: the others never touch, never bind, and are taken out of the mean
+    kept = pool == water
+    arrays = {k: v * kept.reshape((-1,) + (1,) * (v.ndim - 1)) if k.startswith("blt") else v for k, v in pack.arrays.items()}
+    arrays["comp_static"], arrays["spin_weights"] = np.full(kept.size, water, np.int8), np.ones(kept.size)
+    monkeypatch.setattr(binding, "_binding_geometry", lambda spec, w=None: (geometry, 0.7, 0.7))
+    alone = ReplayPack(arrays, pack.meta).replay_binding(**options, compartment=water)
+    np.testing.assert_allclose(got.bound_share * kept.sum(), alone.bound_share * kept.size, rtol=0, atol=1e-10)
+    assert got.bound_share[-1] > 0
+    if water:                                                                    # bound water is weighed by its contact, so the others count for nothing
+        from dmipy_replay.acquisition.rf import RFEvent
+
+        options |= dict(start="bound", window=0.5, times=[0, 0.1, 0.2, 0.3, 0.4], kappa=0.9, longitudinal="recover", rf=[RFEvent(0.05, 70, duration_s=0.02, offset_hz=9)])
+        got, alone = pack.replay_binding(**options, compartment=water), ReplayPack(arrays, pack.meta).replay_binding(**options, compartment=water)
+        np.testing.assert_allclose(got.bound_share, alone.bound_share, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(got.bound.signal, alone.bound.signal, rtol=0, atol=1e-12)
+        assert 0 < got.bound_share[-1] < 1
+
+
+@pytest.mark.parametrize("start", ["free", "bound", "equilibrium"])
+def test_two_waters_of_equal_contact_read_with_one_seed_share_no_draw(start):
+    from dmipy_replay.acquisition.rf import RFEvent
+
+    pack, pool = tissue_pack()
+    for name in [k for k in pack.arrays if k.startswith("blt")]:                 # every water the same contact, molecule for molecule
+        for water in (1, 2):
+            pack.arrays[name][pool == water] = pack.arrays[name][pool == 0]
+    options = binding_settings(times=np.linspace(0, 0.4, 21), tau=0.1, start=start, longitudinal="recover", kappa=0.9,
+                               rf=[RFEvent(0.05, 70, duration_s=0.02, offset_hz=9)]) | ({} if start == "free" else dict(window=0.5))
+    axons, sheaths = (pack.replay_binding(**options, compartment=water).bound_share for water in (1, 2))
+    assert not np.array_equal(axons, sheaths)
+    pauses = [pack._binding_events(kappa=0.3, tau=0.1, seed=5, acquisition_end=0.4, rows=np.flatnonzero(pool == water), compartment=water)
+              for water in (0, 1, 2)]
+    for a, b in ((0, 1), (0, 2), (1, 2)):
+        assert pauses[a].t.size and not np.intersect1d(pauses[a].t[pauses[a].t > 0], pauses[b].t[pauses[b].t > 0]).size
+
+
+def test_strength_is_judged_by_the_largest_radius_and_time_by_the_smallest():
+    from dmipy_replay.replay.binding import _PULSES, binding_coverage
+
+    pack, _ = tissue_pack()                                                      # radii 0.7 and 1 outside
+    _, time = binding_coverage(pack.substrate, 1.0, 4.17e-4, "free", _PULSES, 0)
+    assert time == pytest.approx(0.7 ** 2)
+    with pytest.raises(ValueError, match="kappa R/D"):
+        binding_coverage(pack.substrate, 1.0, 4.2e-4, "free", _PULSES, 0)
+
+
+def test_water_between_walls_of_two_middles_is_no_sheath():
+    from dmipy_replay.replay import binding
+
+    pack, _ = tissue_pack()
+    walls = pack.meta["substrate"]["walls"]
+    walls[0]["surface"]["instances"]["centers"][0][0] += 0.1
+    moved = ReplayPack(pack.arrays, pack.meta)
+    with pytest.raises(ValueError, match="^binding_geometry_unproven"):
+        binding._binding_geometry(moved.substrate, 2)
+
+
+def test_one_water_keeps_its_own_diffusivity_and_its_own_surface():
+    """Twice the diffusivity of a pool is half its binding strength over D: the same draws as at half the reactivity."""
+    pack, _ = tissue_pack()
+    from dmipy_replay.acquisition.rf import RFEvent
+
+    options = binding_settings(times=[0, 0.1, 0.4], start="equilibrium", window=0.5, rf=[RFEvent(0.05, 70, duration_s=0.02, offset_hz=9)],
+                               longitudinal="recover")
+    plain = pack.replay_binding(**options | dict(kappa=0.2), compartment=2)
+    pack.meta["substrate"]["pools"][2]["D"] = 2.0
+    pack.meta["walk_params"]["surface_to_volume_m_inv"] = 123.0            # of all the pack's water, so of no use to one of them
+    faster = ReplayPack(pack.arrays, pack.meta)
+    got = faster.replay_binding(**options | dict(kappa=0.4), compartment=2)
+    np.testing.assert_allclose(got.total.signal, plain.total.signal, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(got.bound_share, plain.bound_share, rtol=0, atol=1e-12)
+    assert got.window_normalization == "ensemble" and got.window_local_time == pytest.approx(plain.window_local_time)
+    with pytest.raises(ValueError, match="^binding_diffusivity_ambiguous"):
+        faster._binding_diffusivity()
+
+
+def test_a_tissue_is_refused_without_a_water_and_a_water_nobody_started_in():
+    pack, _ = tissue_pack()
+    with pytest.raises(ValueError, match="^binding_geometry_unproven"):
+        pack.replay_binding(**binding_settings())
+    with pytest.raises(ValueError, match="^binding_compartment_empty"):
+        pack.replay_binding(**binding_settings(), compartment=5)
+    leaky = pack.meta["substrate"]["walls"][0]["permeability"]
+    leaky["in_to_out"] = leaky["out_to_in"] = 1e-3
+    fresh = ReplayPack(pack.arrays, pack.meta)
+    with pytest.raises(ValueError, match="^binding_geometry_unproven: permeable walls"):
+        fresh.replay_binding(**binding_settings(kappa=0.3), compartment=2)
+    fresh.replay_binding(**binding_settings(kappa=0.3), compartment=0)                # the leak is not at this water's walls
+    del pack.arrays["comp_static"]
+    with pytest.raises(ValueError, match="^binding_compartment_unstated"):
+        pack.replay_binding(**binding_settings(), compartment=1)
 
 
 def test_binding_reports_the_measured_band_offset_separately_from_rf():
