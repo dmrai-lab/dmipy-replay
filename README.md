@@ -350,7 +350,13 @@ outright, up or down; with neither, the cap only lowers — each BLAS pool and t
 on numpy unless `backend="jax"` or `backend="torch"` is stated; a route
 whose extra is not installed is refused with its `pip install 'dmipy-replay[...]'`.
 
-The **code** is Apache-2.0. The **packs** state their licence terms in their headers (`pack_license`).
+The **code** is Apache-2.0. The **packs** have terms of their own: the walks of SubstrateCommons are free for research and
+teaching (CC BY-NC-SA 4.0), and use in a product or a paid service needs a licence. `pack.license` gives the terms of the
+walk, `pack.source_license` the licence of the shape that was walked, where the header names one. A header that does not
+state the walk's terms says so in `pack.license`: they are in its dataset.
+
+When a pack is opened, one line on the log says the terms, once a session for each dataset. It blocks nothing. The
+environment variable `DMIPY_REPLAY_TERMS=quiet` leaves it out.
 
 ## How this relates to dmipy-sim
 

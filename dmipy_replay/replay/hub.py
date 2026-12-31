@@ -35,6 +35,7 @@ import numpy as np
 
 from . import hub_cache
 from .container import loads_header, parse_header, tensor_of, read_safetensors, write_safetensors
+from .terms import source_license, walk_license
 
 ENDPOINT = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
 MANIFEST = "manifest.json"
@@ -473,10 +474,11 @@ def manifest(repo, *, revision=None):
 
 def packs(repo, *, revision=None):
     """The packs a dataset lists: its manifest's rows, each with the address it loads by under ``uri``, pinned to the
-    commit the manifest was read at (``hf://owner/name@<sha>/path``)."""
+    commit the manifest was read at (``hf://owner/name@<sha>/path``). ``license`` is the walk's, ``source_license`` its shape's."""
     repo, sha = _pin_repo(repo, revision)
     m = _manifest_at(repo, sha) or {}
-    return [dict(row, uri=Pinned(repo, sha, row["path"]).uri) for row in m.get("packs") or []]
+    return [dict(row, uri=Pinned(repo, sha, row["path"]).uri, license=walk_license(row), source_license=source_license(row))
+            for row in m.get("packs") or []]
 
 
 # ------------------------------- whole packs -------------------------------

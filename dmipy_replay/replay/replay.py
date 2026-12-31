@@ -49,6 +49,7 @@ from .decoded import PackArrays
 import dmipy_replay.replay.band_moments as _band_moments
 import dmipy_replay.replay.position_integrals as _integrals
 import dmipy_replay.replay.host_dither as _host_dither
+import dmipy_replay.replay.terms as _terms
 from .planning import CONTINUOUS_BAND_CAP, PLAN_TOL, ReadPlan, planned, waveform_band_need
 
 from dmipy_analytic.constants import GAMMA
@@ -105,6 +106,7 @@ def _read_rpk(path, source, *, allow_uncertified, manifest=None):
     arrays = {name: tensor for name, tensor in arrays.items()
               if name.rsplit("/", 1)[-1] not in (_host_dither.POSITION_KEY, _host_dither.FIELD_KEY)}
     pack = ReplayPack(arrays, meta, source=str(source))
+    _terms.say(meta, source)
     if _integrals.only(meta):
         return pack
     if has_seeded_column(meta):
@@ -3359,7 +3361,20 @@ class ReplayPack:
     @property
     def method(self):
         return self.meta.get("compression", {}).get("method")
-    license = property(lambda self: self.meta.get("license"))
+
+    @property
+    def license(self):
+        """The terms the walk may be used under, or that its file does not state them."""
+        return _terms.walk_license(self.meta)
+
+    @property
+    def source_license(self):
+        """The licence of the shape that was walked, or None."""
+        return _terms.source_license(self.meta)
+
+    def __repr__(self):
+        return _terms.in_words(type(self).__name__, self.meta, self.n_walkers)
+
     citation = property(lambda self: self.meta.get("citation"))
     fidelity = property(lambda self: self.meta.get("fidelity"))
     replay_envelope = property(lambda self: self.meta.get("replay_envelope"))

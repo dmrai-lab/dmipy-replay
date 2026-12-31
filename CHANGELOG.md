@@ -24,6 +24,12 @@ the project follows [Semantic Versioning](https://semver.org/).
 - The default CPU thread cap only lowers: with no argument and no `DMIPY_REPLAY_CPU_THREADS`, each BLAS pool and torch keeps the smaller of the default and the threads it has now, so `OMP_NUM_THREADS=1` stays at one thread through the first read; an explicit count, by argument or by the variable, holds up or down.
 - Reading the places or the contact of the walkers at many instants, as `replay_bloch` does for a finite pulse, takes one matrix product for all bands in place of a sum over them: 12 to 25 times faster on one thread for 256 bands (1,000 walkers at 8,000 instants: 24 s to 2 s). Places move by 2e-20 m at most.
 
+### Changed
+
+- `pack.license` gives the terms the walk may be used under. It gave the licence of the shape that was walked, which is another one and often wider; that is now `pack.source_license`. A header without the walk's terms says so. The same holds for the rows of `hub.packs`.
+- Opening a pack that is free for research alone says so in one line on the log, once a session for each dataset, with where a licence for other use is had. `DMIPY_REPLAY_TERMS=quiet` leaves it out.
+- `repr` of a pack shows its size, its shape and its terms.
+
 ### Fixed
 
 - The binding read no longer binds water that has met no wall yet. The stored contact of such water wavers by its rounding, and the reader kept the rises and lost the dips. In slow water, with contact in few bits, the total magnetisation came out up to 0.013 too low early in a pulse train; now 0.0015 at most. Water that touches at once, and bound starts, were right.
