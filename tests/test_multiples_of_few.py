@@ -78,6 +78,38 @@ def test_strengths_cost_the_walkers_the_few(name, estimator, top, values, monkey
     np.testing.assert_allclose(few.se, many.se, rtol=1e-6, atol=0)
 
 
+def test_the_plain_read_of_strengths_costs_the_walkers_the_few(values, monkeypatch):
+    """What a walker turns by is the multiple, sign and all."""
+    monkeypatch.setattr(reader, "_few_columns", lambda *a, **k: None)                 # its own road, tests/test_sums_of_a_few.py
+    pack = dr.read_rpk(DATA / "cylinder.rpk", allow_uncertified=True)
+    G = np.asarray(strengths_of_pulse_pairs(4.0, along=0.3, zero=True).G) * np.where(np.arange(20) % 4 == 1, -1, 1)[:, None, None]
+    sequence = dr.ScannerSequence(G=G[np.random.default_rng(2).permutation(20)], dt=2e-5)                     # the groups mixed
+    options = dict(estimator="naive", complex_signal=True, tol=None)
+    few = pack.replay(sequence, **options)
+    assert values[1] == [4]                                           # three pulse pairs, and the rows without a gradient
+    many = walker_by_walker(monkeypatch, pack, sequence, **options)
+    assert values[1] == [4, 20] and np.abs(many).min() < 0.5 and np.abs(many.imag).max() > 1e-3
+    np.testing.assert_allclose(few, many, rtol=0, atol=2e-7)
+    np.testing.assert_allclose(few.se, many.se, rtol=1e-6, atol=1e-15)
+
+
+@pytest.mark.parametrize("waveforms", [1, 2, 20, 2632])
+@pytest.mark.parametrize("attenuation", [None, "one", "walkers"])
+def test_the_plain_read_forms_a_few_waveforms_at_a_time_with_the_same_bits(waveforms, attenuation, monkeypatch):
+    rng, n = np.random.default_rng(3), 1_200_000 // waveforms
+    phase, voxel = rng.normal(size=(n, waveforms)) * 3, rng.uniform(0.5, 1, waveforms)
+    A = None if attenuation is None else rng.uniform(0.96, 1, (1 if attenuation == "one" else n, waveforms))
+    monkeypatch.setattr(reader, "_dither_attenuation", lambda P, waveform, **k: A)
+    P = dict(voxel=voxel)
+    whole = reader._dither_corrected_signal(phase, P, None)
+    blocks = list(reader._signal_columns(phase, P, None))
+    np.testing.assert_array_equal(np.concatenate(blocks, axis=1), whole)
+    assert all(b.shape[1] > 1 for b in blocks) or waveforms == 1
+    assert max(b.size for b in blocks) <= max(1.5 * orbit.AXIAL_BLOCK, 3 * n)
+    ew = rng.uniform(0, 1, n)[:, None]
+    np.testing.assert_array_equal(np.concatenate([(ew * b).sum(0) for b in blocks]), (ew * whole).sum(0))
+
+
 def test_the_default_read_takes_the_same_road(values):
     pack = dr.read_rpk(DATA / "cylinder.rpk", allow_uncertified=True)
     read = pack.replay(strengths_of_pulse_pairs(1.0), tol=None)
@@ -105,9 +137,10 @@ def test_a_waveform_turned_about_the_axis_is_a_multiple_and_its_mirror_image_is_
     plane = np.concatenate([one, mirrored]) @ [1, 1j, 0]
     groups = reader._multiples_of_few(plane)
     assert sorted(sorted(rows.tolist()) for _, rows, _ in groups) == [list(range(16)), list(range(16, 32))]
-    for row, rows, sizes in groups:
+    for row, rows, factors in groups:
         assert row % 4 == 1
-        np.testing.assert_allclose(sizes, np.array(strengths * 2)[rows] / 0.9, rtol=1e-7)
+        np.testing.assert_allclose(np.abs(factors), np.array(strengths * 2)[rows] / 0.9, rtol=1e-7)
+        np.testing.assert_allclose(plane[rows], factors[:, None] * plane[row], rtol=0, atol=3e-7)
 
 
 def test_a_turning_waveform_is_read_as_walker_by_walker(values, monkeypatch):
@@ -125,9 +158,11 @@ def test_multiples_are_held_to_the_rounding_of_their_samples():
     wave = np.sin(np.arange(700) * 0.0137) * np.cos(np.arange(700) * 0.231)
     strengths = np.geomspace(1e-4, 1.0, 16)
     stored = (strengths[:, None] * wave).astype(np.float32)
-    (row, rows, sizes), = reader._multiples_of_few(stored)
+    strengths[::3] *= -1
+    stored[::3] *= -1
+    (row, rows, factors), = reader._multiples_of_few(stored)
     assert row == 15 and rows.size == 16
-    np.testing.assert_allclose(sizes, strengths[rows], rtol=1e-7)
+    np.testing.assert_allclose(factors, strengths[rows] / strengths[15], rtol=1e-7)
     other = stored.astype(np.float64)
     other[3] += 1e-6 * np.abs(other[3]).max() * np.sin(np.arange(700) * 0.05)          # ten times the rounding, in the weakest but three
     groups = reader._multiples_of_few(other)
