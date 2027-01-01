@@ -27,6 +27,7 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- `replay` takes many waveforms of one call that are sums of a few, such as strengths of one pulse, angles between two blocks or directions in a plane, at the cost of the few. 245 waveforms of two blocks on a walk of 34,380 molecules: 0.6 s for 3.3. Each signal keeps its value, its error and its refusals; a phase moves by no more than the rounding its waveform already has. A signal may therefore differ by some 1e-8 with the waveforms it is asked together with. Ask them in one call and on one time grid.
 - `pack.license` gives the terms the walk may be used under. It gave the licence of the shape that was walked, which is another one and often wider; that is now `pack.source_license`. A header without the walk's terms says so. The same holds for the rows of `hub.packs`.
 - Opening a pack that is free for research alone says so in one line on the log, once a session for each dataset, with where a licence for other use is had. `DMIPY_REPLAY_TERMS=quiet` leaves it out.
 - `repr` of a pack shows its size, its shape and its terms.

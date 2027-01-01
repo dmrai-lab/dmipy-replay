@@ -1531,7 +1531,7 @@ class ReplayPack:
                         plan = _replace_dataclass(plan, estimator_note=P["not_averaged"])
                     if P.get("free_axial_note") is not None and isinstance(plan, ReadPlan):
                         plan = _replace_dataclass(plan, estimator_note=P["free_axial_note"])
-                    return planned(S if complex_signal else np.abs(S), plan, estimator=name, se=se,
+                    return planned(S.astype(np.complex128) if complex_signal else np.abs(S), plan, estimator=name, se=se,
                                    unstored_phase_error=self._unstored_phase_error(waveform))
         if estimator not in ("auto", "naive"):
             raise ValueError(f"{estimator}: this pose distribution needs the pose expansion")
@@ -1631,7 +1631,7 @@ class ReplayPack:
                 exponent = orbit._free_axial_exponent(self.meta, P, waveform, P["G_eff_full"][..., 2:3])
             parallel = (G @ axis)[..., None] * axis
             contrasts = np.concatenate((parallel, G - parallel, np.cross(axis, G)), axis=0)
-            fixed, cosine, sine = np.split(_band_phase(dict(P, G_eff_wf=contrasts, projections={})), 3, axis=1)
+            fixed, cosine, sine = np.split(_band_phase(dict(P, G_eff_wf=contrasts, projections={}), parts=3), 3, axis=1)
             field = self._walker_field_phase(P, waveform)
             averaged = orbit._axial_average_blocked(fixed, cosine, sine, field)
             if exponent is not None:
@@ -3541,7 +3541,52 @@ def _directional_phases(P, profile):
     return _band_phase(dict(P, G_eff_wf=basis, projections={})).reshape(P["n_w"], profile.shape[0], 3)
 
 
-def _band_phase(P, W=None):
+#: a call of at least this many columns is looked at for a few whose sums they all are; the few are used when they are at most this share
+_MANY_COLUMNS, _FEW_SHARE = 16, 0.25
+#: the search ends at one of the few per this many molecules: one that finds nothing then costs about a tenth of the product it might have saved
+_MOLECULES_PER_COLUMN = 500
+#: how far a waveform may lie from the span of the few, of its own size: the rounding it already has, for a sequence holds its samples in
+#: single precision. Waveforms that are exact sums on paper lie this far apart once they are built
+_SAMPLE_ROUNDING = 2.0 ** -24
+
+
+def _few_columns(W, molecules, parts=1):
+    """``(Q, R)`` with every waveform of ``W = Q R`` to :data:`_SAMPLE_ROUNDING` of its own size and ``Q`` a few orthonormal columns, or None
+    where that takes too many to gain. Strengths of one pulse, angles between two blocks or directions in a plane are sums of a few
+    waveforms, and what a molecule turns is linear in the waveform. Gram and Schmidt's way, the column furthest from the span next.
+
+    ``parts``: the columns are that many parts of each waveform, one part of all waveforms after the other (along an axis and across it). A
+    part is held to the size of its waveform, for a part that should be zero is nothing but the waveform's rounding."""
+    columns = W.shape[1]
+    most = min(_FEW_SHARE * columns, molecules / _MOLECULES_PER_COLUMN)
+    if columns < _MANY_COLUMNS or most < 1:
+        return None
+    square = np.einsum("ij,ij->j", W, W).reshape(parts, -1)
+    own = np.tile(np.sqrt(square.sum(axis=0)), parts)
+    if not np.isfinite(own).all():
+        return None
+    left = W / np.where(own > 0, own, 1.0)
+    basis: list[np.ndarray] = []
+    sums: list[np.ndarray] = []
+    while True:
+        size = np.einsum("ij,ij->j", left, left)
+        k = int(size.argmax())
+        if size[k] <= _SAMPLE_ROUNDING ** 2:
+            break
+        if len(basis) + 1 > most:
+            return None
+        q = left[:, k] / np.sqrt(size[k])
+        for p in basis:                                              # once more against the others: rounding has crept in
+            q -= p * (p @ q)
+        q /= np.linalg.norm(q)
+        row = q @ left
+        left -= np.outer(q, row)
+        basis.append(q)
+        sums.append(row)
+    return (np.stack(basis, axis=1), np.stack(sums) * own) if basis else None
+
+
+def _band_phase(P, W=None, *, parts=1):
     """``(n_w, n_meas)`` gradient phase of every walker under the prepared acquisition ``P``: each window's stored
     coefficients against the waveform's projection on that window's bands (:func:`~dmipy_replay.replay.compression.
     band_projection`), summed (RPK.md 4.3).
@@ -3554,8 +3599,10 @@ def _band_phase(P, W=None):
     effective gradient is zero throughout (a free-induction decay, a gradient-free echo) has the phase zero and reads no
     coefficient. With a plan (``P["K_use"]``) only the lowest ``K_use`` bands of each window are decoded and projected:
     bit for bit the contraction of the full decode cut at ``K_use``.
+
+    Many waveforms that are sums of a few (:func:`_few_columns`) cost the molecules the few: their phases are formed once and added up.
+    ``parts``: the rows of ``G_eff_wf`` are that many parts of each waveform.
     """
-    from .compression import read_position_coeffs
     n_w = P["n_w"]
     if W is None and not np.any(P["G_eff_wf"]):
         return np.zeros((n_w, P["G_eff_wf"].shape[0]))            # no gradient: every walker's phase is zero, no band is read
@@ -3564,18 +3611,28 @@ def _band_phase(P, W=None):
     axes = P.get("position_axes")
     for seg, t0, T_s in P["windows"]:
         if W is not None:
-            W_s = W
-            C = read_position_coeffs(seg.arrays, dtype=np.float64)
+            phi_s = _molecules_times(seg, W)
         else:
             K_s = seg.K if K_use is None else K_use
             Wp = _band_projection(P, T_s, K_s, t0)
             if axes is not None:
                 Wp = Wp[..., axes]
             W_s = (GAMMA * Wp).reshape(Wp.shape[0], -1).T
-            C = read_position_coeffs(seg.arrays, axes=axes, dtype=np.float64, bands=K_use)
-        phi_s = C.reshape(n_w, C.shape[1] * C.shape[2]) @ W_s
+            few = _few_columns(W_s, n_w, parts)
+            if few is None:
+                phi_s = _molecules_times(seg, W_s, axes=axes, bands=K_use)
+            else:
+                phi_s = _molecules_times(seg, few[0], axes=axes, bands=K_use) @ few[1]
         phi = phi_s if phi is None else phi + phi_s
     return phi
+
+
+def _molecules_times(seg, weights, **read):
+    """A window's stored coefficients of every molecule times the columns of ``weights``."""
+    from .compression import read_position_coeffs
+
+    C = read_position_coeffs(seg.arrays, dtype=np.float64, **read)
+    return C.reshape(C.shape[0], C.shape[1] * C.shape[2]) @ weights
 
 
 def _band_projection(P, T_s, K_s, t0):
