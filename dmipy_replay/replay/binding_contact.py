@@ -12,6 +12,8 @@ from .events import EventList
 
 # Resolve the projected contact curve on 192 intervals per stored sine band.
 _SAMPLES_PER_BAND = 192
+#: walkers drawn together, and the values of curves held at once
+_WALKERS_A_BLOCK, _CURVE_VALUES = 128, 1 << 18
 
 
 @dataclass(frozen=True)
@@ -30,21 +32,28 @@ class _ContactBridge:
         """The nearest growing curve, half way between the largest value so far and the smallest to come, at most the window's own
         end. It may begin a little below the window's start: the stored bands waver by their rounding, up as often as down,
         and cutting the dips there would leave the rises as contact of water that has met no wall yet."""
-        grid = self.grid
-        base = self.base[rows, None]
-        end = base + self.slope[rows, None]
-        # The imaginary half-spectrum yields the sine series on the original grid.
-        intervals = grid.size - 1
-        spectrum = np.zeros((rows.size, grid.size), np.complex128)
-        spectrum[:, 1:self.bands.shape[1] + 1].imag = -0.5 * self.bands[rows]
-        sampled = np.fft.irfft(spectrum, n=2 * intervals, axis=1, norm="forward")[:, :grid.size]
-        sampled += base + self.slope[rows, None] * grid
-        sampled[:, :1], sampled[:, -1:] = base, end
-        lower = np.maximum.accumulate(sampled, axis=1)
-        np.minimum.accumulate(sampled[:, ::-1], axis=1, out=sampled[:, ::-1])
-        lower += sampled
-        lower *= 0.5
-        return np.minimum(lower, end, out=lower)
+        intervals, K = self.grid.size - 1, self.bands.shape[1]
+        out = np.empty((rows.size, self.grid.size))
+        spectrum, whole, highest = np.zeros(K + 1, np.complex128), np.empty(2 * intervals), np.empty(self.grid.size)   # kept from walker to walker: fresh memory would cost more than the transform
+        for curve, row in zip(out, rows):
+            # The imaginary half-spectrum yields the sine series on the grid.
+            spectrum[1:].imag = -0.5 * self.bands[row]
+            sampled = np.fft.irfft(spectrum, n=2 * intervals, norm="forward", out=whole)[:self.grid.size]
+            np.multiply(self.slope[row], self.grid, out=curve)
+            curve += self.base[row]
+            sampled += curve
+            sampled[0], sampled[-1] = self.base[row], self.end[row]
+            np.maximum.accumulate(sampled, out=highest)
+            np.minimum.accumulate(sampled[::-1], out=sampled[::-1])
+            np.add(highest, sampled, out=curve)
+            curve *= 0.5
+            np.minimum(curve, self.end[row], out=curve)
+        return out
+
+    @cached_property
+    def end(self):
+        """Each walker's contact at the window's end, where the curve is exact."""
+        return self.base + self.slope
 
     def first_crossings(self, contact, rows, level, start, stop):
         """Invert the monotone, piecewise-linear contact from the last stored instant."""
@@ -90,11 +99,24 @@ def of_walkers(bridges, rows):
 
 
 def _walker_blocks(bridges, n_walkers, block_size=None):
-    columns = sum(bridge.grid.size for bridge in bridges)
-    budget = max(1, (1 << 20) // max(1, columns))
-    size = budget if block_size is None else min(block_size, budget)
+    """The walkers in blocks: as many as are held at once in every other array of the draw."""
+    size = _WALKERS_A_BLOCK if block_size is None else block_size
     for begin in range(0, n_walkers, size):
         yield np.arange(begin, min(begin + size, n_walkers))
+
+
+def _curves(bridge, walkers):
+    """``(places in walkers, their curves)``, as many at once as fit the budget. A curve costs a transform over the whole window:
+    ask only for walkers whose level is crossed in it, which the exact ends of the window tell."""
+    size = max(1, _CURVE_VALUES // bridge.grid.size)
+    for begin in range(0, walkers.size, size):
+        part = np.arange(begin, min(begin + size, walkers.size))
+        yield part, bridge.monotone(walkers[part])
+
+
+def _not_before(bridges, walkers, level):
+    """Whether the level is above every end of the windows before."""
+    return np.all([level > bridge.end[walkers] for bridge in bridges], axis=0) if bridges else np.ones(walkers.size, bool)
 
 
 def bound_start(bridges, n_walkers, window, *, D, K, seed, places=None):
@@ -111,18 +133,20 @@ def bound_start(bridges, n_walkers, window, *, D, K, seed, places=None):
     levels = np.empty(n_walkers)
     origins = np.empty(n_walkers)
     for walkers in _walker_blocks(relevant, n_walkers):
-        contacts = [bridge.monotone(walkers) for bridge in relevant]
-        contact = contacts[-1]
-        share = np.maximum(contact[:, left] + (x - left) * (contact[:, left + 1] - contact[:, left]), 0)
-        increment[walkers] = share
         draw, _, _ = _uniforms(seed, places[walkers], np.full(walkers.size, np.iinfo(np.uint32).max)).T
-        level = share * draw
-        levels[walkers] = level
-        sample = np.where(share > 0, np.inf, 0)
-        for bridge, contact in zip(relevant, contacts):
-            eligible = np.flatnonzero(np.isinf(sample))
-            sample[eligible] = bridge.first_crossings(contact, eligible, level[eligible], np.zeros(eligible.size),
-                                                      np.full(eligible.size, window))
+        sample = np.full(walkers.size, np.inf)
+        for part, contact in _curves(last, walkers):
+            share = np.maximum(contact[:, left] + (x - left) * (contact[:, left + 1] - contact[:, left]), 0)
+            increment[walkers[part]] = share
+            levels[walkers[part]] = level = share * draw[part]
+            here = np.flatnonzero((share > 0) & _not_before(relevant[:-1], walkers[part], level))
+            sample[part[here]] = last.first_crossings(contact, here, level[here], np.zeros(here.size), np.full(here.size, window))
+        sample[increment[walkers] == 0] = 0
+        for bridge in relevant[:-1]:
+            open_ = np.flatnonzero(np.isinf(sample) & (levels[walkers] <= bridge.end[walkers]))
+            for part, contact in _curves(bridge, walkers[open_]):
+                rows = open_[part]
+                sample[rows] = bridge.first_crossings(contact, np.arange(rows.size), levels[walkers[rows]], np.zeros(rows.size), np.full(rows.size, window))
         origins[walkers] = sample
     if not np.any(increment > 0):
         raise ValueError("binding_window_no_contact: the bound start requires positive local time")
@@ -176,29 +200,44 @@ def _contact_block(bridges, walkers, places, *, kappa, tau, D, seed, acquisition
         dwell_batches.append(delay.copy())
         rows = rows[delay < acquisition_end]
 
-    contacts = [bridge.monotone(walkers) for bridge in bridges] if kappa > 0 and rows.size else []
-    ordinal = 0
-    while kappa > 0 and rows.size:
-        increments, _, dwells = _uniforms(seed, places[rows], np.full(rows.size, ordinal)).T
+    ordinal = np.zeros(n_walkers, np.int64)
+    dwells = np.empty(n_walkers)
+
+    def draw(rows):
+        """The next level of these walkers, and the dwell that follows if it is reached in time."""
+        increments, _, dwells[rows] = _uniforms(seed, places[rows], ordinal[rows]).T
         level[rows] += -np.log(increments) * D / kappa
-        stop = acquisition_end - delay[rows] + origin[rows]
-        hits = np.full(rows.size, np.inf)
-        for bridge, contact in zip(bridges, contacts):
-            eligible = np.flatnonzero((stored[rows] <= bridge.origin + bridge.duration)
-                                       & (stop >= bridge.origin) & np.isinf(hits))
-            active = rows[eligible]
-            hits[eligible] = bridge.first_crossings(contact, active, level[active], stored[active], stop[eligible])
-        hit = np.isfinite(hits) & (hits <= stop)
-        rows = rows[hit]
-        stored[rows] = hits[hit]
-        starts = stored[rows] - origin[rows] + delay[rows]
-        dwell = -np.log(dwells[hit]) * tau
-        walker_batches.append(rows)
-        start_batches.append(starts)
-        dwell_batches.append(dwell)
-        delay[rows] += dwell
-        rows = rows[starts + dwell < acquisition_end]
-        ordinal += 1
+        ordinal[rows] += 1
+
+    alive = np.zeros(n_walkers, bool)
+    alive[rows] = kappa > 0
+    if kappa > 0 and rows.size:
+        draw(rows)
+    for bridge in bridges if kappa > 0 else ():
+        # contact only grows and is exact at a window's end: the level is crossed in the first window whose end reaches it
+        rows = np.flatnonzero(alive & (level <= bridge.end[walkers]) & (stored <= bridge.origin + bridge.duration)
+                              & (acquisition_end - delay + origin >= bridge.origin))
+        for part, contact in _curves(bridge, walkers[rows]):
+            held, at = rows[part], np.arange(part.size)
+            while held.size:
+                stop = acquisition_end - delay[held] + origin[held]
+                hits = bridge.first_crossings(contact, at, level[held], stored[held], stop)
+                hit = np.isfinite(hits)
+                alive[held[~hit]] = False
+                held, at = held[hit], at[hit]
+                stored[held] = hits[hit]
+                starts = stored[held] - origin[held] + delay[held]
+                dwell = -np.log(dwells[held]) * tau
+                walker_batches.append(held)
+                start_batches.append(starts)
+                dwell_batches.append(dwell)
+                delay[held] += dwell
+                more = starts + dwell < acquisition_end
+                alive[held[~more]] = False
+                held, at = held[more], at[more]
+                draw(held)
+                here = level[held] <= bridge.end[walkers[held]]
+                held, at = held[here], at[here]
 
     if not walker_batches:
         empty = np.empty(0)
