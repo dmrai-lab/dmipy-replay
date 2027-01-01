@@ -41,6 +41,7 @@ def weights_of(sequence, K=40):
 def products(monkeypatch):
     """How many columns the molecules are multiplied with, product by product. The test walks are small, so the search may cost what it likes."""
     monkeypatch.setattr(reader, "_MOLECULES_PER_COLUMN", 1e-3)
+    monkeypatch.setattr(reader, "_multiples_of_few", lambda profiles: None)          # its own road, tests/test_multiples_of_few.py
     counted, whole = [], reader._molecules_times
 
     def counting(seg, weights, **read):

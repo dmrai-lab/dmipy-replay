@@ -137,6 +137,14 @@ def walker_estimate(w, ew, factors, *, alpha=None):
     return WalkerEstimate(value, se, bound)
 
 
+def estimate_of_multiples(function, x, multiples, w, ew):
+    """:func:`walker_estimate` of ``function(s x)`` for every ``s`` of ``multiples``, ``x`` ``(n_w,)`` one number of each walker, formed
+    :data:`AXIAL_BLOCK` values at a time."""
+    parts = np.array_split(multiples, max(1, -(-len(multiples) * len(x) // AXIAL_BLOCK)))
+    read = [walker_estimate(w, ew, function(np.multiply.outer(x, part))) for part in parts if part.size]
+    return WalkerEstimate(np.concatenate([e.value for e in read]), np.concatenate([e.se for e in read]), None)
+
+
 def axial_diffusion(pack, waveform, *, alpha=None, **read):
     """Read the straight-fibre signal and its Monte Carlo error.
 
@@ -367,7 +375,14 @@ def _free_axial_walker_diffusivities(meta, P):
 
 
 def _free_axial_exponent(meta, P, waveform, gradient):
-    """The continuous-time free-diffusion exponent of a scalar gradient profile, per walker and row.
+    """The continuous-time free-diffusion exponent ``(n_w, n_rows)`` of a scalar gradient profile, per walker and row:
+    the product of the two factors of :func:`_free_axial_factors`."""
+    D_w, b = _free_axial_factors(meta, P, waveform, gradient)
+    return D_w[:, None] * b[None, :]
+
+
+def _free_axial_factors(meta, P, waveform, gradient):
+    """The two factors of the continuous-time free-diffusion exponent of a scalar gradient profile: one per walker, one per row.
 
     ``A_w = D_w gamma^2 int q(t)^2 dt`` over the held gradient up to the readout, ``q`` the running moment
     (without gamma) and ``D_w`` the walker's starting-pool diffusivity (:func:`_free_axial_walker_diffusivities`).
@@ -380,7 +395,7 @@ def _free_axial_exponent(meta, P, waveform, gradient):
     applies the cosine itself). Refused by name: a gradient at or after the readout, and one that does not
     balance at the readout -- at the precision of the waveform's own gradient type
     (:func:`~dmipy_replay.acquisition.scanner_sequence.balance_rtol`), not a fixed limit a single-precision
-    waveform cannot meet. Returns ``(n_w, n_rows)``."""
+    waveform cannot meet. Returns ``D_w`` ``(n_w,)`` and ``gamma^2 int q(t)^2 dt`` ``(n_rows,)``, both zero without a gradient."""
     G = np.asarray(gradient, np.float64)
     echo = int(waveform.echo_idx)
     dt = float(P["dt_wf"])
@@ -389,7 +404,7 @@ def _free_axial_exponent(meta, P, waveform, gradient):
         raise ValueError(f"{_FREE}: the read requires zero gradient at and after the readout")
     G = G[:, :echo]
     if not np.any(G):
-        return np.zeros((int(P["n_w"]), G.shape[0]))
+        return np.zeros(int(P["n_w"])), np.zeros(G.shape[0])
     m = np.sum(G, axis=1)
     scale = np.sum(np.abs(G), axis=1)
     limit = balance_rtol(np.asarray(waveform.G).dtype, G.shape[1])
@@ -402,7 +417,7 @@ def _free_axial_exponent(meta, P, waveform, gradient):
     per_sample = q0 ** 2 + q0 * q1 + q1 ** 2
     b = (dt / 3.0) * per_sample.sum(axis=tuple(range(1, per_sample.ndim)))
     D_w = _free_axial_walker_diffusivities(meta, P)
-    return D_w[:, None] * (GAMMA ** 2 * np.asarray(b).reshape(G.shape[0]))[None, :]
+    return D_w, GAMMA ** 2 * np.asarray(b).reshape(G.shape[0])
 
 
 def _vectors(M, name):
@@ -447,17 +462,17 @@ def _axial_average(phase, radius):
     return np.exp(1j * phase) * j0(radius)
 
 
-#: Walkers per block of the averaged axial read: its temporaries (the modulation radius, the argument, J0, the phase factor)
-#: are held for one block of this many walkers, not for the whole pack, so the read's peak memory is its phases and its
-#: result, as the plain read's is, plus a block.
-AXIAL_BLOCK = 8192
+#: Values per block of the averaged axial read. Its temporaries (the modulation radius, the argument, J0, the phase factor) are held for
+#: one block and not for the whole pack, so the read's peak memory is its phases and its result, as the plain read's is, plus a block.
+#: The block is counted in values and not in walkers: thousands of waveforms would make every temporary fresh memory of the system's.
+AXIAL_BLOCK = 2 ** 18
 
 
 def _axial_average_blocked(phase, cosine, sine, field, *, block=None):
     """``_axial_average(phase (+ field), hypot(cosine, sine))`` ``(n_w, n_meas)`` complex, formed ``block`` walkers at a
-    time. Each element is the same operations as the whole-array form, so the result is bit for bit that one's.
+    time (:data:`AXIAL_BLOCK` values by default). Each element is the same operations as the whole-array form, so the result is bit for bit that one's.
     ``field`` is ``None`` or broadcasts against ``phase`` (``(n_w, 1)``). Where no phase is left the average is real, and comes back so."""
-    block = AXIAL_BLOCK if block is None else int(block)
+    block = max(1, AXIAL_BLOCK // max(1, phase.shape[1])) if block is None else int(block)
     if field is None and not phase.any():
         out = np.empty(phase.shape)
         for a in range(0, phase.shape[0], block):
@@ -510,9 +525,23 @@ def _j0_series(x):
     return ((c + s) * series.real - (s - c) * series.imag) / (np.sqrt(np.pi) * np.sqrt(x))
 
 
+#: J0 is formed this many values at a time, so that its temporaries stay in the processor's cache; the values are the same.
+_J0_PIECE = 16384
+
+
 def j0(x):
     """The Bessel function J0 of ``|x|``, to 1e-14 absolute, with numpy alone."""
-    x = np.abs(np.asarray(x, np.float64))
+    x = np.asarray(x, np.float64)
+    if x.size <= _J0_PIECE:
+        return _j0_piece(x)
+    flat, out = x.reshape(-1), np.empty(x.size)
+    for a in range(0, x.size, _J0_PIECE):
+        out[a:a + _J0_PIECE] = _j0_piece(flat[a:a + _J0_PIECE])
+    return out.reshape(x.shape)
+
+
+def _j0_piece(x):
+    x = np.abs(x)
     low = x < _J0_JOIN
     position = np.where(low, x, 0.0) * (_J0_CELLS / _J0_JOIN)
     cell = position.astype(np.int32)
