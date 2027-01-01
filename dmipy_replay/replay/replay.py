@@ -1518,14 +1518,19 @@ class ReplayPack:
                     name, P, E = chosen
                 elif dist is None:
                     name = "naive"
-                    E = _dither_corrected_signal(self._walker_phases(P, waveform), P, waveform)
+                    E = _signal_columns(self._walker_phases(P, waveform), P, waveform)
                 if chosen is not None or dist is None:
-                    from .orbit import walker_estimate
+                    from .orbit import WalkerEstimate, walker_estimate
 
-                    ew = P["pathway"] * P["ew"]
-                    S = (ew[:, None] * E).sum(0) / P["norm"]
-                    w, _ = self._select(compartment, P["w"], P["norm"], P["w"], P["ch"], P["n_w"])
-                    se = walker_estimate(w, ew, E).se if P["norm"] > 0 and np.all(w >= 0) else np.full(S.shape, np.nan)
+                    if isinstance(E, WalkerEstimate):
+                        S, se, _ = E
+                    else:
+                        ew = P["pathway"] * P["ew"]
+                        w, _ = self._select(compartment, P["w"], P["norm"], P["w"], P["ch"], P["n_w"])
+                        held = P["norm"] > 0 and np.all(w >= 0)
+                        means = [((ew[:, None] * part).sum(0) / P["norm"], walker_estimate(w, ew, part).se if held else np.full(part.shape[1], np.nan))
+                                 for part in (_column_blocks(E) if isinstance(E, np.ndarray) else E)]
+                        S, se = (np.concatenate(column) for column in zip(*means))
                     plan = P["plan"]
                     if P.get("not_averaged") is not None and isinstance(plan, ReadPlan):
                         plan = _replace_dataclass(plan, estimator_note=P["not_averaged"])
@@ -1626,6 +1631,9 @@ class ReplayPack:
             return None
 
         if fod is None and axis is not None and requested in ("auto", "axial-orbit"):
+            estimate = self._estimate_by_multiples(P, waveform, compartment, axis=axis, free=free)
+            if estimate is not None:
+                return "axial-orbit", P, estimate
             exponent = None
             if free:
                 exponent = orbit._free_axial_exponent(self.meta, P, waveform, P["G_eff_full"][..., 2:3])
@@ -1643,12 +1651,63 @@ class ReplayPack:
             if automatic and collinear.any() and not collinear.all():
                 return "rows", collinear
             if collinear.all():
+                estimate = self._estimate_by_multiples(P, waveform, compartment, profile=profile)
+                if estimate is not None:
+                    return "full-orbit", P, estimate
                 field = self._walker_field_phase(P, waveform)
                 averaged = orbit.full_orbit(_directional_phases(P, profile))
                 return "full-orbit", P, averaged * _signal_factor(0.0 if field is None else field, P["voxel"])
         if not automatic:
             raise ValueError(f"{requested}: the waveform and declared symmetry do not support this estimator")
         return None
+
+    def _estimate_by_multiples(self, P, waveform, compartment, *, axis=None, profile=None, free=False):
+        """The orbit average of many waveforms that are multiples of a few, as one :class:`~dmipy_replay.replay.orbit.WalkerEstimate`, or
+        None where the read is to go walker by walker: too few multiples, a field phase, a gradient along the ``axis``, a diffusivity
+        along it that differs between walkers.
+
+        What an average needs of a walker is one radius, ``|M_perp|`` or ``|M|``, and the radius of a multiple is that multiple of it. So
+        the walkers are multiplied with the few alone, and no phase is held for every walker and waveform. About an ``axis``
+        the two gradient components across it are one complex number: a waveform turned about the axis is a multiple too. ``profile`` is the
+        scalar waveform of each row for the average over every direction."""
+        from . import orbit
+
+        if _field_term_active(P):
+            return None
+        G = P["G_eff_wf"]
+        w, _ = self._select(compartment, P["w"], P["norm"], P["w"], P["ch"], P["n_w"])
+        w, ew = np.asarray(w, np.float64), np.asarray(P["pathway"] * P["ew"], np.float64)
+        if not P["norm"] > 0 or np.any(w < 0):
+            return None
+        if axis is not None:
+            along, size = np.linalg.norm(G @ axis, axis=1), np.linalg.norm(G, axis=(1, 2))
+            if not free and np.any(along > _SAMPLE_ROUNDING * size):
+                return None
+            one = np.cross(axis, np.eye(3)[np.abs(axis).argmin()])
+            one /= np.linalg.norm(one)
+            profile = G @ (one + 1j * np.cross(axis, one))
+        groups = _multiples_of_few(profile)
+        if groups is None:
+            return None
+        factor = np.asarray(P["voxel"], np.float64) * (w.sum() / P["norm"])
+        if free:
+            D_w, b = orbit._free_axial_factors(self.meta, P, waveform, P["G_eff_full"][..., 2:3])
+            D = np.unique(D_w[ew != 0])
+            if D.size > 1:
+                return None
+            factor = factor * np.exp(-D.sum() * b)
+        few = [row for row, _, _ in groups]
+        if axis is not None:
+            across = G[few] - (G[few] @ axis)[..., None] * axis
+            both = _band_phase(dict(P, G_eff_wf=np.concatenate((across, np.cross(axis, across))), projections={}), parts=2)
+            radius, function = np.hypot(*np.split(both, 2, axis=1)), orbit.j0
+        else:
+            M = orbit._vectors(_directional_phases(P, profile[few]), "full_orbit")
+            radius, function = np.linalg.norm(M, axis=-1), orbit._sinc
+        value, se = np.empty(len(G)), np.empty(len(G))
+        for x, (_, rows, factors) in zip(radius.T, groups):
+            value[rows], se[rows], _ = orbit.estimate_of_multiples(function, x, np.abs(factors), w, ew)
+        return orbit.WalkerEstimate(value * factor, se * np.abs(factor), None)
 
     def _weights_vary_within_a_pool(self, P, compartment):
         """``None`` when the pack's spin weights are constant within every selected pool (so the weighted ensemble is
@@ -3550,6 +3609,37 @@ _MOLECULES_PER_COLUMN = 500
 _SAMPLE_ROUNDING = 2.0 ** -24
 
 
+def _multiples_of_few(profiles):
+    """``[(row, rows, factors), ...]``: the waveforms ``profiles`` ``(n, n_t)`` in groups of multiples of one another, each group by its
+    strongest ``row``, or None where more than half of them stand alone. ``profiles[rows]`` is ``factors``
+    times ``profiles[row]``; the factors of complex profiles (two axes as one number) are complex, and turn as well. Two waveforms are multiples of one where
+    they lie no further from it than the rounding of both (:data:`_SAMPLE_ROUNDING`)."""
+    n = len(profiles)
+    if n < _MANY_COLUMNS:
+        return None
+    profiles = np.asarray(profiles, np.result_type(profiles, np.float64))
+    size = np.linalg.norm(profiles, axis=1)
+    if not np.isfinite(size).all():
+        return None
+    unit = profiles / np.where(size > 0, size, 1.0)[:, None]
+    probe = np.random.default_rng(0).standard_normal(unit.shape[1])
+    mark = np.abs(unit @ (probe / np.linalg.norm(probe)))            # alike for multiples, whatever their sign or turn
+    order = np.argsort(mark, kind="stable")
+    alike = np.split(order, np.flatnonzero(np.diff(mark[order]) > 4 * _SAMPLE_ROUNDING) + 1)
+    groups: list[tuple] = []
+    while alike:
+        if 2 * (len(groups) + len(alike)) > n:
+            return None
+        rows = alike.pop()
+        row = rows[size[rows].argmax()]
+        turn = unit[rows] @ unit[row].conj()
+        same = np.linalg.norm(unit[rows] - turn[:, None] * unit[row], axis=1) <= 2 * _SAMPLE_ROUNDING
+        groups.append((row, rows[same], turn[same] * (size[rows[same]] / size[row] if size[row] > 0 else 0.0)))
+        if not same.all():
+            alike.append(rows[~same])
+    return groups
+
+
 def _few_columns(W, molecules, parts=1):
     """``(Q, R)`` with every waveform of ``W = Q R`` to :data:`_SAMPLE_ROUNDING` of its own size and ``Q`` a few orthonormal columns, or None
     where that takes too many to gain. Strengths of one pulse, angles between two blocks or directions in a plane are sums of a few
@@ -3600,7 +3690,8 @@ def _band_phase(P, W=None, *, parts=1):
     coefficient. With a plan (``P["K_use"]``) only the lowest ``K_use`` bands of each window are decoded and projected:
     bit for bit the contraction of the full decode cut at ``K_use``.
 
-    Many waveforms that are sums of a few (:func:`_few_columns`) cost the molecules the few: their phases are formed once and added up.
+    Many waveforms that are multiples of a few (:func:`_multiples_of_few`) or sums of a few (:func:`_few_columns`) cost the molecules the few:
+    their phases are formed once, and multiplied or added up.
     ``parts``: the rows of ``G_eff_wf`` are that many parts of each waveform.
     """
     n_w = P["n_w"]
@@ -3618,11 +3709,19 @@ def _band_phase(P, W=None, *, parts=1):
             if axes is not None:
                 Wp = Wp[..., axes]
             W_s = (GAMMA * Wp).reshape(Wp.shape[0], -1).T
+            groups = _multiples_of_few(W_s.T) if parts == 1 else None
+            if groups is not None:
+                W_s = W_s[:, [row for row, _, _ in groups]]
             few = _few_columns(W_s, n_w, parts)
             if few is None:
                 phi_s = _molecules_times(seg, W_s, axes=axes, bands=K_use)
             else:
                 phi_s = _molecules_times(seg, few[0], axes=axes, bands=K_use) @ few[1]
+            if groups is not None:
+                group, factor = np.empty(sum(len(rows) for _, rows, _ in groups), int), np.empty(sum(len(rows) for _, rows, _ in groups))
+                for k, (_, rows, factors) in enumerate(groups):
+                    group[rows], factor[rows] = k, factors
+                phi_s = phi_s[:, group] * factor
         phi = phi_s if phi is None else phi + phi_s
     return phi
 
@@ -3737,20 +3836,50 @@ def _dither_attenuation(P, waveform):
     return A
 
 
+def _column_blocks(factors):
+    """The walkers' factors ``(n_w, n_meas)`` a few waveforms at a time: blocks of about :data:`~dmipy_replay.replay.orbit.AXIAL_BLOCK` values.
+    No block but a whole array is ONE column wide: numpy adds up a single column in another order than the same column beside others, and the
+    last bits would hang on the company it is asked in."""
+    from .orbit import AXIAL_BLOCK
+
+    n_w, n = factors.shape
+    parts = max(1, n // max(2, AXIAL_BLOCK // max(1, n_w)))
+    return np.array_split(factors, parts, axis=1)
+
+
+def _signal_columns(phi, P, waveform):
+    """:func:`_dither_corrected_signal` a few waveforms at a time (:func:`_column_blocks`), one block held at once."""
+    A, voxel = _checked_attenuation(P, waveform), np.asarray(P["voxel"], np.float64)
+    at = 0
+    for part in _column_blocks(phi):
+        columns = slice(at, at + part.shape[1])
+        at = columns.stop
+        yield _corrected(part, voxel[columns], None if A is None else A[:, columns])
+
+
 def _dither_corrected_signal(phi, P, waveform):
     """``E`` ``(n_w, n_meas)`` of the walkers' phases ``phi`` under the prepared read ``P`` (:func:`_signal_factor`)
     divided by its attenuation by the host dither (:func:`_dither_attenuation`; ``E`` itself without one), refused by
     name where it is below the floor (``dither_attenuation_too_strong``,
     :func:`~dmipy_replay.replay.dither.check_floor`). Where every walker is in one block the division is the voxel
     factor's, per measurement, rather than a pass over the walkers."""
+    return _corrected(phi, P["voxel"], _checked_attenuation(P, waveform))
+
+
+def _checked_attenuation(P, waveform):
     A = _dither_attenuation(P, waveform)
     if A is None:
-        return _signal_factor(phi, P["voxel"])
+        return None
     from .dither import check_floor
-    A = check_floor(A, what="the read of the positions and field stored with subtractive dither")
+    return check_floor(A, what="the read of the positions and field stored with subtractive dither")
+
+
+def _corrected(phi, voxel, A):
+    if A is None:
+        return _signal_factor(phi, voxel)
     if A.shape[0] == 1:
-        return _signal_factor(phi, np.asarray(P["voxel"], np.float64) / A[0])
-    return _signal_factor(phi, P["voxel"]) / A
+        return _signal_factor(phi, np.asarray(voxel, np.float64) / A[0])
+    return _signal_factor(phi, voxel) / A
 
 
 def _gated_contact(windows, gate_wf, j, rho_over_D, chan_meta, *, parallel=False):
