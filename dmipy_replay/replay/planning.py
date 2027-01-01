@@ -196,6 +196,8 @@ class ReadPlan:
     cutoff_error: tuple[float, ...] = ()
     estimator_note: str | None = None            #: why an automatic read took the plain mean where an average was possible in form
     position_source: str | None = None           #: which position source answered where the pack carries both the column and the bands ("bands"); None where the choice did not exist
+    contact_taken_out: float | None = None       #: how much too bright the rounding of the stored contact made the signal, taken out (0.0: nothing was); None without a wall
+    contact_error: float | None = None           #: what the storage of the contact and the walk's step may still cost the signal; None without a wall
 
     @property
     def limit(self):
@@ -210,7 +212,7 @@ class ReadPlan:
     def as_dict(self):
         out = dict(asdict(self), error=self.error, limit=self.limit)
         del out["cutoff_error"]  # Keep the summary schema for consumers of the scalar plan.
-        for key in ("uncertified", "estimator_note", "position_source"):   # stated only where there is one
+        for key in ("uncertified", "estimator_note", "position_source", "contact_taken_out", "contact_error"):   # stated only where there is one
             if out[key] is None:
                 del out[key]
         return out
@@ -223,6 +225,8 @@ class ReadPlan:
 
         if self.uncertified is not None:
             s += f"; {self.uncertified}"
+        if self.contact_error is not None:
+            s += f"; the stored wall contact may cost {self.contact_error:.2e}, {self.contact_taken_out:.2e} of its rounding taken out"
         return s
 
 

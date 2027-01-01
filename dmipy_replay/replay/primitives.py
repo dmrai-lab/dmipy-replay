@@ -6,7 +6,7 @@ image and the time-segment layout's image all read their tissue and scanner term
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Callable, Optional
 
 import numpy as np
 
@@ -50,6 +50,7 @@ class Primitives:
     contact_t1: Optional[np.ndarray] = None                    # the SAME channel, gated by chi_parallel = active - chi (dmipy-sim#574)
     plan: object = None                                        # the ReadPlan of the bands and modes contracted (None: unplanned)
     has_bound: bool = False                                    # the last exposure column is the bound pool's (the pack carries the bound column)
+    contact_rounding: Optional[Callable] = field(repr=False, default=None)   # makes the ContactRounding of the acquisition when a wall is read, or None
 
     def __post_init__(self):
         if self.voxel is None:
@@ -171,10 +172,20 @@ class Primitives:
             logw = logw + t["rho2_over_D"] * self.contact
         if t["rho1_over_D"]:
             logw = logw + t["rho1_over_D"] * self.contact_t1
+        error = self._contact_error(t, logw)
+        if error is not None:
+            logw = logw - error.exponent
         phi = self.phi
         if t["a_iso"] or t["a_aniso"]:
             phi = phi + (t["a_iso"] * self.field_iso + t["a_aniso"] * self.field_aniso)[:, None]
         return self.w, t["amplitude"] * self.w * np.exp(logw), _signal_factor(phi, t["voxel"])
+
+    def _contact_error(self, terms, logw):
+        """What the storage of the contact does to a read with these terms (:mod:`~dmipy_replay.replay.contact_rounding`), or None without a wall."""
+        if not (terms["rho2_over_D"] or terms["rho1_over_D"]) or self.contact_rounding is None:
+            return None
+        stored = self.contact_rounding()
+        return None if stored is None else stored.read(terms["rho2_over_D"], terms["rho1_over_D"], self.w, logw)
 
     def signal(self, tissue=None, scanner=None, *, complex_signal=False, T2_b=None, T1_b=None):
         """The ensemble signal of this acquisition under the pair, ``(n_meas,)``: what
