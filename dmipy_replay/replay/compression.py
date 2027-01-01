@@ -487,13 +487,24 @@ def positions_at(arrays, meta, times, walkers=None, *, smoothed=False):
     return out
 
 
-def local_time_at(arrays, meta, times, walkers=None, *, smoothed=False):
+def local_time_at(arrays, meta, times, walkers=None, *, smoothed=False, rho=None, rho_over_D=None):
     """Read cumulative boundary local time at seconds from the window start, as (n_w, n) float64.
 
     The stored values at 0 and meta["T"] are exact. Interior instants require smoothed=True
     and return the truncated contact bridge, an approximation of the walk's cumulative local time.
     Walkers selects the rows. The difference gives the contact over an interval at rho2 / D = 1.
+
+    Contact stored as a running sum (``meta["mode"] == "contact_sum"``) is read by
+    :func:`~dmipy_replay.replay.contact_sum.local_time_at`: the same log-weight, at the relaxivity ``rho`` (m/s: a number, one per
+    entry, or a mapping of faces) or ``rho_over_D``, each entry at its OWN ``D``; with neither, at weight one. An interior instant is
+    read there on the straight line between two sums and needs no ``smoothed``. The sine bands take neither.
     """
+    from . import contact_sum as _cs
+    if contact_form(arrays, meta) == _cs.MODE:
+        return _cs.local_time_at(arrays, meta, times, walkers, rho=rho, rho_over_D=rho_over_D)
+    if rho is not None or rho_over_D is not None:
+        raise ValueError("a relaxivity is read from the contact stored as a running sum; this pack stores sine bands, "
+                         "whose B is at rho2 / D = 1")
     T = float(meta["T"])
     times, interior = _interior_times(times, T, smoothed, "local_time_at")
     sl = slice(None) if walkers is None else walkers
@@ -508,13 +519,32 @@ def local_time_at(arrays, meta, times, walkers=None, *, smoothed=False):
     return out
 
 
+def contact_form(arrays, meta):
+    """``"contact_sum"`` or ``"bridge_dst"``: the form the contact channel is stored in. The header's ``mode`` and the
+    tensors must agree (``contact_header_mismatch``); a pack carrying both forms is refused (``contact_two_forms``)."""
+    from . import contact_sum as _cs
+    names = {str(k).rsplit("/", 1)[-1] for k in arrays}
+    runs = "blt_growth_e0" in names
+    bands = any(_cs.is_band_tensor(n) for n in names)
+    _cs.refuse_unknown_mode(meta)
+    if runs and bands:
+        raise _cs.ContactRefused("contact_two_forms", "the pack stores the contact as a running sum (blt_growth_e*) and as sine "
+                                 "bands: one form")
+    if runs != _cs.is_contact_sum(meta) and (runs or _cs.is_contact_sum(meta)):
+        raise _cs.ContactRefused("contact_header_mismatch", f"the contact tensors are of the {'running sum' if runs else 'sine bands'} "
+                                 f"and the header's mode is {meta.get('mode') if isinstance(meta, dict) else None!r}")
+    return _cs.MODE if runs else _cs.BRIDGE
+
+
 def has_c2(arrays):
-    """Whether the arrays carry the C2 bridge in either container."""
-    return "blt_bridge_dst" in arrays or any(k.startswith("blt_b0") for k in arrays)
+    """Whether the arrays carry the C2 bridge in either container, or the contact as a running sum."""
+    return "blt_bridge_dst" in arrays or "blt_growth_e0" in arrays or any(k.startswith("blt_b0") for k in arrays)
 
 
 def c2_bands_K(arrays, meta):
-    """The number of C2 bands stored, from the metadata or the tensors."""
+    """The number of C2 bands stored, from the metadata or the tensors (0 for the running sum, which has no bands)."""
+    if isinstance(meta, dict) and meta.get("mode") == "contact_sum":
+        return 0
     if meta and meta.get("K") is not None:
         return int(meta["K"])
     if "blt_bridge_dst" in arrays:

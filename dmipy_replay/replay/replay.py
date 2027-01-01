@@ -44,6 +44,7 @@ from typing import Any, Callable
 
 import numpy as np
 
+import dmipy_replay.replay.contact_sum as _contact_sum
 from .compression import c2_bands_K as _cx_bands_K
 from .decoded import PackArrays
 import dmipy_replay.replay.band_moments as _band_moments
@@ -159,6 +160,12 @@ def _refuse_channel_mismatch(meta, where, channels, tensors, *, columnar):
                              "compression.channels.susc_field_basis is present")
 
 
+def _stores_running_sum(tensors):
+    """Whether the stored names hold the contact as a running sum (a growth and a start for the first entry)."""
+    bases = {str(t).rsplit("/", 1)[-1] for t in tensors}
+    return {"blt_growth_e0", "blt_start_e0"}.issubset(bases)
+
+
 def _refuse_surface_envelope(meta, where, tensors):
     """Admit a surface envelope according to its relaxivity bound.
 
@@ -179,7 +186,7 @@ def _refuse_surface_envelope(meta, where, tensors):
     channels = (meta.get("compression") or {}).get("channels") or {}
     contact = channels.get("boundary_local_time") or {}
     names_known = tensors is not None
-    has_endpoints = names_known and {"blt_start", "blt_endpoint"}.issubset(tensors)
+    has_endpoints = names_known and ({"blt_start", "blt_endpoint"}.issubset(tensors) or _stores_running_sum(tensors))
     if ("rho2_over_D_max" not in tissue and (flag is None or flag is False)
             and contact.get("declared") != "present" and not has_endpoints):
         return
@@ -238,6 +245,7 @@ def _refuse_predating(meta, where, tensors=None, *, columnar=False):
         raise ValueError(f"{where}: This pack carries `{found[0]}`, which this revision does not read; re-walk the pack "
                          "with a conformant producer. A pack is never converted."
                          + (f" (Also: {', '.join(found[1:])}.)" if found[1:] else ""))
+    _contact_sum.admit(meta, where, tensors)
     _refuse_surface_envelope(meta, where, tensors)
     _refuse_channel_mismatch(meta, where, chans, tensors, columnar=columnar)
 
@@ -613,6 +621,9 @@ class ReplayPack:
         self.source = source
         _integrals.check(self.meta, arrays)
         self.arrays = arrays
+        chan = ((self.meta.get("compression") or {}).get("channels") or {}).get("boundary_local_time")
+        if _contact_sum.is_contact_sum(chan):
+            _contact_sum.check_arrays(chan, arrays)
 
     @property
     def arrays(self):
@@ -1071,6 +1082,10 @@ class ReplayPack:
         cache and every route read it as they read any pack; :attr:`~dmipy_replay.spec.tissue.Tissue.D` on a replay
         resolves to it. ``provenance.diffusivity_scaled`` records ``a`` cumulative over repeated views. The two
         similarities, what each keeps, moves and refuses, side by side: ``docs/replay-guide/views.md``.
+
+        A contact stored as a running sum (``mode: "contact_sum"``) keeps its ``B``, ``blt_start_e*`` and ``unit``, divides
+        every instant (``interval_s`` / ``instants_s``) by ``a`` and multiplies ``rho_max``, ``kappa_bind_max`` and each
+        entry's ``D`` by ``a``.
         """
         import copy
         D0 = self.diffusivity
@@ -1139,7 +1154,11 @@ class ReplayPack:
         # the bands are normalised by sqrt(2 / T): read over T / a they are the stored ones / sqrt(a)
         arrays = rescale_bands(self.arrays, 1.0 / np.sqrt(a))
         c2 = _stored_channel(cx.get("channels") or {}, "boundary_local_time")
-        if c2 is not None and c2.get("T") is not None:
+        if c2 is not None and _contact_sum.is_contact_sum(c2):
+            # the running sum at c = a times the diffusivity, the same length: B and u unchanged, every instant over a,
+            # rho_max and kappa_bind_max times a, each entry's D times a (the growths are integers and stay)
+            _contact_sum.scale_header(c2, length=1.0, diffusivity=a)
+        elif c2 is not None and c2.get("T") is not None:
             c2["T"] = float(c2["T"]) / a
         # the events' instants on the shorter clock
         for k in list(arrays):
@@ -1190,6 +1209,16 @@ class ReplayPack:
         ``a`` times its band. The result is an ordinary :class:`ReplayPack`: :meth:`prefix`, the pose cache and every
         route read it as they read any pack. The two similarities, what each keeps, moves and refuses, side by side:
         ``docs/replay-guide/views.md``.
+
+        A contact stored as a running sum (``mode: "contact_sum"``) is moved by BOTH laws of its form at once, since this
+        view keeps the time: the length by ``s`` at the same ``D`` (``B`` and ``u`` times ``s``, every instant times
+        ``s^2``, ``rho_max`` and ``kappa_bind_max`` over ``s``), then the diffusivity by ``c = s^2`` at the same length
+        (``B`` and ``u`` unchanged, every instant over ``c``, ``rho_max`` and ``kappa_bind_max`` times ``c``). Together:
+        ``blt_start_e*``, ``B`` and each entry's ``unit`` times ``s``; ``interval_s`` / ``instants_s`` UNCHANGED (``s^2 / c =
+        1``); ``rho_max`` and ``kappa_bind_max`` times ``s`` (``c / s``); each entry's ``D`` times ``s^2``; the stored growths,
+        integers, untouched. The refusal ``contact_wall_above_promise`` compares ``rho / rho_max`` with the view's own
+        ``rho_max``: the pure number ``rho u / D`` it was at the writing (``rho u / D`` of the view is ``(rho / s) u / D``). Read
+        the long way (the arrays decoded, ``-(rho / (s^2 D)) s u n_J`` by hand) this is what the tests hold it to.
         """
         import copy
         if _integrals.only(self.meta):
@@ -1207,7 +1236,15 @@ class ReplayPack:
                    | {"pos_band_scale", "blt_start", "blt_endpoint", "blt_bridge_dst", "blt_band_scale", "susc_grid_origin"})
         arrays = {k: (np.asarray(v, np.float64) * s if v is not None and k.rsplit("/", 1)[-1] in lengths else v)
                   for k, v in self.arrays.items()}
+        arrays = _contact_sum.scale_starts(arrays, s) if any(
+            k.rsplit("/", 1)[-1].startswith("blt_start_e") for k in arrays) else arrays
         meta = copy.deepcopy(self.meta)
+        c2 = _stored_channel(((meta.get("compression") or {}).get("channels")) or {}, "boundary_local_time")
+        if c2 is not None and _contact_sum.is_contact_sum(c2):
+            # THIS view keeps the time and so changes the length (x s) AND the diffusivity (x s^2) of the form's two laws:
+            # u and B x s, the instants x s^2 / s^2 = 1 (the clock is the walk's), rho_max and kappa_bind_max x s^2 / s = s,
+            # each entry's D x s^2. rho u / D is the pure number the refusal compares, and it keeps its meaning.
+            _contact_sum.scale_header(c2, length=s, diffusivity=s * s)
         wp = meta.setdefault("walk_params", {})
         D0 = wp.get("diffusivity")
         if D0 is not None:
@@ -2157,7 +2194,7 @@ class ReplayPack:
                 raise ValueError("binding_contact_absent: binding requires banded wall contact")
             count = c2_bands_K(pack.arrays, channel)
             if count <= 0:
-                raise ValueError("binding_contact_absent: the contact bridge stores no bands")
+                raise ValueError("binding_contact_absent: the contact is stored without sine bands, which the binding read takes")
             band = max(band, duration / count)
         return band
 
@@ -2483,14 +2520,16 @@ class ReplayPack:
         surface = None
         if P["rho2"] is not None and float(P["rho2"]) != 0.0:
             D_walk = self.diffusivity if P["D"] is None else P["D"]
-            if D_walk is None:
+            summed = _contact_sum.is_contact_sum(ch.get("boundary_local_time"))
+            if D_walk is None and not summed:                  # a running sum states each entry's own D
                 raise ValueError("rho2 needs the walk's diffusivity: the pack did not record it, pass D=")
             if not self.has_surface:
                 from .features import refuse_unkept_contact
                 refuse_unkept_contact(self.meta)                              # the file's own sentence, where it has one
                 raise ValueError("surface relaxivity was requested but this pack carries no C2 channel")
-            self._check_rho2(float(P["rho2"]) / float(D_walk))
-            surface = dict(surface_relaxivity=float(P["rho2"]), D=float(D_walk))
+            if D_walk is not None:
+                self._check_rho2(float(P["rho2"]) / float(D_walk))
+            surface = dict(surface_relaxivity=float(P["rho2"]), D=None if D_walk is None else float(D_walk), rho=float(P["rho2"]))
         n_w = P["n_w"]
         off = None
         if off_resonance_T is not None and np.any(np.asarray(off_resonance_T, np.float64) != 0.0):
@@ -2574,9 +2613,15 @@ class ReplayPack:
                               off_resonance_bound=float(delta_omega_b) / (2.0 * np.pi))
             if surface is not None:
                 meta = dict(ch["boundary_local_time"], T=T_s)
-                meta.setdefault("K", _cx_bands_K(seg.arrays, meta))
-                B = local_time_at(seg.arrays, meta, ends, smoothed=True)
-                kw.update(dlog_boundary_unit=np.diff(B, axis=1, prepend=B[:, :1]), **surface)
+                if _contact_sum.is_contact_sum(meta):
+                    # each entry at its own D: the log-weight itself, so the propagator's rho / D is one
+                    B = local_time_at(seg.arrays, meta, ends, rho=surface["rho"])
+                    kw.update(dlog_boundary_unit=np.diff(B, axis=1, prepend=B[:, :1]), surface_relaxivity=1.0, D=1.0)
+                else:
+                    meta.setdefault("K", _cx_bands_K(seg.arrays, meta))
+                    B = local_time_at(seg.arrays, meta, ends, smoothed=True)
+                    kw.update(dlog_boundary_unit=np.diff(B, axis=1, prepend=B[:, :1]),
+                              surface_relaxivity=surface["surface_relaxivity"], D=surface["D"])
             extra = None
             if P["B0"] is not None:
                 extra = GAMMA * dt * seg._field_along_walk(P, n_s)
@@ -2868,25 +2913,28 @@ class ReplayPack:
             from .features import refuse_unkept_contact
             refuse_unkept_contact(self.meta)                              # the file's own sentence, where it has one
             raise ValueError("surface relaxivity was requested but this pack carries no C2 channel")
+        summed = _contact_sum.is_contact_sum(ch.get("boundary_local_time"))
         if surface and rho2 is not None and float(rho2) != 0.0:
             D_walk = self.diffusivity if D is None else D
-            if D_walk is None:
+            if D_walk is None and not summed:                   # a running sum states each entry's own D
                 raise ValueError("rho2 needs the walk's diffusivity: the pack did not record it, pass D=")
-            self._check_rho2(float(rho2) / float(D_walk))
+            if D_walk is not None:
+                self._check_rho2(float(rho2) / float(D_walk))
             for j in range(len(windows)):
-                logw = logw + _gated_contact(windows, gate_wf, j, float(rho2) / float(D_walk),
-                                             ch.get("boundary_local_time"))
+                logw = logw + _gated_contact(windows, gate_wf, j, None if D_walk is None else float(rho2) / float(D_walk),
+                                             ch.get("boundary_local_time"), rho=float(rho2))
         if surface and rho1 is not None and float(rho1) != 0.0:
             # the SAME bridge contraction (surface_logweight), gated by the complement chi_parallel = active - chi:
             # the contact channel is one series, and the C2 gate rho2 * chi + rho1 * chi_parallel is linear in it, so
             # the longitudinal term is a second call summed in rather than a second channel (dmipy-sim#574).
             D_walk = self.diffusivity if D is None else D
-            if D_walk is None:
+            if D_walk is None and not summed:
                 raise ValueError("rho1 needs the walk's diffusivity: the pack did not record it, pass D=")
-            self._check_rho2(float(rho1) / float(D_walk))
+            if D_walk is not None:
+                self._check_rho2(float(rho1) / float(D_walk))
             for j in range(len(windows)):
-                logw = logw + _gated_contact(windows, gate_wf, j, float(rho1) / float(D_walk),
-                                             ch.get("boundary_local_time"), parallel=True)
+                logw = logw + _gated_contact(windows, gate_wf, j, None if D_walk is None else float(rho1) / float(D_walk),
+                                             ch.get("boundary_local_time"), parallel=True, rho=float(rho1))
         contact_error = None
         if reads_rho2 or reads_rho1:
             from . import contact_rounding
@@ -3392,6 +3440,10 @@ class ReplayPack:
         ch = (self.meta.get("compression") or {}).get("channels") or {}
         if _channel_declared_absent(ch.get("boundary_local_time")):
             return None
+        if _contact_sum.is_contact_sum(ch.get("boundary_local_time")):
+            # no end value is stored beside the sum: the contact at the end is its last sum (the entries at weight one)
+            cm = dict(ch["boundary_local_time"], T=self.T_window)
+            return _contact_sum.local_time_at(self.arrays, cm, [self.T_window])[:, 0]
         return self.arrays.get("blt_endpoint")
 
     def contact(self):
@@ -3962,20 +4014,31 @@ def _corrected(phi, voxel, A):
     return _signal_factor(phi, voxel) / A
 
 
-def _gated_contact(windows, gate_wf, j, rho_over_D, chan_meta, *, parallel=False):
+def _gated_contact(windows, gate_wf, j, rho_over_D, chan_meta, *, parallel=False, rho=None):
     """The gated contact term ``(rho / D) int chi dB`` of window ``j`` of a prepared replay: the gate on its own grid
     (``gate_wf``: the transverse gate, the acquisition's extent and their grid; with ``parallel`` the complement of
     the transverse gate WITHIN the acquisition -- the stored periods -- so no contact accrues past the echo either)
-    against the contact channel's bridge (:func:`surface_logweight`)."""
-    seg, t0, _T_s = windows[j]
+    against the contact channel's bridge (:func:`surface_logweight`). A contact stored as a running sum is read at the
+    relaxivity ``rho`` (m/s), each entry against its own diffusivity; ``rho_over_D`` is then not used."""
+    seg, t0, T_s = windows[j]
     chi, active, dt_chi = gate_wf
     gate = np.clip(active - chi, 0.0, None) if parallel else chi
+    if _contact_sum.is_contact_sum(chan_meta):
+        return surface_logweight(seg.arrays, rho_over_D, dict(chan_meta, T=T_s), gate, dt_chi, t0=t0, rho=rho)
     return surface_logweight(seg.arrays, rho_over_D, chan_meta, gate, dt_chi, t0=t0)
 
 
-def surface_logweight(arrays, rho2_over_D, chan_meta=None, gate=None, dt_gate=None, *, t0=0.0):
+def surface_logweight(arrays, rho2_over_D, chan_meta=None, gate=None, dt_gate=None, *, t0=0.0, rho=None):
     """Per-walker surface log-weight ``(rho2/D) int chi(t) dB(t)`` from the C2 channel, ``chi`` the ``gate`` on its own
     grid ``dt_gate`` (from ``t0``, a window's start).
+
+    A contact stored as a running sum (``chan_meta["mode"] == "contact_sum"``, which the call then needs) is read by
+    :func:`~dmipy_replay.replay.contact_sum.surface_logweight`: ``-sum_e (rho_e / D_e) int chi dB_e`` over the entries,
+    each against ITS OWN diffusivity, never the walk's. ``rho`` (m/s; a number, one per entry or a mapping of faces) states
+    the relaxivity; without it ``rho2_over_D`` is the ratio ``rho / D`` of every entry at its own ``D``. The sum of
+    the window ends at ``chan_meta["T"]`` when that is given. A gate may change anywhere inside an interval and is
+    integrated against the straight line between the sums exactly, up to ``rho sqrt(h / D) = 0.1`` of that interval
+    (``contact_between_instants`` above it).
 
     C2 is stored in the bridge form (``blt_bridge_dst`` + the two exact endpoints), so the
     UNGATED total contact is ``blt_endpoint`` read directly -- it is the exact cumulative
@@ -3986,12 +4049,15 @@ def surface_logweight(arrays, rho2_over_D, chan_meta=None, gate=None, dt_gate=No
     Takes the pack's ``arrays`` rather than one tensor: the channel is three tensors now, and a
     signature that accepted just the coefficient block invited passing the wrong one.
     """
-    from .compression import surface_logweight_bridge, has_c2
+    from .compression import surface_logweight_bridge, has_c2, contact_form
     if _channel_declared_absent(chan_meta) or not has_c2(arrays):
         raise ValueError(
             "surface relaxivity was requested but this pack carries no C2 channel "
             "(no 'blt_bridge_dst'). Returning the signal without the requested attenuation would be a "
             "plausible wrong number.")
+    if contact_form(arrays, chan_meta or {}) == _contact_sum.MODE:
+        return _contact_sum.surface_logweight(arrays, chan_meta, gate, dt_gate, t0=t0, rho=rho,
+                                              rho_over_D=None if rho is not None else rho2_over_D)
     if gate is None:
         return float(rho2_over_D) * np.asarray(arrays["blt_endpoint"], np.float64)
     meta = dict(chan_meta or {})

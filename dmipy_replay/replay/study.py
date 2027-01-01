@@ -129,6 +129,7 @@ def walker_primitives(pack, acquisition, *, tol=None, K=None, modes=None, _band_
     :meth:`~dmipy_replay.replay.replay.ReplayPack.replay`); the tissue and the scanner are not known here, and the field modes are planned at the pack's certified
     field scale (``field_envelope``: the largest ``B0`` and ``chi``) for every replay depth, so they are the modes
     :meth:`~dmipy_replay.replay.replay.ReplayPack.replay` reads; every mode when the pack states no envelope."""
+    from dmipy_replay.replay import contact_sum as _contact_sum
     from dmipy_replay.replay.compression import relaxation_logweight_runs, window_event_t0
     from dmipy_replay.replay.replay import _band_phase, _path_field_channels, _gated_contact, _has_aniso, _stored_channel
     acq = acquisition if isinstance(acquisition, Acquisition) else Acquisition(acquisition)
@@ -150,6 +151,10 @@ def walker_primitives(pack, acquisition, *, tol=None, K=None, modes=None, _band_
     pm = _stored_channel(ch, "susc_field_basis")
     phi = _band_phase(P)                                        # the one band contraction, windows summed
     exposure_t2 = exposure_t1 = contact = contact_t1 = None
+    contact_limits: list[_contact_sum.ContactLimit] = []
+    contact_t1_limits: list[_contact_sum.ContactLimit] = []
+    contact_meta = ch.get("boundary_local_time")
+    D_walk = pack.diffusivity
     chi_c, act_c = P["gate_cum"]
     for j, (seg, t0, T_s) in enumerate(P["windows"]):
         t1 = t0 + T_s
@@ -175,13 +180,20 @@ def walker_primitives(pack, acquisition, *, tol=None, K=None, modes=None, _band_
             exposure_t2 = e2 if exposure_t2 is None else exposure_t2 + e2
             exposure_t1 = e1 if exposure_t1 is None else exposure_t1 + e1
         if seg.has_surface:
-            c_s = np.asarray(_gated_contact(P["windows"], P["gate_wf"], j, 1.0, ch.get("boundary_local_time")),
-                             np.float64)
+            if _contact_sum.is_contact_sum(contact_meta):
+                _contact_sum.require_walk_diffusivity(contact_meta, D_walk)
+                chi, active, dt_chi = P["gate_wf"]
+                chan = dict(contact_meta, T=T_s)
+                c_s, limits = _contact_sum.contract_primitive(seg.arrays, chan, chi, dt_chi, t0, D_walk)
+                c1_s, limits_t1 = _contact_sum.contract_primitive(
+                    seg.arrays, chan, np.clip(active - chi, 0.0, None), dt_chi, t0, D_walk)
+                contact_limits.extend(limits)
+                contact_t1_limits.extend(limits_t1)
+            else:
+                c_s = np.asarray(_gated_contact(P["windows"], P["gate_wf"], j, 1.0, contact_meta), np.float64)
+                c1_s = np.asarray(_gated_contact(P["windows"], P["gate_wf"], j, 1.0, contact_meta,
+                                                 parallel=True), np.float64)
             contact = c_s if contact is None else contact + c_s
-            # the SAME channel, gated by the complement (on while stored along B0): the longitudinal contact
-            # rho1 reads at reduction time, built once here exactly as `contact` is (dmipy-sim#574)
-            c1_s = np.asarray(_gated_contact(P["windows"], P["gate_wf"], j, 1.0, ch.get("boundary_local_time"),
-                                             parallel=True), np.float64)
             contact_t1 = c1_s if contact_t1 is None else contact_t1 + c1_s
     field_iso = field_aniso = None
     if pm is not None and P["M_use"] == 0:                      # a plan that reads no mode: the field scalars exist and are zero
@@ -193,10 +205,11 @@ def walker_primitives(pack, acquisition, *, tol=None, K=None, modes=None, _band_
         field_aniso = aniso if _has_aniso(ch.get("susceptibility_grid"), names) else np.zeros(n_w)
     from dmipy_replay.acquisition.epg import pathway_weight
     return Primitives(w=P["w"], phi=phi, field_iso=field_iso, field_aniso=field_aniso, exposure_t2=exposure_t2, exposure_t1=exposure_t1, has_bound=bcol is not None,
-                      contact=contact, contact_t1=contact_t1, D_walk=pack.diffusivity, pathway=pathway_weight(acq.waveform),
+                      contact=contact, contact_t1=contact_t1, D_walk=D_walk, pathway=pathway_weight(acq.waveform),
+                      contact_limits=tuple(contact_limits), contact_t1_limits=tuple(contact_t1_limits),
                       refuse_wall=functools.partial(refuse_unkept_contact, pack.meta),
-                      contact_rounding=functools.cache(functools.partial(contact_rounding.of_acquisition, P["windows"], ch.get("boundary_local_time"),
-                                                                         P["gate_wf"], len(P["w"]), pack.diffusivity, pack.meta["walk_params"])),
+                      contact_rounding=functools.cache(functools.partial(contact_rounding.of_acquisition, P["windows"], contact_meta,
+                                                                         P["gate_wf"], len(P["w"]), D_walk, pack.meta["walk_params"])),
                       rho2_over_D_max=pack.rho2_over_D_max, field_envelope=pack.field_envelope, voxel=P["voxel"], by_pool=pack._by_pool,
                       susceptibility_field=pack.susceptibility_field, plan=P["plan"])
 

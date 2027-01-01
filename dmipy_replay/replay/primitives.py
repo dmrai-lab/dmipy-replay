@@ -10,6 +10,7 @@ from typing import Callable, Optional
 
 import numpy as np
 
+from .contact_sum import ContactLimit
 from .planning import planned
 
 
@@ -51,6 +52,8 @@ class Primitives:
     plan: object = None                                        # the ReadPlan of the bands and modes contracted (None: unplanned)
     has_bound: bool = False                                    # the last exposure column is the bound pool's (the pack carries the bound column)
     refuse_wall: Optional[Callable] = field(repr=False, default=None)        # raises the file's own sentence where it kept no wall's contact whole
+    contact_limits: tuple[ContactLimit, ...] = ()                # running-sum wall and transverse gate bounds per window
+    contact_t1_limits: tuple[ContactLimit, ...] = ()             # running-sum wall and longitudinal gate bounds per window
     contact_rounding: Optional[Callable] = field(repr=False, default=None)   # makes the ContactRounding of the acquisition when a wall is read, or None
 
     def __post_init__(self):
@@ -112,6 +115,7 @@ class Primitives:
             if self.rho2_over_D_max is not None and rho2_D > float(self.rho2_over_D_max) * (1.0 + 1e-12):
                 raise ValueError(f"rho2 / D = {rho2_D:.4g} 1/m is beyond this pack's contact envelope, rho2 / D <= "
                                  f"{float(self.rho2_over_D_max):.4g} 1/m (replay_envelope.tissue.rho2_over_D_max)")
+            _check_contact_limits(self.contact_limits, rho2_D, float(t.rho2))
         if t is not None and t.rho1 is not None and float(t.rho1) != 0.0:
             # the SAME contact channel, gated by the complement (the longitudinal term; dmipy-sim#574)
             if self.contact_t1 is None:
@@ -124,6 +128,7 @@ class Primitives:
             if self.rho2_over_D_max is not None and rho1_D > float(self.rho2_over_D_max) * (1.0 + 1e-12):
                 raise ValueError(f"rho1 / D = {rho1_D:.4g} 1/m is beyond this pack's contact envelope, rho2 / D <= "
                                  f"{float(self.rho2_over_D_max):.4g} 1/m (replay_envelope.tissue.rho2_over_D_max)")
+            _check_contact_limits(self.contact_t1_limits, rho1_D, float(t.rho1))
         return invT2, invT1, rho2_D, rho1_D
 
     def refuse_bound_pool(self, tissues, route):
@@ -201,3 +206,10 @@ class Primitives:
         w, ew, E = self.signals(tissue, scanner, T2_b=T2_b, T1_b=T1_b)
         S = (ew[:, None] * E).sum(0) / w.sum()
         return planned(S if complex_signal else np.abs(S), self.plan)
+
+
+def _check_contact_limits(limits, rho_over_D, rho):
+    if limits and (not np.isfinite(rho) or rho < 0):
+        raise ValueError("a relaxivity is finite and nonnegative")
+    for limit in limits:
+        limit.check(rho_over_D, rho)

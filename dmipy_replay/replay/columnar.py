@@ -1393,7 +1393,11 @@ class ColumnarPack:
         per_row += 6 * 24 * len(streams)  # counts, their cumulative sums, and offsets
 
         channels = self.meta["compression"]["channels"]
-        contact_bands = (channels.get("boundary_local_time") or {}).get("K", K) if contact else 0
+        contact_meta = channels.get("boundary_local_time") or {}
+        if contact_meta.get("mode") == "contact_sum":             # a decoded growth per interval and entry, no bands
+            contact_bands = int(contact_meta["n_intervals"]) * len(contact_meta["entries"]) if contact else 0
+        else:
+            contact_bands = contact_meta.get("K", K) if contact else 0
         field_channels = max(12, len((channels.get("susc_field_basis") or {}).get("channels") or ())) if modes else 0
         pools = len((self.meta.get("substrate") or {}).get("pools") or ()) + 1
         # Charge each row for float64 decode and scale temporaries, weights, phases,

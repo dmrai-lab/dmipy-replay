@@ -518,7 +518,7 @@ def _expand_one_step_positions(arrays, bands, container):
 
 
 def _walkers_of(arrays, prefix, meta):
-    for k in ("pos_x_ends", "pos_y_ends", "pos_z_ends", "pos_x", "blt_start", "spin_weights", "comp_static"):
+    for k in ("pos_x_ends", "pos_y_ends", "pos_z_ends", "pos_x", "blt_start", "blt_start_e0", "spin_weights", "comp_static"):
         if prefix + k in arrays:
             return int(np.shape(arrays[prefix + k])[0])
     n = ((meta or {}).get("walk_params") or {}).get("n_walkers")
