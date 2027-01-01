@@ -398,7 +398,8 @@ def check_acquisition_envelope(meta, waveform, *, field_active=False):
     refused.
 
     * ``G_max``: the largest played gradient (:attr:`ScannerSequence.played_gradient`, the coils' own) on any axis,
-      within :data:`GRADIENT_RTOL`.
+      within :data:`GRADIENT_RTOL`; or, where the file states what it carries in any one direction (``acquisition.G_length`` of
+      ``fidelity.carries``, :mod:`~dmipy_replay.replay.gradient_limit`), the length of the gradient's vector at every instant.
     * ``max_refocusing_pulses``: where the pack stores a field channel and the request has a field term
       (``field_active``), the schedule's refocusing pulses within any one storage window
       before or at the last readout (binned by ``walk_params.windows.T``) must fit the certified depth
@@ -419,8 +420,12 @@ def check_acquisition_envelope(meta, waveform, *, field_active=False):
     played = np.asarray(getattr(waveform, "played_gradient", waveform.G), np.float64)
     g = float(np.abs(played).max(initial=0.0))
     if g > env.G_max * (1.0 + GRADIENT_RTOL):
-        raise ValueError(f"the waveform plays {g:.4g} T/m on one axis, beyond the G_max = {env.G_max:.4g} T/m per axis of "
-                         f"the envelope {env.name!r} this pack is certified for{via}")
+        longest = _gradient_length(meta)
+        length = float(np.sqrt((played ** 2).sum(axis=-1)).max(initial=0.0))
+        if longest is None or length > longest * (1.0 + GRADIENT_RTOL):
+            beside = "" if longest is None else f", and {length:.4g} T/m in all, beyond the {longest:.4g} T/m it carries in any one direction"
+            raise ValueError(f"the waveform plays {g:.4g} T/m on one axis, beyond the G_max = {env.G_max:.4g} T/m per axis of "
+                             f"the envelope {env.name!r} this pack is certified for{beside}{via}")
     if field_active and env.max_refocusing_pulses is not None:
         t = _refocusing_to_readout(waveform)
         win = (meta.get("walk_params") or {}).get("windows") or {}
@@ -434,6 +439,20 @@ def check_acquisition_envelope(meta, waveform, *, field_active=False):
                              "(replay_envelope.acquisition.max_refocusing_pulses)")
     return env
 
+
+
+def _gradient_length(meta):
+    """The longest gradient vector (T/m) the file carries in any direction, the ``value`` of ``fidelity.carries["acquisition.G_length"]``, or None."""
+    stated = ((meta.get("fidelity") or {}).get("carries") or {}).get("acquisition.G_length")
+    return None if stated is None else float(stated["value"])
+
+
+def _move_gradient_length(meta, factor):
+    """The header ``meta`` of a view, its longest gradient vector times ``factor`` as its ``G_max`` is."""
+    if _gradient_length(meta) is not None:
+        carried = dict(meta["fidelity"]["carries"])
+        carried["acquisition.G_length"] = dict(carried["acquisition.G_length"], value=_gradient_length(meta) * factor)
+        meta["fidelity"] = dict(meta["fidelity"], carries=carried)
 
 
 def check_class(meta, waveform=None, *, rotation=None, every_pose=False):
@@ -888,6 +907,9 @@ class ReplayPack:
             entry = carried.get(name) or {}
             out[name] = {"carries": unsaid if value is None else value, "error": entry.get("error", unsaid), "by": entry.get("by", unsaid),
                          "ordered_for": ordered.get(asked, unsaid)}
+        if "acquisition.G_length" in carried:                          # in any one direction; the envelope has no key for it, and no order asks it
+            entry = carried["acquisition.G_length"]
+            out["acquisition.G_length"] = {"carries": entry["value"], "error": entry.get("error", unsaid), "by": entry.get("by", unsaid), "ordered_for": unsaid}
         known = {asked for asked in named.values() if asked is not None}
         for asked, value in ordered.items():
             if asked not in known:
@@ -1075,6 +1097,7 @@ class ReplayPack:
         for key in ("band_hz", "G_max", "slew_max"):         # G(t) on the view is G(t' / a) / a on the walk: every frequency
             if acq.get(key) is not None:                     # and the amplitude move by a (slew_max, a class header's, by a^2)
                 acq[key] = float(acq[key]) * (a * a if key == "slew_max" else a)
+        _move_gradient_length(meta, a)
         tis = env.get("tissue") or {}
         if tis.get("chi_max") is not None and a < 1.0:       # B0 chi on the view is B0 chi / a on the walk: a slower view
             tis["chi_max"] = float(tis["chi_max"]) * a       # holds a times the walk's scale, a faster one keeps the walk's
@@ -1204,6 +1227,7 @@ class ReplayPack:
         for key in ("G_max", "slew_max"):                                        # the view at G is this pack at s G
             if acq.get(key) is not None:                                         # (slew_max: a scanner-class header's)
                 acq[key] = float(acq[key]) / s
+        _move_gradient_length(meta, 1.0 / s)
         tis = env.get("tissue") or {}
         if tis.get("rho2_over_D_max") is not None:
             tis["rho2_over_D_max"] = float(tis["rho2_over_D_max"]) / s

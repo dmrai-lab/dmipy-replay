@@ -248,3 +248,45 @@ def test_three_axes_at_once_are_what_the_per_axis_number_pays_for(name, meeting)
     per_axis, length = gl.largest_per_axis(pore, 0.0025), gl.largest_gradient(pore, 0.0025)
     assert length / np.sqrt(3) * 0.995 <= per_axis < length / (0.995 if meeting == 1 else 1.2)
     assert gl.gradient_error(pore, [per_axis], per_axis=True)[0] <= 0.0025 < gl.gradient_error(pore, [1.01 * per_axis], per_axis=True)[0]
+
+
+def carrying(pack, per_axis, length):
+    """``pack`` as the stamp leaves it: the number for each axis in the envelope, the vector's length beside it."""
+    fidelity = dict(pack.meta["fidelity"], carries={"acquisition.G_max": {"error": 0.0025, "by": "gradient_limit/1"},
+                                                    "acquisition.G_length": {"value": length, "error": 0.0025, "by": "gradient_limit/1"}})
+    return changed(pack, replay_envelope__acquisition__G_max=per_axis, fidelity=fidelity)
+
+
+def turned(strength, axes, slew=50.0):
+    """A pulse pair whose vector is ``strength`` long along ``axes``, in the 40 ms of the small pack."""
+    u = np.array(axes, float)
+    return dr.pgse([u / np.linalg.norm(u)], 0.005, 0.02, gradient_strengths=[strength], slew_rate=slew)
+
+
+def test_a_gradient_passes_by_its_axes_or_by_its_length(pack):
+    """0.1 T/m per axis, 0.18 in any one direction."""
+    stamped = carrying(pack, 0.1, 0.18)
+    for strength, axes in ((0.099, (1, 0, 0)), (0.17, (1, 1, 1)), (0.17, (1, 0, 0)), (0.179, (1, 2, 0))):                # within the axes; within both; by the length alone, twice
+        np.testing.assert_array_equal(stamped.replay(turned(strength, axes)), pack.replay(turned(strength, axes)))
+    with pytest.raises(ValueError, match=r"0\.19 T/m on one axis, beyond the G_max = 0\.1 T/m per axis .* 0\.19 T/m in all, beyond the 0\.18 T/m it carries in any one direction"):
+        stamped.replay(turned(0.19, (1, 0, 0)))
+    with pytest.raises(ValueError, match=r"0\.115\d* T/m on one axis.* 0\.2 T/m in all"):
+        stamped.replay(turned(0.2, (1, 1, 1)))                                                                                    # no axis beyond the length, the vector is
+    with pytest.raises(ValueError, match="beyond the G_max = 0.1 T/m per axis"):
+        changed(pack, replay_envelope__acquisition__G_max=0.1).replay(turned(0.17, (1, 0, 0)))                                       # a file that states no length goes by its axes
+    wide = carrying(pack, 0.12, 0.18)
+    wide.replay(turned(0.205, (1, 1, 1)))                                                                                          # longer than the length, and every axis within its own
+    assert stamped.limits["acquisition.G_length"] == {"carries": 0.18, "error": 0.0025, "by": "gradient_limit/1", "ordered_for": "not stated"}
+    assert "acquisition.G_length" not in pack.limits
+
+
+def test_a_view_moves_the_length_as_it_moves_the_axes(pack):
+    stamped = carrying(pack, 0.1, 0.18)
+    for view, factor in ((stamped.at_length_scale(2.0), 0.5), (stamped.at_length_scale(0.5), 2.0), (stamped.at_diffusivity(0.8 * pack.diffusivity), 0.8)):
+        assert view.envelope.G_max == pytest.approx(0.1 * factor)
+        assert view.limits["acquisition.G_length"]["carries"] == pytest.approx(0.18 * factor)
+    assert stamped.limits["acquisition.G_length"]["carries"] == 0.18
+    half = stamped.at_length_scale(0.5)
+    half.replay(turned(0.35, (1, 0, 0), slew=200.0))
+    with pytest.raises(ValueError, match="in any one direction"):
+        half.replay(turned(0.37, (1, 0, 0), slew=200.0))
