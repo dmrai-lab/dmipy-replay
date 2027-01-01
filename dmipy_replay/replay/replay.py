@@ -2182,6 +2182,9 @@ class ReplayPack:
         The signed M_z offset estimate is coarse minus refined, mixed by the
         reported free and bound water shares at each sample. Walker blocks limit
         intermediate memory; they leave every draw as it is and move a binding time by rounding at most.
+
+        ``seed`` draws who binds and for how long, by a walker's place in the pack: two packs read with one seed share
+        their draws. Give each water, and each pack whose errors are to be independent, a seed of its own.
         """
         from .binding import (BINDING_EFFECTIVE_WALKERS_LIMIT, BindingRead, _CYLINDER, _SHARE, _PULSES,
                               _STARTS, _unproven, binding_coverage, binding_parameters, binding_rf_accuracy,
