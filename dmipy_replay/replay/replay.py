@@ -937,7 +937,11 @@ class ReplayPack:
         return field_envelope_of(self.meta)
 
     def _check_rho2(self, rho2_over_D):
-        """Refuse a relaxivity beyond the contact tier's envelope (:attr:`rho2_over_D_max`), naming both."""
+        """Refuse a relaxivity beyond the contact tier's envelope (:attr:`rho2_over_D_max`), naming both, or the file's own sentence where it
+        kept no wall's contact whole (:func:`~dmipy_replay.replay.features.refuse_unkept_contact`)."""
+        from .features import refuse_unkept_contact
+        if float(rho2_over_D) != 0.0:
+            refuse_unkept_contact(self.meta)
         top = self.rho2_over_D_max
         if top is not None and float(rho2_over_D) > float(top) * (1.0 + 1e-12):
             D = self.diffusivity
@@ -2169,6 +2173,7 @@ class ReplayPack:
 
     def _binding_events(self, *, kappa, tau, seed, acquisition_end, rows=None, compartment=None):
         from .binding_contact import contact_bridges, binding_events, of_walkers
+        from .features import refuse_unkept_contact
 
         D = self._binding_diffusivity(compartment)
         end = float(acquisition_end)
@@ -2180,6 +2185,8 @@ class ReplayPack:
         n_walkers = self.n_walkers if rows is None else rows.size
         windows = self._windows()
         self._binding_contact_band(*windows[:1])
+        if kappa != 0:
+            refuse_unkept_contact(self.meta)
         bridges = [] if kappa == 0 else contact_bridges(windows, self.n_walkers, end)
         bridges = bridges if rows is None else of_walkers(bridges, rows)
         return binding_events(bridges, n_walkers, kappa=kappa, tau=tau, D=D,
@@ -2214,6 +2221,7 @@ class ReplayPack:
                               _STARTS, _unproven, binding_coverage, binding_parameters, binding_rf_accuracy,
                               binding_signal, contact_band_offset, contact_resolution, read_binding_bloch)
         from .binding_contact import bound_start, contact_bridges, binding_events, of_walkers
+        from .features import refuse_unkept_contact
 
         rows = self._binding_walkers(compartment)
         self._assert_binding_read(tissue, rows)
@@ -2312,6 +2320,7 @@ class ReplayPack:
                 raise ValueError("binding_equilibrium_length_invalid: kappa * tau must be positive and finite")
             surface_to_volume = None if rows is not None else self.meta["walk_params"].get("surface_to_volume_m_inv")
             normalization = "ensemble" if surface_to_volume is None else "surface_to_volume"
+            refuse_unkept_contact(self.meta)
             bridges = contact_bridges(windows, self.n_walkers, end + window)
             bridges = bridges if rows is None else of_walkers(bridges, rows)
 

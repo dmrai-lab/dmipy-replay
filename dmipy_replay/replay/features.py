@@ -155,3 +155,12 @@ def refuse_unsupported_features(header, where, *, route=None):
 
 __all__ = ["WEIGHTED_FIELD_ESCAPES", "WEIGHTED_FIELD_ESCAPE_CONTRACT", "COLUMNAR_ROUTE", "PACK_ROUTE", "REFUSALS", "REQUIRES", "REUSE_ROUTE", "ROUTE_FEATURES", "SUPPORTED_FEATURES",
            "FeatureRefusal", "refuse_unsupported_features"]
+
+
+def refuse_unkept_contact(meta):
+    """Refuse a read of wall contact where the file says it did not keep it whole: a contact limit of nought and the writer's own sentence why
+    (``provenance.wall_contact``). The stored contact is then no wall's true one, whatever route would read it."""
+    why = (meta.get("provenance") or {}).get("wall_contact")
+    limit = ((meta.get("replay_envelope") or {}).get("tissue") or {}).get("rho2_over_D_max")
+    if isinstance(why, str) and why.strip() and not limit:
+        raise ValueError(f"wall_contact_not_kept: {why.strip()}")

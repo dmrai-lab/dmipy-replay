@@ -25,6 +25,7 @@ from typing import Optional
 import numpy as np
 
 from dmipy_replay.replay import contact_rounding
+from dmipy_replay.replay.features import refuse_unkept_contact
 from dmipy_replay.replay.planning import planned
 from dmipy_replay.replay.primitives import Primitives
 
@@ -193,6 +194,7 @@ def walker_primitives(pack, acquisition, *, tol=None, K=None, modes=None, _band_
     from dmipy_replay.acquisition.epg import pathway_weight
     return Primitives(w=P["w"], phi=phi, field_iso=field_iso, field_aniso=field_aniso, exposure_t2=exposure_t2, exposure_t1=exposure_t1, has_bound=bcol is not None,
                       contact=contact, contact_t1=contact_t1, D_walk=pack.diffusivity, pathway=pathway_weight(acq.waveform),
+                      refuse_wall=functools.partial(refuse_unkept_contact, pack.meta),
                       contact_rounding=functools.cache(functools.partial(contact_rounding.of_acquisition, P["windows"], ch.get("boundary_local_time"),
                                                                          P["gate_wf"], len(P["w"]), pack.diffusivity, pack.meta["walk_params"])),
                       rho2_over_D_max=pack.rho2_over_D_max, field_envelope=pack.field_envelope, voxel=P["voxel"], by_pool=pack._by_pool,

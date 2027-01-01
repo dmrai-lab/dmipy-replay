@@ -179,6 +179,12 @@ def largest_wall(pack, error, *, moments=24):
 
     The error is one of the signal, so at any moment it rises with the wall and falls again when little signal is left. So every wall is looked at on an
     even grid in the logarithm, :data:`_TO_A_DOUBLING` to a doubling, and the FIRST that fails ends the search."""
+    from .features import refuse_unkept_contact
+
+    try:
+        refuse_unkept_contact(pack.meta)
+    except ValueError:
+        return 0.0                                                    # the file says itself that it kept no wall's contact whole
     stated = stated_over_walks(pack, moments=moments)
     if stated is None:
         return None
