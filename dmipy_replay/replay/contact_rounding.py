@@ -1,0 +1,205 @@
+"""What the storage of wall contact does to a read, foretold from the file, and the part of it that can be taken out.
+
+A walker's contact is stored as two exact ends and ``K`` sine bands in few bits. A read weighs the walker by ``exp(c . beta)``, ``beta`` its
+bands and ``c_k`` the gate's share of band ``k`` times ``rho / D``. Rounding moves ``beta_k`` by an unknown amount of known size, and the mean of an
+exponential of such a shift is too bright: by the factor ``exp(s / 2)``, ``s`` the sum of ``c_k^2`` times the mean square of the shift.
+
+* a stored number is off by up to half a step, ``step^2 / 12`` in the mean square;
+* a stored ZERO is off by the whole band. Its mean square is what is left when everything stored is taken from what the band holds;
+* a band beyond the stored ones is missing whole. What a band holds follows from the surface: a walker at a smooth wall is back there a time
+  ``tau`` later with the density ``1 / sqrt(pi D tau)``, so ``<beta_k^2> = (S / V) D^(3/2) sqrt(2) omega_k^(-5/2)``, and ``(S / V) D`` is the mean
+  contact in the file over its time.
+
+The first two are taken out. What is left is stated: half of the plain amount (every number off by ``step^2 / 12``), three times the noise of the
+shifts, the missing bands, and the walk's own step at the wall. The half was fixed on walks between plates, in tubes, balls, rings and outside packed
+cylinders at 3 to 9 bits, and then held on 1,800 reads of new ones."""
+from typing import NamedTuple
+
+import numpy as np
+
+#: the share of the plain amount that is stated as left over after the taking out
+LEFT_SHARE = 0.5
+#: how many standard deviations of the shifts' noise are stated
+NOISE = 3.0
+#: what a walk of step dt leaves at a wall of relaxivity rho: this times rho^2 dt / D
+STEP_SHARE = 0.6
+#: a signal is never said to be closer than this
+FLOOR = 1e-5
+#: the missing bands are added up one by one to this many times the stored ones, and by their mean beyond
+_TAIL = 8
+
+
+class ContactError(NamedTuple):
+    """Of a read: ``exponent`` ``(n_w,)``, to be taken from the log-weight (zero where nothing is taken out), the signal ``taken_out`` with it, and the
+    ``error`` stated for the signal of any gradient."""
+    exponent: np.ndarray
+    taken_out: float
+    error: float
+
+
+def _gate_edges(gate, dt, T, t0):
+    """``(times, falls)``: where the gate changes inside the window, in seconds from its start, and by how much it falls there."""
+    from .compression import _window_pieces
+
+    held, lo, hi, _ = _window_pieces(np.asarray(gate, np.float64).reshape(1, -1, 1)[:, :-1], dt, T, float(t0))
+    held = held[0, :, 0]
+    times, falls = np.concatenate([lo, hi]), np.concatenate([-held, held])
+    times, where = np.unique(times, return_inverse=True)
+    falls = np.bincount(where.ravel(), falls)
+    keep = np.abs(falls) > 1e-12
+    return times[keep], falls[keep]
+
+
+def _shares(edges, T, k):
+    """The gate's share of the sine bands ``k``: ``int chi d(s_k)``."""
+    times, falls = edges
+    return np.sqrt(2.0 / T) * (falls @ np.sin(np.multiply.outer(times, np.pi * k / T)))
+
+
+class ContactRounding:
+    """The storage error of the contact of one acquisition, kept so that any pair of relaxivities is read from it: the walkers' mean squares of the
+    shifts for the transverse gate, the stored periods' gate and their product."""
+
+    def __init__(self, n_w, D, step_s):
+        self.D, self.step_s = float(D), step_s
+        self.taken, self.plain = np.zeros((3, n_w)), np.zeros((3, n_w))
+        self.missing = np.zeros(3)
+
+    def add_window(self, arrays, chan, T, t0, gates, dt_gate):
+        """Add a stored window: ``gates`` the transverse gate and that of the stored periods, samples held on ``dt_gate``."""
+        from .compression import band_scales, bridge_bands, c2_bands_K
+
+        edges = [_gate_edges(gate, dt_gate, T, t0) for gate in gates]
+        K = c2_bands_K(arrays, chan)
+        contact = np.asarray(arrays["blt_start"], np.float64) - np.asarray(arrays["blt_endpoint"], np.float64)
+        rate = float(contact.mean()) / T
+        k = np.arange(1, _TAIL * K + 1)
+        holds = max(rate, 0.0) * np.sqrt(self.D) * np.sqrt(2.0) * (np.pi * k / T) ** -2.5
+        a, b = (_shares(e, T, k) for e in edges)
+        beyond = max(rate, 0.0) * np.sqrt(2.0 * self.D) * (np.pi / T) ** -2.5 * (k[-1] + 0.5) ** -1.5 / 1.5 / T
+        for i, (x, y, both) in enumerate(((a, a, (edges[0][1] ** 2).sum()), (b, b, (edges[1][1] ** 2).sum()), (a, b, _shared(*edges)))):
+            self.missing[i] += float((holds[K:] * x[K:] * y[K:]).sum()) + beyond * both
+        if "blt_bridge_dst" in arrays:
+            return                                                    # stored as floats: no step
+        bands = bridge_bands(arrays, chan)
+        step, zero = band_scales(arrays, "blt_band_scale", contact.size) ** 2 / 12.0, bands == 0.0
+        mean_square = step.copy()
+        block = np.asarray(arrays["band_block"]) if "band_block" in arrays else np.zeros(contact.size, np.int64)
+        for which in np.unique(block):
+            rows = block == which
+            zeros = zero[rows].sum(axis=0)
+            stored = (bands[rows] ** 2 + np.where(zero[rows], 0.0, step[rows])).sum(axis=0)
+            left = (rows.sum() * holds[:K] - stored) / np.maximum(zeros, 1)
+            mean_square[rows] = np.where(zero[rows], np.clip(left, 0.0, step[rows]), step[rows])
+        for i, share in enumerate((a[:K] ** 2, b[:K] ** 2, a[:K] * b[:K])):
+            self.plain[i] += step @ share
+            self.taken[i] += mean_square @ share
+
+    def read(self, rho2_over_D, rho1_over_D, w, logw):
+        """The :class:`ContactError` of a read at two relaxivities, of walkers of weight ``w`` and log-weight ``logw`` as read from the file."""
+        found, as_it_is = self._both(rho2_over_D, rho1_over_D, w, logw)
+        if not found.error < found.taken_out:
+            found = ContactError(np.zeros(w.size), 0.0, as_it_is)
+        if found.error >= 1.0:
+            raise ValueError(f"contact_rounding_too_coarse: at rho / D = {max(abs(rho2_over_D), abs(rho1_over_D)):.4g} 1/m the rounding of the stored "
+                             f"contact may cost the signal {found.error:.3g}, more than there is: this pack's contact is stored too coarsely for such a wall")
+        return found
+
+    def as_it_is(self, rho2_over_D, w, logw):
+        """The error stated for a read with nothing taken out."""
+        return self._both(rho2_over_D, 0.0, w, logw)[1]
+
+    def _both(self, rho2_over_D, rho1_over_D, w, logw):
+        """``(the ContactError with the rounding taken out, the error stated without)``."""
+        form = np.array([rho2_over_D ** 2, rho1_over_D ** 2, 2.0 * rho2_over_D * rho1_over_D])
+        taken, plain, missing = (np.maximum(form @ x, 0.0) for x in (self.taken, self.plain, self.missing))
+        total = w.sum()
+        if not total > 0:
+            return ContactError(np.zeros(w.size), 0.0, float("nan")), float("nan")
+        weight = np.exp(logw)
+        out = weight * np.exp(-taken / 2.0)
+        as_read, without = float(w @ weight / total), float(w @ out / total)
+        plainly = as_read - float(w @ (weight * np.exp(-plain / 2.0)) / total)
+        rho = max(abs(rho2_over_D), abs(rho1_over_D)) * self.D
+        others = float(NOISE * (np.sqrt(w @ plain / total) + np.sqrt(missing)) * np.sqrt(w ** 2 @ out ** 2) / total + missing / 2.0 * without
+                       + STEP_SHARE * rho ** 2 * self.step_s / self.D + FLOOR)
+        return ContactError(taken / 2.0, as_read - without, LEFT_SHARE * plainly + others), plainly + others
+
+
+def _shared(first, second):
+    """The sum over the edges two gates have in common of the product of their falls."""
+    at = dict(zip(np.round(first[0], 15).tolist(), first[1].tolist()))
+    return sum(at[t] * fall for t, fall in zip(np.round(second[0], 15).tolist(), second[1].tolist()) if t in at)
+
+
+def of_acquisition(windows, chan, gate_wf, n_w, D, walk_params):
+    """The :class:`ContactRounding` of an acquisition, or None where the contact is not stored as sine bands or the walk states no step."""
+    block = walk_params.get("block") or {}
+    if D is None or "h" not in block:
+        return None
+    step = 0.0 if walk_params.get("contact") == "exact" else float(block["h"]) / 2 ** int(block["m"]) if "m" in block else float(block["h"])
+    chi, active, dt = gate_wf
+    found = ContactRounding(n_w, D, step)
+    for seg, t0, T in windows:
+        found.add_window(seg.arrays, chan, T, t0, (chi, np.clip(active - chi, 0.0, None)), dt)
+    return found
+
+
+#: walls looked at for every doubling, and how far below the first one tried
+_TO_A_DOUBLING, _DOUBLINGS_BELOW = 12, 10
+
+
+def stated_over_walks(pack, *, moments=24):
+    """``error(rho_over_D)``: the largest error stated for reads from the start of the walk to any of ``moments`` ends, with nothing taken out; or None where the
+    contact is not stored as sine bands. Half of the ends are spread evenly over the walk and half towards its start."""
+    from .replay import _gated_contact
+
+    chan = ((pack.meta.get("compression") or {}).get("channels") or {}).get("boundary_local_time")
+    if chan is None or not pack.has_surface:
+        return None
+    windows, w = list(pack._windows()), np.asarray(pack.spin_weights, np.float64)
+    duration, D = windows[-1][1] + windows[-1][2], pack.diffusivity
+    if D is None:
+        raise ValueError("the largest wall is stated as rho / D, and this pack records no diffusivity of its walk")
+    half = moments // 2
+    reads = []
+    for end in np.unique(np.concatenate([duration * np.arange(1, half + 1) / half, duration * np.geomspace(1e-3, 1, half)])):
+        gate_wf = (np.array([1.0, 0.0]), np.array([1.0, 0.0]), float(end))
+        reached = [x for x in windows if x[1] < end * (1 - 1e-12)]
+        stored = of_acquisition(reached, chan, gate_wf, len(w), D, pack.meta["walk_params"])
+        if stored is None:
+            return None
+        reads.append((stored, sum(_gated_contact(reached, gate_wf, j, 1.0, chan) for j in range(len(reached)))))
+    return lambda rate: max(stored.as_it_is(rate, w, rate * contact) for stored, contact in reads)
+
+
+def largest_wall(pack, error, *, moments=24):
+    """The largest ``rho / D`` (1/m) up to which EVERY wall is read within ``error`` of the signal WITH NOTHING TAKEN OUT (:func:`stated_over_walks`): the number a
+    header states for readers that do not take it out. ``None`` where the contact is not stored as sine bands, 0 where no wall is.
+
+    The error is one of the signal, so at any moment it rises with the wall and falls again when little signal is left. So every wall is looked at on an
+    even grid in the logarithm, :data:`_TO_A_DOUBLING` to a doubling, and the FIRST that fails ends the search."""
+    stated = stated_over_walks(pack, moments=moments)
+    if stated is None:
+        return None
+    met = sum(float(np.average(np.asarray(seg.arrays["blt_start"], np.float64) - np.asarray(seg.arrays["blt_endpoint"], np.float64),
+                               weights=pack.spin_weights)) for seg, _, _ in pack._windows())
+    return _first_failure(stated, error, 2.0 ** -_DOUBLINGS_BELOW / met)
+
+
+def _first_failure(stated, error, start):
+    """The largest value below the first at which ``stated`` is above ``error``, on a grid from ``start`` up; 0 where it is there already."""
+    low = 0.0
+    for i in range(_TO_A_DOUBLING * (_DOUBLINGS_BELOW + 40)):
+        high = start * 2.0 ** (i / _TO_A_DOUBLING)
+        if not stated(high) <= error:
+            break
+        low = high
+    else:
+        return low
+    if low == 0.0:
+        return 0.0
+    for _ in range(20):
+        middle = (low + high) / 2
+        low, high = (middle, high) if stated(middle) <= error else (low, middle)
+    return low

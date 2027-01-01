@@ -867,6 +867,33 @@ class ReplayPack:
         key there is refused by name, naming what is accepted."""
         return self._envelope_tissue().get("rho2_over_D_max")
 
+    @property
+    def limits(self):
+        """What the file carries and what it was ordered for, limit by limit: ``{name: {"carries": value, "error": e, "by": rule, "ordered_for": value}}``.
+
+        ``carries`` is the limit of ``replay_envelope`` every read goes by; ``error`` and ``by`` say at which error of the signal it is meant and how it was
+        computed (``fidelity.carries``), or ``"not stated"``. ``ordered_for`` is the order's own number (``provenance.ordered_for``), which no read
+        goes by, or ``"not stated"``."""
+        unsaid = "not stated"
+        envelope = self.meta.get("replay_envelope") or {}
+        acquisition, tissue = envelope.get("acquisition") or {}, envelope.get("tissue") or {}
+        carried = (self.meta.get("fidelity") or {}).get("carries") or {}
+        ordered = (self.meta.get("provenance") or {}).get("ordered_for") or {}
+        named = {"acquisition.G_max": "max_gradient_t_per_m", "acquisition.slew_max": "max_slew_t_per_m_per_s", "acquisition.band_hz": None,
+                 "acquisition.b_max": None, "tissue.rho2_over_D_max": "max_surface_relaxivity_m_per_s", "tissue.chi_max": None}
+        out = {}
+        for name, asked in named.items():
+            part, key = name.split(".")
+            value = (acquisition if part == "acquisition" else tissue).get(key)
+            entry = carried.get(name) or {}
+            out[name] = {"carries": unsaid if value is None else value, "error": entry.get("error", unsaid), "by": entry.get("by", unsaid),
+                         "ordered_for": ordered.get(asked, unsaid)}
+        known = {asked for asked in named.values() if asked is not None}
+        for asked, value in ordered.items():
+            if asked not in known:
+                out[asked] = {"carries": unsaid, "error": unsaid, "by": unsaid, "ordered_for": value}
+        return out
+
     def _envelope_tissue(self):
         """``replay_envelope.tissue``: it knows ``rho2_over_D_max`` and ``chi_max``; any other key is refused by name."""
         tissue = (self.meta.get("replay_envelope") or {}).get("tissue") or {}
@@ -2818,6 +2845,15 @@ class ReplayPack:
             for j in range(len(windows)):
                 logw = logw + _gated_contact(windows, gate_wf, j, float(rho1) / float(D_walk),
                                              ch.get("boundary_local_time"), parallel=True)
+        contact_error = None
+        if reads_rho2 or reads_rho1:
+            from . import contact_rounding
+            D_walk = self.diffusivity if D is None else D
+            stored = contact_rounding.of_acquisition(windows, ch.get("boundary_local_time"), gate_wf, n_w, D_walk, self.meta["walk_params"])
+            if stored is not None:
+                rate2, rate1 = (0.0 if rho is None else float(rho) / stored.D for rho in (rho2, rho1))
+                contact_error = stored.read(rate2, rate1, self._select(compartment, w, w.sum(), w, ch, n_w)[0], logw)
+                logw = logw - contact_error.exponent
         ew = w * np.exp(logw)
         norm = w.sum()
         ew, norm = self._select(compartment, ew, norm, w, ch, n_w)
@@ -2834,6 +2870,8 @@ class ReplayPack:
             # waveform makes); the stated error and the bytes cover the transverse axes this route decodes
             plan = self._read_plan(G_eff, dt_wf, gate, windows, field, any_field=any_field, position_axes=position_axes,
                                    select_G=G_eff_full, **read)
+            if contact_error is not None:
+                plan = _replace_dataclass(plan, contact_taken_out=contact_error.taken_out, contact_error=contact_error.error)
             K_use, M_use = plan.K, plan.modes
         from ..acquisition.epg import pathway_weight
         # the voxel's factor for an unbalanced encoding (dmipy-sim#375), or the refusal without a voxel size;
