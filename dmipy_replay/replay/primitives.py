@@ -50,6 +50,7 @@ class Primitives:
     contact_t1: Optional[np.ndarray] = None                    # the SAME channel, gated by chi_parallel = active - chi (dmipy-sim#574)
     plan: object = None                                        # the ReadPlan of the bands and modes contracted (None: unplanned)
     has_bound: bool = False                                    # the last exposure column is the bound pool's (the pack carries the bound column)
+    refuse_wall: Optional[Callable] = field(repr=False, default=None)        # raises the file's own sentence where it kept no wall's contact whole
     contact_rounding: Optional[Callable] = field(repr=False, default=None)   # makes the ContactRounding of the acquisition when a wall is read, or None
 
     def __post_init__(self):
@@ -99,6 +100,8 @@ class Primitives:
                 f"tissue at D = {float(t.D):.3g} reads the pack on another grid (dmipy-sim#289): every term "
                 f"changes, not the surface divisor alone. Contract the view instead -- "
                 f"pack.at_diffusivity(D).study(...) or .walker_primitives(...)")
+        if self.refuse_wall is not None and t is not None and any(rho is not None and float(rho) != 0.0 for rho in (t.rho2, t.rho1)):
+            self.refuse_wall()
         if t is not None and t.rho2 is not None and float(t.rho2) != 0.0:
             if self.contact is None:
                 raise ValueError("surface relaxivity was requested but this pack carries no C2 channel")
