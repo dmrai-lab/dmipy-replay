@@ -498,12 +498,76 @@ def test_binding_contact_reuses_projected_rows_and_preserves_draws_across_blocks
     monkeypatch.setattr(binding_contact._ContactBridge, "monotone", trace)
     options = dict(kappa=1, tau=0.025, D=1, seed=3, acquisition_end=0.7)
     expected = binding_contact.binding_events(bridges, pack.n_walkers, **options, walker_block_size=1)
-    assert projected == list(range(pack.n_walkers))
+    binds = np.flatnonzero(np.diff(expected.offsets))
+    assert 0 < binds.size < pack.n_walkers and projected == list(binds)          # each once, and no curve for water whose level the window never reaches
     projected.clear()
     actual = binding_contact.binding_events(bridges, pack.n_walkers, **options, walker_block_size=3)
-    assert projected == list(range(pack.n_walkers))
+    assert projected == list(binds)
     assert same_events(actual, expected, 0.7)
     np.testing.assert_array_equal(actual.offsets, expected.offsets)
+
+
+@pytest.mark.parametrize("window", [None, 0.06, 0.1, 0.15])
+def test_the_curves_left_folded_change_no_draw(window):
+    """Two stored windows of 100 ms in few bits, every walker by hand with the curve of every window unpacked: the same bindings at the same instants, for water that
+    starts free, or bound in a stretch of the walk that ends within the first window, at its end or within the second."""
+    from pathlib import Path
+
+    from dmipy_replay import read_rpk
+    from dmipy_replay.replay import binding_contact
+    from dmipy_replay.replay.binding import _physical_events, _uniforms
+
+    pack = read_rpk(Path(__file__).parent / "data" / "windows.rpk", allow_uncertified=True)
+    n, D, seed, kappa, tau = pack.n_walkers, pack.diffusivity, 11, 1.5e-4, 0.01
+    bridges = binding_contact.contact_bridges(pack._windows(), n, 1.0)
+    ends = [b.origin + b.duration for b in bridges]
+    assert len(bridges) == 2
+    whole = [b.monotone(np.arange(n)) for b in bridges]
+    first = np.full(n, np.iinfo(np.uint32).max)
+
+    def crossing(i, level, start, stop):
+        for b, curve, end in zip(bridges, whole, ends):
+            if start <= end and stop >= b.origin:
+                hit = b.first_crossings(curve, np.array([i]), np.array([level]), np.array([start]), np.array([stop]))[0]
+                if np.isfinite(hit):
+                    return hit
+        return np.inf
+
+    if window is None:
+        origins = levels = None
+    else:
+        origins, levels, _, _, _ = binding_contact.bound_start(bridges, n, window, D=D, K=1e-7, seed=seed)
+        last = [b for b in bridges if b.origin < window][-1]
+        curve = whole[bridges.index(last)]
+        at = np.array([np.interp((window - last.origin) / last.duration, last.grid, c) for c in curve])
+        by_hand = np.maximum(at, 0) * _uniforms(seed, np.arange(n), first)[:, 0]
+        np.testing.assert_allclose(levels, by_hand, rtol=1e-9)
+        np.testing.assert_allclose(origins, [crossing(i, v, 0.0, window) if v > 0 else 0.0 for i, v in enumerate(levels)], rtol=1e-12)
+    end = ends[-1] - (0.01 if window is None else window)
+    events = binding_contact.binding_events(bridges, n, kappa=kappa, tau=tau, D=D, seed=seed, acquisition_end=end, bound_origins=origins, bound_levels=levels)
+    seen = []
+    for i in range(n):
+        start = level = delay = 0.0
+        if origins is not None:
+            start, level = origins[i], levels[i]
+            delay = -np.log(_uniforms(seed, np.array([i]), first[:1])[0, 2]) * tau
+            seen.append((i, start, 0.0, delay))
+        now, ordinal = start, 0
+        while delay + now - start < end:
+            u = _uniforms(seed, np.array([i]), np.array([ordinal]))[0]
+            level += -np.log(u[0]) * D / kappa
+            now = crossing(i, level, now, end - delay + start)
+            if not np.isfinite(now) or delay + now - start >= end:
+                break
+            seen.append((i, now, delay + now - start, -np.log(u[2]) * tau))
+            delay += seen[-1][3]
+            ordinal += 1
+    walker, instant, at, dwell = np.array(seen).T
+    assert np.unique(walker, return_counts=True)[1].max() > 3 and np.sum(instant > ends[0]) > 100
+    by_hand = _physical_events(n, walker.astype(int), at, at + dwell, end)
+    np.testing.assert_array_equal(events.offsets, by_hand.offsets)
+    np.testing.assert_allclose(events.t, by_hand.t, rtol=1e-12)
+    np.testing.assert_array_equal(events.label, by_hand.label)
 
 
 def test_binding_contact_finds_first_crossing_between_samples(monkeypatch):
