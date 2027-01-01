@@ -24,6 +24,16 @@ def saying(pack, limit=0.0, why=WHY):
     return ReplayPack(dict(pack.arrays), meta)
 
 
+def without_columns(pack, channel, why=WHY):
+    """The same file with the partial contact left out altogether, as it is published."""
+    told = saying(pack, why=why)
+    channels = told.meta["compression"]["channels"]
+    channels.pop("boundary_local_time")
+    if channel is not None:
+        channels["boundary_local_time"] = channel
+    return ReplayPack({k: v for k, v in told.arrays.items() if not k.startswith("blt_")}, told.meta)
+
+
 def echo():
     return dr.pgse([[1, 0, 0]], 0.005, 0.02, bvalues=[1e9])
 
@@ -41,6 +51,19 @@ WALL = dr.Tissue(rho2=1e-6)
 def test_a_wall_read_gives_the_files_own_sentence(pack, read):
     with pytest.raises(ValueError, match="wall_contact_not_kept: " + WHY):
         read(saying(pack))
+
+
+@pytest.mark.parametrize("channel", [None, {"declared": "absent"}], ids=["no channel", "declared absent"])
+def test_the_sentence_stands_where_the_columns_were_left_out(pack, channel):
+    bare = without_columns(pack, channel)
+    np.testing.assert_array_equal(bare.replay(echo()), pack.replay(echo()))
+    binding = dict(times=np.array([0.0, 0.01]), kappa=1e-6, tau=0.01, seed=1, T1_free=1.0, T2_free=0.1, T1_bound=1.0, T2_bound=1e-3)
+    for read in (lambda p: p.replay(echo(), tissue=WALL), lambda p: p.walker_signals(echo(), tissue=WALL), lambda p: p.replay_bloch(echo(), tissue=WALL),
+                 lambda p: p.walker_primitives(echo()).signals(tissue=WALL), lambda p: p.replay_binding(**binding)):
+        with pytest.raises(ValueError, match="wall_contact_not_kept: " + WHY):
+            read(bare)
+        with pytest.raises(ValueError, match="no C2 channel|binding_contact_absent"):
+            read(without_columns(pack, channel, why=None))
 
 
 def test_binding_reads_that_contact_too(pack):
