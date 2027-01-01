@@ -2152,6 +2152,8 @@ class ReplayPack:
             channels = (pack.meta.get("compression") or {}).get("channels") or {}
             channel = channels.get("boundary_local_time")
             if not has_c2(pack.arrays):
+                from .features import refuse_unkept_contact
+                refuse_unkept_contact(self.meta)                              # the file's own sentence, where it has one
                 raise ValueError("binding_contact_absent: binding requires banded wall contact")
             count = c2_bands_K(pack.arrays, channel)
             if count <= 0:
@@ -2484,6 +2486,8 @@ class ReplayPack:
             if D_walk is None:
                 raise ValueError("rho2 needs the walk's diffusivity: the pack did not record it, pass D=")
             if not self.has_surface:
+                from .features import refuse_unkept_contact
+                refuse_unkept_contact(self.meta)                              # the file's own sentence, where it has one
                 raise ValueError("surface relaxivity was requested but this pack carries no C2 channel")
             self._check_rho2(float(P["rho2"]) / float(D_walk))
             surface = dict(surface_relaxivity=float(P["rho2"]), D=float(D_walk))
@@ -2861,6 +2865,8 @@ class ReplayPack:
         reads_rho2 = surface and rho2 is not None and float(rho2) != 0.0
         reads_rho1 = surface and rho1 is not None and float(rho1) != 0.0
         if (reads_rho2 or reads_rho1) and any(not seg.has_surface for seg, _, _ in windows):
+            from .features import refuse_unkept_contact
+            refuse_unkept_contact(self.meta)                              # the file's own sentence, where it has one
             raise ValueError("surface relaxivity was requested but this pack carries no C2 channel")
         if surface and rho2 is not None and float(rho2) != 0.0:
             D_walk = self.diffusivity if D is None else D
