@@ -167,9 +167,15 @@ def band_projection(G, dt_wf, T, K, *, t0=None):
     if int(K) == 0 or a.size == 0:
         return out
     step = max(1, int(_PROJECTION_CHUNK // max(8 * a.size, 1)))
+    # A walker-contiguous copy is several times sooner: the same bits on x86-64, equal to rounding on a processor
+    # that multiplies and adds in one rounding (ARM).
+    Glc = np.ascontiguousarray(Gl.transpose(2, 0, 1))
     for k0 in range(1, int(K) + 1, step):
         k = np.arange(k0, min(k0 + step, int(K) + 1))
-        out[:, 1 + k0:1 + k0 + k.size, :] = np.einsum("mnc,nk->mkc", Gl, _piece_weights(a, b, T, k))
+        W = _piece_weights(a, b, T, k)
+        # a chunk of ONE band keeps the old layout: there the two layouts differ in the last bits
+        out[:, 1 + k0:1 + k0 + k.size, :] = (np.einsum("cmn,nk->mkc", Glc, W) if k.size > 1
+                                              else np.einsum("mnc,nk->mkc", Gl, W))
     return out
 
 

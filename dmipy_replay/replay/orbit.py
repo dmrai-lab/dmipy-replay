@@ -456,8 +456,13 @@ AXIAL_BLOCK = 8192
 def _axial_average_blocked(phase, cosine, sine, field, *, block=None):
     """``_axial_average(phase (+ field), hypot(cosine, sine))`` ``(n_w, n_meas)`` complex, formed ``block`` walkers at a
     time. Each element is the same operations as the whole-array form, so the result is bit for bit that one's.
-    ``field`` is ``None`` or broadcasts against ``phase`` (``(n_w, 1)``)."""
+    ``field`` is ``None`` or broadcasts against ``phase`` (``(n_w, 1)``). Where no phase is left the average is real, and comes back so."""
     block = AXIAL_BLOCK if block is None else int(block)
+    if field is None and not phase.any():
+        out = np.empty(phase.shape)
+        for a in range(0, phase.shape[0], block):
+            out[a:a + block] = j0(np.hypot(cosine[a:a + block], sine[a:a + block]))
+        return out
     out = np.empty(phase.shape, np.complex128)
     for a in range(0, phase.shape[0], block):
         sl = slice(a, a + block)
