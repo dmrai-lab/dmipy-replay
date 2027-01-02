@@ -1602,10 +1602,8 @@ class ReplayPack:
                             together, read=dict(tol=tol, K=K, modes=modes), axial_diffusion=axial_diffusion == "free" and estimator == "axial-orbit", tissue=tissue,
                             scanner=scanner, orientation=orientation, compartment=compartment, T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b)
                 parts += [self.replay(seq, _prepared=P, **kw) for seq, P in zip(together, prepared, strict=True)]
-            return planned(waveform.scatter(parts), tuple(p.plan for p in parts),
-                           estimator=tuple(p.estimator for p in parts), se=waveform.scatter([p.se for p in parts]),
-                           cutoff_error=waveform.scatter([p.cutoff_error for p in parts]),
-                           unstored_phase_error=waveform.scatter([p.unstored_phase_error for p in parts]))
+                _part_company(prepared)
+            return _side_by_side(waveform, parts)
         self._assert_echo_within_walk(waveform)
         from .fod import FOD
 
@@ -1852,7 +1850,7 @@ class ReplayPack:
         n = waveform.n_meas
         rows = (np.flatnonzero(collinear), np.flatnonzero(~collinear))
         parts = Protocol([waveform.select(r) for r in rows], rows=rows)
-        out = self.replay(parts, estimator=estimator, **kw)
+        out = _side_by_side(parts, [self.replay(part, estimator=estimator, **kw) for part in parts])
         names = np.empty(n, object)
         for r, name in zip(rows, out.estimator):
             names[r] = name
@@ -2017,6 +2015,7 @@ class ReplayPack:
                 with _host_dither.serving("ReplayPack.walker_signals"):
                     prepared = self._prepare_together(together, **prepare) if scalar else [None] * len(together)
                 parts += [self._walker_signals_for_read(seq, _prepared=P, **read) for seq, P in zip(together, prepared, strict=True)]
+                _part_company(prepared)
             return (parts[0][0], waveform.scatter([np.broadcast_to(ew[:, None], E.shape) for _, ew, E in parts]),
                     planned(waveform.scatter([E for _, _, E in parts]), tuple(E.plan for _, _, E in parts)))
         if scalar:
@@ -2143,23 +2142,18 @@ class ReplayPack:
         return W
 
     def _prepare_together(self, sequences, **prepare):
-        """:meth:`_prepare` of several sequences, and what each leaves of the stored bands and of the field's modes, formed in one product each: ``band_phase`` and
-        ``field_path`` of every prepared read, as it would form them itself."""
+        """:meth:`_prepare` of several sequences that will form what they leave of the stored bands and of the field's modes in one product for all: when the first of
+        them asks, and not where none does (a read by a pore's symmetry has its own way)."""
         prepared = [self._prepare(sequence, **prepare) for sequence in sequences]
         in_field: dict[tuple, list] = {}
         in_gradient: dict[tuple, list] = {}
         for P, sequence in zip(prepared, sequences, strict=True):
             if _field_term_active(P) and _stored_channel(P["ch"], "susc_field_basis") is not None:
-                in_field.setdefault((P.get("M_use"), tuple(P["b0_dir"])), []).append((P, sequence))
+                P["field_lot"] = lot = in_field.setdefault((P.get("M_use"), tuple(P["b0_dir"])), [])
+                lot.append((P, sequence))
             if np.any(P["G_eff_wf"]) and len(P["G_eff_wf"]) <= _MANY_COLUMNS:
-                axes = P.get("position_axes")
-                in_gradient.setdefault((P.get("K_use"), None if axes is None else tuple(axes)), []).append(P)
-        for reads in in_field.values():
-            if len(reads) > 1:
-                _path_field_together(reads)
-        for some in in_gradient.values():
-            if len(some) > 1:
-                _band_phase_together(some)
+                P["band_lot"] = lot = in_gradient.setdefault(_bands_of(P)[1:], [])
+                lot.append(P)
         return prepared
 
     def _walker_phases(self, P, waveform):
@@ -3899,6 +3893,9 @@ def _band_phase(P, W=None, *, parts=1):
     n_w = P["n_w"]
     if W is None and not np.any(P["G_eff_wf"]):
         return np.zeros((n_w, P["G_eff_wf"].shape[0]))            # no gradient: every walker's phase is zero, no band is read
+    if W is None and parts == 1 and len(P.get("band_lot", ())) > 1 and any(P is one for one in P["band_lot"]):
+        _band_phase_together(P["band_lot"])
+        P["band_lot"].clear()
     if W is None and "band_phase" in P and _same_read(P["band_phase"][0], _bands_of(P)):
         return P["band_phase"][1]
     phi = None
@@ -3972,7 +3969,8 @@ def _path_field_terms(P, waveform):
     pack carries no anisotropic basis."""
     from .field import _susc_path_expanded_names
     if "field_path" not in P or not _same_read(P["field_path"][0], _modes_of(P)):
-        _path_field_together([(P, waveform)])
+        lot = P.get("field_lot", ())
+        _path_field_together(lot if any(P is one for one, _ in lot) else [(P, waveform)])
     both = P["field_path"][1]
     return both[:, 0], both[:, 1] if both.shape[1] > 1 else None, _susc_path_expanded_names(P["ch"]["susc_field_basis"])
 
@@ -3998,6 +3996,22 @@ def _modes_of(P):
 def _same_read(one, other):
     """Whether two records of :func:`_bands_of` or :func:`_modes_of` are of the same array, and of the same bands or modes of it."""
     return one[0] is other[0] and one[1:] == other[1:]
+
+
+def _part_company(prepared):
+    """Prepared reads that were to share a product hold each other; let them go, so that their memory does."""
+    for P in prepared:
+        for lot in ("band_lot", "field_lot"):
+            if P is not None and lot in P:
+                P[lot].clear()
+
+
+def _side_by_side(protocol, parts):
+    """The reads of a protocol's sequences at their rows, each with what it says of itself."""
+    return planned(protocol.scatter(parts), tuple(p.plan for p in parts),
+                   estimator=tuple(p.estimator for p in parts), se=protocol.scatter([p.se for p in parts]),
+                   cutoff_error=protocol.scatter([p.cutoff_error for p in parts]),
+                   unstored_phase_error=protocol.scatter([p.unstored_phase_error for p in parts]))
 
 
 def _band_phase_together(prepared):

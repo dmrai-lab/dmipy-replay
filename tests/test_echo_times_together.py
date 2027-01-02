@@ -1,4 +1,5 @@
 """Several echo times from one pass over the walk, and what the gate does not change held from call to call: the field put together for a direction, the contact's rounding."""
+import gc
 from pathlib import Path
 
 import numpy as np
@@ -62,7 +63,14 @@ def test_echo_times_together_are_the_echo_times_one_by_one(name, gradient, monke
     sequences = [echo(share * length, refocused, gradient) for share in (0.3, 0.45, 0.8, 0.99) for refocused in (True, False)][:7]
     read = dict(tissue=tissue_of(pack), scanner=3.0, orientation=TILTED, tol=None)
     alone = [load(name).walker_signals(one, **read) for one in sequences]
-    w, ew, E = pack.walker_signals(dr.Protocol(sequences), **read)
+    gc.collect()
+    gc.disable()
+    try:
+        before = sum(isinstance(one, dict) and "G_eff_wf" in one for one in gc.get_objects())
+        w, ew, E = pack.walker_signals(dr.Protocol(sequences), **read)
+        assert sum(isinstance(one, dict) and "G_eff_wf" in one for one in gc.get_objects()) == before      # the reads that were made together are gone with the answer
+    finally:
+        gc.enable()
     np.testing.assert_array_equal(w, alone[0][0])
     np.testing.assert_allclose(ew, np.column_stack([one[1] for one in alone]), rtol=1e-12)
     np.testing.assert_allclose(E, np.column_stack([one[2][:, 0] for one in alone]), rtol=1e-11)
@@ -108,8 +116,9 @@ def test_a_copy_of_a_prepared_read_with_another_gradient_forms_its_own_phase():
     prepare = dict(tissue=tissue_of(pack), scanner=3.0, orientation=None, compartment=None, read=dict(tol=None, K=None, modes=None))
     together, alone = pack._prepare_together(sequences, **prepare), [pack._prepare(one, **prepare) for one in sequences]
     for P, Q, one in zip(together, alone, sequences, strict=True):
-        assert "band_phase" in P and "band_phase" not in Q
+        assert ("band_phase" in P) == (P is not together[0])                     # the first to ask has it made for both
         np.testing.assert_allclose(reader._band_phase(P), reader._band_phase(Q), rtol=1e-11)
+        assert "band_phase" in P and "band_phase" not in Q
         doubled = dict(P, G_eff_wf=2 * P["G_eff_wf"], projections={})
         np.testing.assert_allclose(reader._band_phase(doubled), 2 * reader._band_phase(Q), rtol=1e-11)
         np.testing.assert_allclose(reader._band_phase(dict(P, K_use=3, projections={})), reader._band_phase(dict(Q, K_use=3, projections={})), rtol=1e-11)
@@ -160,3 +169,15 @@ def test_nothing_held_outlives_a_change_of_tissue_scanner_pose_pool_or_view():
                     assert answer == pytest.approx(answers[name, number, share], rel=1e-12, abs=1e-15), (name, number, share)
     distinct = {complex(np.round(value, 9)) for (name, number, share), value in answers.items() if share == 0.35 and number < len(changes) - 1}
     assert len(distinct) == len(views) * (len(changes) - 1)                     # every change is one that shows
+
+
+def test_reads_that_go_another_way_have_no_product_made_for_them(monkeypatch):
+    """A cylinder's echoes are read by its symmetry; and the rows of one sequence that no average takes are read apart from the others, to the last bit."""
+    def never(*_):
+        raise AssertionError("a product nobody asked for")
+    sequences, tissue = [echo(8e-3, True, 0.03), echo(12e-3, True, 0.03)], dr.Tissue(rho2=1e-6)
+    apart = [load("cylinder").replay(one, tissue=tissue) for one in sequences]
+    monkeypatch.setattr(reader, "_band_phase_together", never)
+    together = load("cylinder").replay(dr.Protocol(sequences), tissue=tissue)
+    assert together.estimator == tuple(one.estimator for one in apart) and "naive" not in together.estimator
+    np.testing.assert_array_equal(together, np.concatenate(apart))
