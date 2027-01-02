@@ -16,12 +16,53 @@ The cache holds performance copies of values the stored tensors determine; it ho
 reader that bypasses it computes the same numbers.
 """
 import threading
+import warnings
+from pathlib import Path
 
 import numpy as np
 
-#: Bytes of decoded arrays one pack holds (:attr:`DecodedCache.budget`): 1 GiB, four decoded float64 copies of
-#: 40,000 walkers at K = 256 and three axes.
+from .asked import outside
+
+#: Bytes of decoded arrays one pack holds on any machine: 1 GiB, four decoded float64 copies of 40,000 walkers at K = 256 and three axes.
+#: Beyond them it holds what it needs while as much memory again stays free (:attr:`DecodedCache.budget`).
 DECODE_BUDGET_BYTES = 1 << 30
+
+#: bytes unpacked by this process, and those of them that were unpacked for the first time
+unpacked = {"all": 0, "first": 0}
+
+
+class UnpackedAgain(UserWarning):
+    """A walk does not fit in the memory it may hold and is unpacked anew at every call."""
+
+
+def free_memory():
+    """Bytes this process may still take: what the machine has free, or less where a control group it runs in (a container, a job) allows less.
+    ``None`` where the system does not tell."""
+    try:
+        lines = Path("/proc/meminfo").read_text(encoding="ascii").splitlines()
+        free = next(int(line.split()[1]) * 1024 for line in lines if line.startswith("MemAvailable:"))
+        group = next((line[3:] for line in Path("/proc/self/cgroup").read_text(encoding="utf-8").splitlines() if line.startswith("0::")), "/")
+    except (OSError, StopIteration, ValueError):
+        return None
+    root = Path("/sys/fs/cgroup")
+    here = root / group.strip("/")
+    for one in (here, *here.parents):
+        if not one.is_relative_to(root):
+            break
+        free = min(free, _left_in(one, free))
+    return max(free, 0)
+
+
+def _left_in(group, otherwise):
+    """What a control group may still take, its page cache counted as free; ``otherwise`` where it has no limit."""
+    try:
+        limit = (group / "memory.max").read_text(encoding="ascii").strip()
+        if limit == "max":
+            return otherwise
+        cache = next((int(line.split()[1]) for line in (group / "memory.stat").read_text(encoding="ascii").splitlines() if line.startswith("inactive_file ")), 0)
+        return int(limit) - int((group / "memory.current").read_text(encoding="ascii")) + cache
+    except (OSError, ValueError):
+        return otherwise
 
 
 class DecodedCache:
@@ -32,15 +73,19 @@ class DecodedCache:
     tensor is replaced (a different object under the same name) reads a different key. An in-place write into a stored
     tensor is not detected: stored tensors are not written after a pack is built.
 
-    **Budget.** An array is stored only when it fits in :attr:`budget` beside what the cache already holds; one that
-    does not is returned and decoded again on the next call exactly as without a cache, and so is one that is a view of
+    **Budget.** With ``budget=None`` the machine decides: :data:`DECODE_BUDGET_BYTES` are held in any case, and more while as much memory as is held stays
+    free (:func:`free_memory`). A number is the limit itself. An array is stored only when it fits beside what the cache already holds; one that
+    does not is returned and decoded again on the next call exactly as without a cache, which is said once (:class:`UnpackedAgain`), and so is one that is a view of
     a stored tensor (nothing was decoded, and the stored tensor is never frozen). Nothing is evicted: the
     first selections to fit stay until :meth:`clear`. Stored arrays are read-only, so a caller cannot change what
     a later caller reads.
     """
 
-    def __init__(self, budget=DECODE_BUDGET_BYTES):
-        self.budget = int(budget)
+    def __init__(self, budget=None):
+        self.budget = None if budget is None else int(budget)
+        self._made: dict = {}                                 # how far each selection was ever decoded
+        self._left_out: set = set()                           # the selections that did not fit
+        self._said = False
         self._entries = {}
         self._prefixes = {}
         self._bytes = 0
@@ -60,6 +105,36 @@ class DecodedCache:
             self._entries.clear()
             self._prefixes.clear()
             self._bytes = 0
+
+    def allowed(self):
+        """The bytes that may be held now."""
+        if self.budget is not None:
+            return self.budget
+        free = free_memory()
+        return DECODE_BUDGET_BYTES if free is None else max(DECODE_BUDGET_BYTES, (free + self._bytes) // 2)
+
+    def _fits(self, total):
+        """Whether ``total`` bytes, all of them in memory already, may be held: as much again must be free."""
+        if self.budget is not None or total <= DECODE_BUDGET_BYTES:
+            return self.budget is None or total <= self.budget
+        free = free_memory()
+        return free is not None and total <= free
+
+    def _count(self, key, nbytes, lo=0, hi=1):
+        """Count ``nbytes`` just decoded, the entries ``lo .. hi - 1`` of a selection, and say so once when a selection that did not fit is decoded again."""
+        before = self._made[key] if key in self._made else -1
+        unpacked["all"] += nbytes
+        if hi > before:
+            unpacked["first"] += nbytes if before <= lo else nbytes * (hi - before) // (hi - lo)
+            self._made[key] = hi
+        if key in self._left_out and not self._said:
+            self._said = True
+            size, free = self._bytes + nbytes, free_memory()
+            limit = f"{self.budget / 1e9:.2f} GB are allowed (pack.decode_budget)" if self.budget is not None else \
+                "the system does not say how much memory is free" if free is None else f"{free / 1e9:.1f} GB of memory are free"
+            warnings.warn(f"this walk unpacks to {size / 1e9:.2f} GB or more and {limit}: what does not fit is unpacked anew at every call. What helps: all waveforms in one "
+                          "call (ScannerSequence.stack), fewer molecules (pack.walkers), or more memory (pack.decode_budget = bytes). Said once for this pack "
+                          "(dmipy_replay.replay.decoded.UnpackedAgain).", UnpackedAgain, stacklevel=outside())
 
     @staticmethod
     def _key(kind, selection, tensors):
@@ -89,21 +164,25 @@ class DecodedCache:
         stored = [t for t in tensors.values() if isinstance(t, np.ndarray)]
         if hit is None and any(np.may_share_memory(piece, t) for t in stored):
             return piece                       # a view of a stored tensor decodes nothing: neither held nor frozen
+        self._count(key, piece.nbytes, lo, n)
         value = piece if lo == 0 else np.concatenate([hit[0], piece], axis=axis)
         value.flags.writeable = False
         with self._lock:
             old = self._prefixes.get(key)
             freed = 0 if old is None else old[0].nbytes
-            if (old is None or old[1] < n) and self._bytes - freed + value.nbytes <= self.budget:
-                self._prefixes[key] = (value, int(n), tuple(tensors.values()))
-                self._bytes += value.nbytes - freed
+            if old is None or old[1] < n:
+                if self._fits(self._bytes - freed + value.nbytes):
+                    self._prefixes[key] = (value, int(n), tuple(tensors.values()))
+                    self._bytes += value.nbytes - freed
+                else:
+                    self._left_out.add(key)
         return value
 
     def get(self, kind, selection, tensors, decode):
         """The decode of ``tensors`` (a ``{name: stored tensor}`` mapping) for ``selection`` under ``kind``: the held
         value, else ``decode()`` stored when it fits the budget. ``decode()`` returns an array or a tuple of arrays
         (and other objects, which count no bytes); the arrays it returns are made read-only whether held or not."""
-        key = (kind, selection, tuple((k, id(v)) for k, v in sorted(tensors.items())))
+        key = self._key(kind, selection, tensors)
         with self._lock:
             hit = self._entries.get(key)
         if hit is not None:
@@ -113,10 +192,14 @@ class DecodedCache:
         if any(np.may_share_memory(a, t) for a in _arrays_of(value) for t in stored):
             return value                       # a view of a stored tensor decodes nothing: it is neither held nor frozen
         n = _freeze(value)
+        self._count(key, n)
         with self._lock:
-            if key not in self._entries and self._bytes + n <= self.budget:
-                self._entries[key] = (value, n, tuple(tensors.values()))
-                self._bytes += n
+            if key not in self._entries:
+                if self._fits(self._bytes + n):
+                    self._entries[key] = (value, n, tuple(tensors.values()))
+                    self._bytes += n
+                else:
+                    self._left_out.add(key)
         return value
 
 

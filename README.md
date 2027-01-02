@@ -145,7 +145,15 @@ out slightly too high, always in the same direction. On a pack of 122,880 walker
 
 A prefix read is bit for bit the full decode cut at
 the same depth, and each tensor selection is decoded once per pack and held
-(`pack.decode_budget`, `pack.release_decoded()`).
+(`pack.decode_budget`, `pack.release_decoded()`): up to 1 GiB, and more while as much memory again stays free. A walk
+that does not fit is unpacked at every call, and the pack says so once.
+
+**Ask for all waveforms in one call.** `ScannerSequence.stack(sequences)` puts sequences of one timing together;
+twelve waveforms read with a field and a wall took 2.6 s in a loop and 0.27 s as a stack, the same numbers. For many
+tissues or fields at one waveform, `pack.walker_primitives(...)` goes through the walk once and
+`.signal(tissue, scanner)` is arithmetic on it. A pack asked one at a time says so once. With
+`DMIPY_REPLAY_TALLY=1` (or a file's name) each pack's calls, waveforms, seconds and bytes unpacked are written when the
+program ends.
 
 `S.cutoff_error` estimates the change from dropping stored bands and modes for each measurement. The planner
 uses half the projected phase variance, summing the contributions as independent. It uses stored band variances

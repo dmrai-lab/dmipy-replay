@@ -29,6 +29,7 @@ from .container import DTYPES, loads_header, parse_header, tensor_of
 from .hub import _coalesce, parse_address
 from .planning import planned
 from .replay import ReplayPack, _stored_channel
+from .asked import counted
 from ..spec.tissue import takes_tissue_dictionary
 
 from .weights.pack import check_column_declaration, has_seeded_column, is_column_tensor
@@ -408,6 +409,7 @@ class RemotePack:
             K_read = self.K
         return names, K_read, M_read
 
+    @counted
     @takes_tissue_dictionary
     def replay(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None, complex_signal=False,
                tol=None, K=None, modes=None, estimator="auto", axial_diffusion=False):
@@ -464,6 +466,7 @@ class RemotePack:
         self.weights
         return self._rung_bytes + sum(c.bytes_pulled for c in self._columns)
 
+    @counted
     @takes_tissue_dictionary(weighted=True)
     def replay_weighted(self, waveform, *, tissue, v_budget, weights_tol, walkers=None, scanner=None, orientation=None,
                         complex_signal=False, strata=None, tol=None, K=None, modes=None, floor_max=None,
