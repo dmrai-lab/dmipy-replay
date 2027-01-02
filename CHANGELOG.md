@@ -43,6 +43,8 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A reading of stored columns that lasts longer than about an hour no longer ends with `PrivateOrMissing`: the address a file's ranges are
+  fetched from expires, and the Hub is asked for a new one. A file the Hub itself refuses is still refused at once.
 - A file that broke off on the way was kept in the cache as whole where the Hub states no sha256 for it. Its length is checked now, and it is begun again.
 - A busy Hub and a broken connection no longer end a read. HTTP 429, 500, 502, 503 and 504 and a connection that breaks are tried again, six times in all; the wait is what the answer states (`Retry-After`, or the Hub's `RateLimit`), at most two minutes, else 2, 4, 8 ... seconds. All requests to one host wait together, one line in the log says so, and the refusal at the end (`HubBusy`) names `HF_TOKEN`.
 - The binding read no longer binds water that has met no wall yet. The stored contact of such water wavers by its rounding, and the reader kept the rises and lost the dips. In slow water, with contact in few bits, the total magnetisation came out up to 0.013 too low early in a pulse train; now 0.0015 at most. Water that touches at once, and bound starts, were right.

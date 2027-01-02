@@ -341,11 +341,11 @@ class ColumnSource:
                 raise ColumnFileMissing(rel, f"no file under {self.uri}") from None
             with fh:
                 fh.seek(start); return fh.read(length)
-        err, missing = None, True
+        err, missing, asked_anew = None, True, False
         for attempt in range(RETRIES):
             try:
                 with self._lock:
-                    loc = self._resolved.get(rel)
+                    loc = None if asked_anew else self._resolved.get(rel)
                 body, final = self._range(loc or self._url(rel), start, length)
                 if len(body) == length:
                     with self._lock:
@@ -354,6 +354,12 @@ class ColumnSource:
                 err = f"{len(body)} of {length} bytes"
             except (OSError, urllib.error.URLError) as e:
                 if isinstance(e, urllib.error.HTTPError) and e.code in (401, 403):
+                    if loc is not None:            # the kept CDN address is signed for about an hour: ask the Hub for a new one
+                        asked_anew = True
+                        with self._lock:
+                            if self._resolved.get(rel) == loc:
+                                del self._resolved[rel]
+                        continue
                     n = self._named(rel)
                     raise hub._refused(e, n.repo, n.sha, n.path, "file") from None
                 err = repr(e)
