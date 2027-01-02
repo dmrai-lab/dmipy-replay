@@ -1657,6 +1657,26 @@ class ReplayPack:
                        estimator="pose", se=np.full(S.shape, np.nan),
                        unstored_phase_error=self._unstored_phase_error(waveform))
 
+    @takes_tissue_dictionary
+    def replay_as_it_comes(self, waveform, *, error=None, tissue=None, scanner=None, orientation=None, compartment=None, complex_signal=False,
+                           tol=None, K=None, modes=None, estimator="auto", axial_diffusion=False):
+        """:meth:`replay` from the first molecules on: a generator of answers, each the signal of all molecules read so far with their standard error ``se`` and ``so_far``, how many
+        they are, the bytes fetched and the seconds. The molecules lie in no order in a file, so a portion of them is a fair draw of the whole. It ends when every measurement's ``se`` is at most ``error`` (one
+        number, or one a measurement; after two portions at the earliest), or with the walk, where the answer is :meth:`replay`'s but for the contact's rounding, which is reckoned portion by portion::
+
+            for S in pack.replay_as_it_comes(sequence, error=0.002):
+                draw(S, S.se)
+
+        Of a file on the Hub opened by reference (:meth:`open`) the next portion is fetched meanwhile, and what is not needed is not fetched."""
+        from . import as_it_comes
+        if compartment is not None and np.ndim(compartment):
+            raise ValueError("as_it_comes_compartment: give a pool by its id; a mask is of the whole walk")
+        as_it_comes.refuse_weighted(self.meta, self._column_tensors)
+        rows = as_it_comes.edges(self.n_walkers, as_it_comes.PORTION)
+        portions = ((self.walkers(a, b), b - a, None, "the pack as it was opened") for a, b in rows)
+        return as_it_comes.answers(portions, self.n_walkers, waveform, error=error, complex_signal=complex_signal, compartment=compartment, read=dict(
+            tissue=tissue, scanner=scanner, orientation=orientation, tol=tol, K=K, modes=modes, estimator=estimator, axial_diffusion=axial_diffusion))
+
     def _symmetry_read(self, waveform, P, requested, fod, read, plan_args, *, axial_diffusion):
         """Try the existing scope and symmetry contracts on the prepared scalar read."""
         from . import orbit

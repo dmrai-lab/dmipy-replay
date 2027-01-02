@@ -148,6 +148,19 @@ the same depth, and each tensor selection is decoded once per pack and held
 (`pack.decode_budget`, `pack.release_decoded()`): up to 1 GiB, and more while as much memory as all packs hold together stays free. A walk
 that does not fit is unpacked at every call, and the pack says so once.
 
+**See the answer while the walk is still coming.** A file on the Hub is read a few thousand molecules at a time:
+
+```python
+pack = dr.ReplayPack.open("hf://SubstrateCommons/canonical-pores/packs/....rpk")
+for S in pack.replay_as_it_comes(sequence, tissue=tissue, scanner=3.0, error=0.002):
+    print(S.so_far.walkers, S.so_far.bytes_fetched, S.so_far.seconds, S, S.se)
+```
+
+Each answer is the signal of all molecules so far with its standard error. It ends when every error is small enough, or with
+the walk. Fifty echo times of a cell of 651 axons with a field and a wall, one core, from the Hub: the first answer after
+4 s and 4 MB, the last after 10 s and 19 MB. A file read in part is pinned to its commit; only `pack.load()` checks the
+digest of the whole.
+
 **Ask for all waveforms in one call.** `Protocol(sequences)` holds sequences of several echo times and goes through the
 walk once for all of them, in `replay` and in `walker_signals`: fifty echo times of 22,000 molecules with a field and a
 wall took 0.9 s. `ScannerSequence.stack(sequences)` puts sequences of one timing together;
