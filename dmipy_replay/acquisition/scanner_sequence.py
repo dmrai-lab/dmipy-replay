@@ -50,7 +50,7 @@ three containers is one field or one derivation here:
 The scalar engine, the b integrals and the pack's replay read ``G_eff``; the vector-Bloch routes read ``G`` and
 apply ``rf`` themselves. A :class:`Protocol` is a tuple of these -- one echo time each -- for a multi-TE scheme.
 """
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 
 import numpy as np
 
@@ -937,10 +937,72 @@ class ScannerSequence:
             kw["gradient_nonlinearity"] = tuple(gn[int(i)] for i in rows) if len(gn) == n else gn
         return replace(self, **kw)
 
+    @classmethod
+    def stack(cls, sequences):
+        """One acquisition of the measurements of several, in their order: what :meth:`select` takes apart put together. A pack asked for it decodes its walk once, where the
+        sequences one by one decode it each time.
+
+        They share one clock and everything that is no measurement's own: ``dt``, the number of samples, the pulses, the readout, the gates, the prescription and the voxel. One
+        that differs is refused by name; sequences of several echo times are a :class:`Protocol`. The records of how each was built are kept where they agree."""
+        sequences = list(sequences)
+        if not sequences:
+            raise ValueError("stack: no sequence")
+        first = sequences[0]
+        for number, other in enumerate(sequences[1:], 1):
+            if other.G.shape[1] != first.G.shape[1] or other.dt != first.dt:
+                raise ValueError(f"stack: sequence {number} has {other.G.shape[1]} samples of {other.dt:g} s, the first {first.G.shape[1]} of {first.dt:g} s. Sequences "
+                                 "of several lengths are read as a Protocol")
+            for name in _SHARED:
+                if not _alike(getattr(first, name), getattr(other, name)):
+                    raise ValueError(f"stack: sequence {number} differs from the first in {name}, which one acquisition has once")
+        for name in ("concomitant", "gradient_nonlinearity"):
+            if any(getattr(one, name) is not None for one in sequences):
+                raise ValueError(f"stack: a sequence carries {name}; stack the sequences first and add it to the whole")
+        rows: dict[str, object] = dict(G=np.concatenate([one.G for one in sequences]))
+        if any(one.imposed_gradient is not None for one in sequences):
+            rows["imposed_gradient"] = np.concatenate([one.imposed_gradient if one.imposed_gradient is not None else np.zeros_like(one.G) for one in sequences])
+        if any(one.background_gradient is not None for one in sequences):
+            rows["background_gradient"] = tuple(row for one in sequences for row in
+                                                (lambda bg: bg if len(bg) == one.n_meas else bg * one.n_meas)(one.background_gradient or ((0.0, 0.0, 0.0),)))
+        kept = {name: getattr(first, name) if all(_alike(getattr(first, name), getattr(one, name)) for one in sequences) else empty
+                for name, empty in (("family", "waveform"), ("notes", ""), ("timing", None), ("build_spec", None), ("build_record", None))}
+        return replace(first, **rows, **kept, encoding=_stack_encodings([one.encoding for one in sequences], [one.n_meas for one in sequences]))
+
     def __repr__(self):
         enc = f", b={np.array2string(self.encoding.bvalues, precision=3)}" if self.encoding is not None else ""
         return (f"ScannerSequence({self.family!r}, n_meas={self.n_meas}, n_t={self.n_t}, dt={self.dt:g}, "
                 f"rf={self.rf!r}, readout={self.readout}{enc})")
+
+
+#: what an acquisition has once, whatever its measurements (:meth:`ScannerSequence.stack`)
+_SHARED = ("rf", "readout", "crusher", "prescription", "voxel_scale", "readout_window", "split_echo", "gate", "transverse_gate", "scanner")
+
+
+def _alike(a, b):
+    if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
+        return a is not None and b is not None and np.array_equal(np.asarray(a), np.asarray(b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_alike(a[key], b[key]) for key in a)
+    if isinstance(a, (tuple, list)) and isinstance(b, (tuple, list)):
+        return len(a) == len(b) and all(_alike(x, y) for x, y in zip(a, b, strict=True))
+    return bool(a == b)
+
+
+def _stack_encodings(encodings, counts):
+    """The measurements' encodings one after another, or None where one has none or a family's own scalar differs."""
+    if any(one is None for one in encodings):
+        return None
+    first = encodings[0]
+    rows: dict[str, object] = {}
+    for name in (one.name for one in fields(Encoding)):
+        values = [getattr(one, name) for one in encodings]
+        if name in ENCODING_PER_MEASUREMENT and all(np.ndim(v) >= 1 and len(v) == n for v, n in zip(values, counts, strict=True)):
+            rows[name] = np.concatenate(values)
+        elif not all(_alike(values[0], v) for v in values):
+            if name not in ("minimum_te", "te_auto") and name not in ENCODING_PER_MEASUREMENT:
+                return None
+            rows[name] = False if name == "te_auto" else None
+    return None if rows.get("bvalues", first.bvalues) is None or rows.get("gradient_directions", first.gradient_directions) is None else replace(first, **rows)
 
 
 def _select_concomitant(key, value, rows, n, n_read):

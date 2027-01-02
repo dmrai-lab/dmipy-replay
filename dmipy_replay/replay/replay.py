@@ -56,6 +56,7 @@ from .planning import CONTINUOUS_BAND_CAP, PLAN_TOL, ReadPlan, planned, waveform
 from dmipy_analytic.constants import GAMMA
 
 from ..acquisition.rf import RFSchedule
+from .asked import counted
 from ..spec.tissue import takes_tissue_dictionary, Tissue
 from ..acquisition.scanner_sequence import Protocol, ScannerSequence, _gradient_profiles, collinearity_rtol
 
@@ -691,19 +692,19 @@ class ReplayPack:
 
     @property
     def decode_budget(self):
-        """Bytes of decoded arrays this pack may hold, settable: :data:`~dmipy_replay.replay.decoded.DECODE_BUDGET_BYTES`
-        (1 GiB) unless set. The readers (:func:`~dmipy_replay.replay.compression.read_position_coeffs`,
+        """Bytes of decoded arrays this pack may hold, settable (``None`` gives the choice back to the machine). Unless set:
+        :data:`~dmipy_replay.replay.decoded.DECODE_BUDGET_BYTES` (1 GiB), and more while as much memory as is held stays free. The readers (:func:`~dmipy_replay.replay.compression.read_position_coeffs`,
         dmipy-sim's ``replay.bank.susc_path_coeffs``, :func:`~dmipy_replay.replay.compression.bridge_bands`,
         :func:`~dmipy_replay.replay.compression.occupancy_events`) decode each selection of the pack's stored tensors once
         and every later call of :meth:`replay`, :meth:`walker_signals`, :meth:`walker_phases` and the rest reads the
         held read-only array; an array that does not fit beside what is held is decoded on every call, as
-        without the cache. The windows of a pack share its budget, and a view, prefix or any other pack built from this
+        without the cache, and the pack says so once (:class:`~dmipy_replay.replay.decoded.UnpackedAgain`). The windows of a pack share its budget, and a view, prefix or any other pack built from this
         one holds its own."""
-        return self.arrays.decoded.budget
+        return self.arrays.decoded.allowed()
 
     @decode_budget.setter
     def decode_budget(self, nbytes):
-        self.arrays.decoded.budget = int(nbytes)
+        self.arrays.decoded.budget = None if nbytes is None else int(nbytes)
 
     def release_decoded(self):
         """Drop every decoded array this pack (and its windows) holds; the next read decodes again."""
@@ -1421,6 +1422,7 @@ class ReplayPack:
         from ..spec.tissue import _by_pool_id
         return [float(v) for v in _by_pool_id(spec, values, what)]
 
+    @counted
     @takes_tissue_dictionary
     def replay(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None, complex_signal=False,
                tol=None, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None, estimator="auto",
@@ -1853,6 +1855,7 @@ class ReplayPack:
         out.estimator, out.plan = tuple(names.tolist()), tuple(plans)
         return out
 
+    @counted
     @takes_tissue_dictionary(weighted=True)
     def replay_weighted(self, waveform, *, tissue, v_budget, weights_tol, scanner=None, orientation=None,
                         complex_signal=False, strata=None, tol=None, K=None, modes=None, floor_max=None,
@@ -1921,6 +1924,7 @@ class ReplayPack:
                                     scanner=scanner, orientation=orientation, accept_nearest=accept_nearest,
                                     pools=pools, D_lumen=D_lumen, D_water=D_water)
 
+    @counted
     @takes_tissue_dictionary
     def walker_signals(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None,
                        b1_scale=None, off_resonance_T=None, tol=None, K=None, modes=None,
@@ -2009,6 +2013,7 @@ class ReplayPack:
         w = np.asarray(self.spin_weights, np.float64)
         return w, w, planned(E, self._full_plan("the vector-Bloch route reads every band and mode"))
 
+    @counted
     @takes_tissue_dictionary
     def walker_phases(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None,
                       weights=None, tol=None, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None,
@@ -2427,6 +2432,7 @@ class ReplayPack:
                            step, rf_offset, rf_offset_se, rf_error, BINDING_EFFECTIVE_WALKERS_LIMIT,
                            contact_band_offset(band_s / diffusion_s), evidence.measurement)
 
+    @counted
     @takes_tissue_dictionary
     def replay_bloch(self, waveform, *, b1_scale=None, off_resonance_T=None, tissue=None, scanner=None,
                      orientation=None, compartment=None, complex_signal=False, per_walker=False,
