@@ -45,6 +45,52 @@ def contact_pack(slope, amplitude):
     return ReplayPack(arrays, meta)
 
 
+def whole_curves(bridge, rows):
+    """The growing curves at every place of the grid, from their cells."""
+    curves = bridge.curves(rows)
+    cells = [curves.within(np.arange(rows.size), np.full(rows.size, cell))[:, :-1] for cell in range(bridge.cells)]
+    return np.column_stack([*cells, curves.end])
+
+
+@pytest.mark.parametrize("K", [1, 2, 9, 130])
+def test_the_curve_by_cells_is_the_curve_on_the_whole_grid(K):
+    """The curve's definition on the whole grid, one large transform a walker, and every crossing found on it."""
+    from dmipy_replay.replay.binding_contact import _ContactBridge, _Curves
+
+    rng, n = np.random.default_rng(K), 23
+    contact = np.cumsum(rng.random((n, 4 * K + 1))**8, axis=1)
+    contact -= contact[:, :1]
+    x = np.linspace(0, 1, 4 * K + 1)
+    bands = (contact - contact[:, -1:] * x) @ np.sin(np.pi * x[:, None] * np.arange(1, K + 1)) / (2 * K)
+    bands += rng.normal(scale=0.03, size=bands.shape) * contact[:, -1:] / K**0.5          # as few bits leave it
+    bridge = _ContactBridge(0.3, 2.0, rng.random(n), contact[:, -1], bands)
+    assert bridge.grid.size == 192 * K + 1
+
+    place = np.pi * np.linspace(0, 1, 192 * K + 1)
+    wavering = bridge.base[:, None] + bridge.slope[:, None] * bridge.grid + bands @ np.sin(np.outer(np.arange(1, K + 1), place))
+    wavering[:, 0], wavering[:, -1] = bridge.base, bridge.end
+    growing = (np.maximum.accumulate(wavering, axis=1) + np.minimum.accumulate(wavering[:, ::-1], axis=1)[:, ::-1]) / 2
+    growing = np.minimum(growing, bridge.end[:, None])
+    assert np.any(np.diff(wavering, axis=1) < 0)                                          # it does waver
+    np.testing.assert_allclose(whole_curves(bridge, np.arange(n)), growing, atol=1e-12 * bridge.slope.max())
+
+    kept: dict = {}
+    for rows in (np.arange(n), np.array([4, 2, 11])):                                     # the second lot takes over the memory of the first
+        curves = _Curves(bridge, rows, kept)
+        for share in (-0.02, 0.003, 0.37, 0.81, 1.0, 1.01):
+            level = bridge.base[rows] + share * bridge.slope[rows]
+            hit = bridge.first_crossings(curves, np.arange(rows.size), level, np.zeros(rows.size), np.full(rows.size, 9.0))
+            for row, height, at in zip(rows, level, hit, strict=True):
+                right = np.searchsorted(growing[row], height)
+                if right == growing.shape[1]:
+                    assert at == np.inf
+                elif right == 0:
+                    assert at == 0.3
+                else:
+                    low, high = growing[row, right - 1:right + 1]
+                    assert at == pytest.approx(0.3 + 2.0 * (right - 1 + (height - low) / (high - low)) / (192 * K), abs=1e-8 / K)
+
+
 def test_binding_contact_grows_and_keeps_each_window_endpoint():
     from dmipy_replay.replay.binding_contact import contact_bridges
 
@@ -54,19 +100,19 @@ def test_binding_contact_grows_and_keeps_each_window_endpoint():
     cumulative = np.zeros(rows.size)
     for bridge, pack in zip(contact_bridges([(first, 0, 1), (second, 1, 1)], 3, 2),
                            (first, second)):
-        stored = bridge.monotone(rows)
+        stored = whole_curves(bridge, rows)
         assert np.all(stored[:, 0] <= cumulative)
         cumulative = cumulative + pack.arrays["blt_start"] - pack.arrays["blt_endpoint"]
         np.testing.assert_array_equal(stored[:, -1], cumulative)
         assert np.all(np.diff(stored, axis=1) >= 0)
     # An overshoot is pinned to the endpoint, and a dip stays below the start, where no binding level lies.
-    np.testing.assert_array_equal(stored[:, stored.shape[1] // 2], [3, -0.25, -1.75])
+    np.testing.assert_allclose(stored[:, stored.shape[1] // 2], [3, -0.25, -1.75], rtol=0, atol=1e-14)
 
     # A band can reverse the bridge even after clipping to its exact bounds.
     ringing = contact_pack(1.0, 0.0)
     ringing.arrays["blt_bridge_dst"] = np.array([[0, -0.25 / np.sqrt(2)]])
     bridge, = contact_bridges(ringing._windows(), 1, 1)
-    projected = bridge.monotone(np.array([0]))
+    projected = whole_curves(bridge, np.array([0]))
     assert np.all(np.diff(projected, axis=1) >= 0)
     assert projected[0, 0] <= 0 and projected[0, -1] == 1
 
@@ -87,7 +133,7 @@ def test_rounded_bands_bind_no_water_that_has_met_no_wall():
     pack.arrays |= dict(blt_start=np.zeros(n), blt_endpoint=-B[:, -1], blt_bridge_dst=np.rint(bands / count + rng.uniform(-0.5, 0.5, bands.shape)) * count)
     pack.meta["compression"]["channels"]["boundary_local_time"]["K"] = K
     bridge, = contact_bridges(pack._windows(), n, 1.0)
-    contact = bridge.monotone(np.arange(n))
+    contact = whole_curves(bridge, np.arange(n))
     assert np.all(contact[:200] <= 0)
     contact, B = contact[200:], B[200:]
     noise = np.std(contact[:, contact.shape[1] // 4])
@@ -489,13 +535,13 @@ def test_binding_contact_reuses_projected_rows_and_preserves_draws_across_blocks
     pack = contact_pack([5.0, 10.0, 0.1, 100.0, 15.0], [1.0, -2.0, 0.0, 5.0, 0.2])
     bridges = binding_contact.contact_bridges(pack._windows(), pack.n_walkers, 0.7)
     projected = []
-    original = binding_contact._ContactBridge.monotone
+    original = binding_contact._ContactBridge.curves
 
-    def trace(bridge, rows):
+    def trace(bridge, rows, kept):
         projected.extend(rows)
-        return original(bridge, rows)
+        return original(bridge, rows, kept)
 
-    monkeypatch.setattr(binding_contact._ContactBridge, "monotone", trace)
+    monkeypatch.setattr(binding_contact._ContactBridge, "curves", trace)
     options = dict(kappa=1, tau=0.025, D=1, seed=3, acquisition_end=0.7)
     expected = binding_contact.binding_events(bridges, pack.n_walkers, **options, walker_block_size=1)
     binds = np.flatnonzero(np.diff(expected.offsets))
@@ -522,7 +568,7 @@ def test_the_curves_left_folded_change_no_draw(window):
     bridges = binding_contact.contact_bridges(pack._windows(), n, 1.0)
     ends = [b.origin + b.duration for b in bridges]
     assert len(bridges) == 2
-    whole = [b.monotone(np.arange(n)) for b in bridges]
+    whole = [b.curves(np.arange(n)) for b in bridges]
     first = np.full(n, np.iinfo(np.uint32).max)
 
     def crossing(i, level, start, stop):
@@ -538,8 +584,7 @@ def test_the_curves_left_folded_change_no_draw(window):
     else:
         origins, levels, _, _, _ = binding_contact.bound_start(bridges, n, window, D=D, K=1e-7, seed=seed)
         last = [b for b in bridges if b.origin < window][-1]
-        curve = whole[bridges.index(last)]
-        at = np.array([np.interp((window - last.origin) / last.duration, last.grid, c) for c in curve])
+        at = np.array([np.interp((window - last.origin) / last.duration, last.grid, c) for c in whole_curves(last, np.arange(n))])
         by_hand = np.maximum(at, 0) * _uniforms(seed, np.arange(n), first)[:, 0]
         np.testing.assert_allclose(levels, by_hand, rtol=1e-9)
         np.testing.assert_allclose(origins, [crossing(i, v, 0.0, window) if v > 0 else 0.0 for i, v in enumerate(levels)], rtol=1e-12)
@@ -840,7 +885,7 @@ def test_contact_sine_transform_matches_direct_sum_at_all_grid_points():
     ends = (base + slope)[rows, None]
     sampled[:, :1], sampled[:, -1:] = base[rows, None], ends
     expected = (np.maximum.accumulate(sampled, axis=1) + np.minimum.accumulate(sampled[:, ::-1], axis=1)[:, ::-1]) / 2
-    np.testing.assert_allclose(bridge.monotone(rows), np.minimum(expected, ends), rtol=0, atol=1e-12)
+    np.testing.assert_allclose(whole_curves(bridge, rows), np.minimum(expected, ends), rtol=0, atol=1e-12)
 
 
 def test_binding_rf_step_scales_the_signed_train_offsets_in_both_pools(monkeypatch):

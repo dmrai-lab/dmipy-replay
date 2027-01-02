@@ -2303,7 +2303,7 @@ class ReplayPack:
     def replay_binding(self, *, times, kappa, tau, seed, T1_free, T2_free, T1_bound, T2_bound,
                        rf=(), initial_mz=1.0, route="contact", recover_longitudinal=False,
                        longitudinal=None, rf_step_s=None, start="free", window=None,
-                       K=None, error_floor=None, walker_block_size=128, tissue=None, rf_step_error=None, delta_omega_b=None, compartment=None):
+                       K=None, error_floor=None, walker_block_size=None, tissue=None, rf_step_error=None, delta_omega_b=None, compartment=None):
         """Read free, bound and total magnetisation without gradients.
 
         ``compartment`` reads one water of a tissue whose walls let nothing through, by its pool id: the axons, the sheaths or the
