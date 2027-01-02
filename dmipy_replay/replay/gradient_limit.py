@@ -18,9 +18,10 @@ import copy
 
 import numpy as np
 
-#: the step's share ``c``: the part of the loss that goes missing over ``(h / a)^2``, for a long weak gradient, where it is largest. By the exact operator
-#: of one mirrored step in each shape
-STEP_SHARE = {"plane": 0.0835, "cylinder": 0.144, "sphere": 0.207}
+#: the step's share ``c``: the part of the loss that goes missing over ``(h / a)^2``, for a long weak gradient, where it is largest, up to ``h = 0.8 a``. By the
+#: exact operator of one mirrored step of the lengths our walks take: two, which together have the second, fourth and sixth moment of a Gaussian step. (Steps of
+#: one length cost more: 0.084, 0.144 and 0.207. No header says which a walk took.) Between plates hardly anything is left, of either sign
+STEP_SHARE = {"plane": 0.01, "cylinder": 0.051, "sphere": 0.106}
 #: the axes along which a wall can be met
 MEETING = {"plane": 1, "cylinder": 2, "sphere": 3}
 #: the pulse pairs looked at: the pulse and the time between the two starts, in shares of the walk's length
