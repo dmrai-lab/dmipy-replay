@@ -2979,7 +2979,7 @@ class ReplayPack:
             plan = self._read_plan(G_eff, dt_wf, gate, windows, field, any_field=any_field, position_axes=position_axes,
                                    select_G=G_eff_full, **read)
             if contact_error is not None:
-                plan = _replace_dataclass(plan, contact_taken_out=contact_error.taken_out, contact_error=contact_error.error)
+                plan = _replace_dataclass(plan, contact_taken_out=contact_error.taken_out, contact_error=contact_error.error, contact_step=stored.step_note)
             K_use, M_use = plan.K, plan.modes
         from ..acquisition.epg import pathway_weight
         # the voxel's factor for an unbalanced encoding (dmipy-sim#375), or the refusal without a voxel size;

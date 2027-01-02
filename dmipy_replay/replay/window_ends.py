@@ -103,8 +103,11 @@ def walker_signals(pack, waveform, *, orientation, compartment, rho2=None):
             raise ValueError("rho2 needs the walk's diffusivity: the pack did not record it")
         lost, total = contact(pack, last, rho2), w.sum()
         ew = w * np.exp(-lost)
-        step = contact_rounding.walk_step(pack.meta["walk_params"])
+        met_in_all = float(contact(pack, pack.n_windows, rho2).mean()) * pack.diffusivity / float(rho2)
+        step, note = contact_rounding.walk_step(pack.meta["walk_params"], met_in_all / sum(T for _, _, T in pack._windows()), pack.diffusivity)
         plan["contact_error"] = "not stated: the pack records no step of its walk"
+        if note is not None:
+            plan["contact_step"] = note
         if step is not None:
             wall = float(rho2) / pack.diffusivity
             met, signal = (float(x / total) if total > 0 else 0.0 for x in (w @ lost, ew.sum()))

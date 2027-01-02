@@ -44,12 +44,25 @@ def _closed_pore(pack):
                      f"substrate {spec.get('id')!r} is not one")
 
 
-def _step(pack):
-    block = pack.meta["walk_params"].get("block") or {}
+def _step(pack, shape, half):
+    """The length of the walk's step (m): :func:`~.contact_rounding.walk_step`, or for a pack without stored contact from the sum of the squared displacements
+    alone; the whole block where the header settles neither."""
+    from .contact_rounding import STEP_CUBED, walk_step, whole_steps
+
+    walk, D = pack.meta["walk_params"], pack.diffusivity
+    block, sums = walk.get("block") or {}, walk.get("qv") or {}
     if "h" not in block:
-        raise ValueError("gradient_limit_step: the pack does not state the step of its walk (walk_params.block)")
-    seconds = float(block["h"]) / 2 ** int(block["m"]) if "m" in block else float(block["h"])
-    return float(np.sqrt(6.0 * pack.diffusivity * seconds))
+        raise ValueError("gradient_limit_step: the pack does not state how its walk was added up (walk_params.block)")
+    surface = MEETING[shape] / half                                       # of the walls, over the volume
+    if sums.get("local_time") and walk.get("contact") != "exact":
+        seconds = walk_step(walk, D * surface, D)[0]
+    else:
+        seconds, along = None, 2.0 * D * pack.T_window * pack.n_windows
+        taken = 3.0 * along - float(np.sum(sums["positions"])) if sums.get("positions") else 0.0
+        if taken > 0:
+            seconds = whole_steps(float(block["h"]), (taken / (STEP_CUBED / 4.0 * along * surface)) ** 2 / (6.0 * D))
+        seconds = float(block["h"]) if seconds is None else seconds
+    return float(np.sqrt(6.0 * D * seconds))
 
 
 def _storage(pack, G, dt):
@@ -95,7 +108,7 @@ def _parts(pack, strengths, per_axis, enough):
     if (pack.meta.get("replay_envelope") or {}).get("class") is not None:
         raise ValueError("gradient_limit_class: this pack is bound by its class (replay_envelope.class), not by one number")
     shape, half = _closed_pore(pack)
-    share = STEP_SHARE[shape] * (_step(pack) / half) ** 2
+    share = STEP_SHARE[shape] * (_step(pack, shape, half) / half) ** 2
     meta = copy.deepcopy(pack.meta)
     meta["replay_envelope"]["acquisition"]["G_max"] = float(np.max(strengths)) * 2.0
     opened = ReplayPack(pack.arrays, meta)

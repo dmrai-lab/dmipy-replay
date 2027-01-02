@@ -10,7 +10,7 @@ from dmipy_analytic.constants import GAMMA
 from dmipy_analytic.restricted.matrix_method import MatrixPore
 
 import dmipy_replay as dr
-from dmipy_replay.replay import gradient_limit as gl
+from dmipy_replay.replay import contact_rounding as cr, gradient_limit as gl
 from dmipy_replay.replay.compression import band_phase_variances, band_projection
 from dmipy_replay.replay.replay import ReplayPack
 from mirrored_steps import ONE_LENGTH, TWO_LENGTHS, flights, mean_over_the_pore
@@ -108,7 +108,9 @@ def test_the_three_parts_are_what_the_file_says(pack):
     found = gl.gradient_error(pack, [strength])[0]
     n, T, D = gl._SAMPLES, pack.T_window, pack.diffusivity
     block = pack.meta["walk_params"]["block"]
-    h2 = 6 * D * block["h"] / 2 ** block["m"]
+    contact = float(np.mean(pack.arrays["blt_start"]) - np.mean(pack.arrays["blt_endpoint"]))
+    h2 = (pack.meta["walk_params"]["qv"]["local_time"] / contact / cr.STEP_CUBED) ** 2                 # the mean squared contact of a step over the mean
+    assert 6 * D * block["h"] / h2 == pytest.approx(31, abs=0.5)
     steps = np.asarray(pack.arrays["pos_band_scale"], float)
     steps = steps if steps.ndim == 3 else steps[None]
     by_hand = []
@@ -144,8 +146,7 @@ def test_coarser_places_and_longer_steps_carry_less(pack):
     limit = gl.largest_gradient(pack, 0.0025)
     coarse = changed(pack, {"pos_band_scale": 8 * np.asarray(pack.arrays["pos_band_scale"])})
     assert gl._storage(coarse, *ones())[0] > gl._storage(pack, *ones())[0]
-    block = pack.meta["walk_params"]["block"]
-    assert gl.largest_gradient(changed(pack, walk_params__block__m=block["m"] - 3), 0.0025) < limit
+    assert gl.largest_gradient(changed(pack, walk_params__qv={}), 0.0025) < limit                 # the whole block for a step
 
 
 def ones():
@@ -180,7 +181,7 @@ def test_what_moves_the_number_is_refused(pack):
 
 def test_a_stronger_gradient_is_never_told_to_cost_less(pack):
     """Where the signal is gone the step costs it nothing, but a weaker gradient the number also promises meets the full cost."""
-    slow = changed(pack, walk_params__block__m=0)
+    slow = changed(pack, walk_params__qv={})                                                     # the whole block for a step
     strengths = np.geomspace(0.05, 2.0, 12)
     errors = gl.gradient_error(slow, strengths)
     assert np.all(np.isfinite(errors)) and np.all(np.diff(errors) >= 0)
@@ -219,7 +220,7 @@ def test_the_number_is_a_length_and_holds_in_every_direction(name, axes):
         met = G * {"plane": [1, 0, 0], "cylinder": [1, 1, 0], "sphere": [1, 1, 1]}[shape]                       # the part that meets a wall; the rest is free water's loss
         S = min(float(pore.replay(dr.ScannerSequence(G=met, dt=T / n))[0]), 1.0)
         cost = -S * np.log(S) if S > np.exp(-1) else np.exp(-1)
-        here = (whole[0] - per_band.sum()) / 2 + (W ** 2 * (steps ** 2).mean(0).T).sum() / 24 + gl.STEP_SHARE[shape] * (gl._step(pore) / half) ** 2 * cost
+        here = (whole[0] - per_band.sum()) / 2 + (W ** 2 * (steps ** 2).mean(0).T).sum() / 24 + gl.STEP_SHARE[shape] * (gl._step(pore, shape, half) / half) ** 2 * cost
         assert here <= stated * (1 + 1e-6) + 2e-5
 
 
@@ -227,7 +228,7 @@ def test_the_number_is_a_length_and_holds_in_every_direction(name, axes):
 def test_three_axes_at_once_are_what_the_per_axis_number_pays_for(name, meeting):
     """Three times the storage of one axis, and the walls met by one, two or three of them: by hand from the two parts told apart by a walk without a step."""
     pore = dr.read_rpk(DATA / name, allow_uncertified=True)
-    tiny = changed(pore, walk_params__block__m=40)                                               # no step to speak of: the storage alone
+    tiny = changed(pore, walk_params__block__h=1e-25, walk_params__qv={})                                               # no step to speak of: the storage alone
     G = 0.2
     storage = gl.gradient_error(tiny, [G])[0]
     assert gl.gradient_error(tiny, [G], per_axis=True)[0] == pytest.approx(3 * storage, rel=1e-6)
@@ -280,3 +281,19 @@ def test_a_view_moves_the_length_as_it_moves_the_axes(pack):
     half.replay(turned(0.35, (1, 0, 0), slew=200.0))
     with pytest.raises(ValueError, match="in any one direction"):
         half.replay(turned(0.37, (1, 0, 0), slew=200.0))
+
+
+@pytest.mark.parametrize("name, steps, near", [("plane_linear_field.rpk", 2, 1e-9), ("cylinder.rpk", 31, 0.03), ("sphere.rpk", 10, 0.05)])
+def test_the_step_is_read_from_the_sums_of_the_walk(name, steps, near):
+    """Both sums of the header give it, the order of the stored moments has no say, and a header that does not settle it is charged the whole block."""
+    pore = dr.read_rpk(DATA / name, allow_uncertified=True)
+    shape, half = gl._closed_pore(pore)
+    block, D = pore.meta["walk_params"]["block"], pore.diffusivity
+
+    def in_a_block(**change):
+        return 6 * D * block["h"] / gl._step(changed(pore, **change), shape, half) ** 2
+
+    assert in_a_block() == in_a_block(walk_params__block__m=0) == pytest.approx(steps, rel=near)
+    for alone in (dict(walk_params__qv__local_time=None), dict(walk_params__contact="exact")):                        # the displacements alone
+        assert in_a_block(**alone) == pytest.approx(steps, rel=near)
+    assert in_a_block(walk_params__qv={}) == in_a_block(walk_params__qv__local_time=1.0) == pytest.approx(1)
