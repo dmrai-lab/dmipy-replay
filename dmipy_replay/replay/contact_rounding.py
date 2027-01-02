@@ -21,12 +21,25 @@ import numpy as np
 LEFT_SHARE = 0.5
 #: how many standard deviations of the shifts' noise are stated
 NOISE = 3.0
-#: what a walk of step dt leaves at a wall of relaxivity rho: this times rho^2 dt / D
-STEP_SHARE = 0.6
+#: what a walk of step dt leaves at walls that take signal: see :func:`left_by_the_step`
+STEP_SHARES = 1.6, 0.75
 #: a signal is never said to be closer than this
 FLOOR = 1e-5
 #: the missing bands are added up one by one to this many times the stored ones, and by their mean beyond
 _TAIL = 8
+
+
+def left_by_the_step(rho_over_D, rate, seconds, signal, step_s, D):
+    """How much too bright a wall is read for the walk's step ``dt``, at most: of the signal ``S`` that the walls left after ``t`` of contact,
+
+        rho (S / V) dt S |ln S| (1.6 + 0.75 / ((S / V) sqrt(D t))),
+
+    ``(S / V) D`` the mean contact over its time (``rate``, m/s). A contact counted step by step spreads less than the true one. Held at every moment between plates,
+    in a tube and in a ball, ``rho a / D`` from 0.1 to 10 and steps of 0.15 to 0.6 of ``a``, against the exact signal; the error was at most 0.95 of this."""
+    if not (step_s > 0 and seconds > 0 and 0 < signal < 1):
+        return 0.0
+    of_the_loss, at_first = STEP_SHARES
+    return float(abs(rho_over_D) * step_s * -signal * np.log(signal) * (of_the_loss * max(rate, 0.0) + at_first * D / np.sqrt(D * seconds)))
 
 
 class ContactError(NamedTuple):
@@ -64,6 +77,7 @@ class ContactRounding:
         self.D, self.step_s = float(D), step_s
         self.taken, self.plain = np.zeros((3, n_w)), np.zeros((3, n_w))
         self.missing = np.zeros(3)
+        self.met, self.span, self.open = 0.0, 0.0, np.zeros(2)
 
     def add_window(self, arrays, chan, T, t0, gates, dt_gate):
         """Add a stored window: ``gates`` the transverse gate and that of the stored periods, samples held on ``dt_gate``."""
@@ -73,6 +87,8 @@ class ContactRounding:
         K = c2_bands_K(arrays, chan)
         contact = np.asarray(arrays["blt_start"], np.float64) - np.asarray(arrays["blt_endpoint"], np.float64)
         rate = float(contact.mean()) / T
+        self.met, self.span = self.met + float(contact.mean()), self.span + T
+        self.open += [float(times @ falls) for times, falls in edges]                 # a gate that rises by 1 at t1 falls by -1 there: open t2 - t1
         k = np.arange(1, _TAIL * K + 1)
         holds = max(rate, 0.0) * np.sqrt(self.D) * np.sqrt(2.0) * (np.pi * k / T) ** -2.5
         a, b = (_shares(e, T, k) for e in edges)
@@ -120,9 +136,10 @@ class ContactRounding:
         out = weight * np.exp(-taken / 2.0)
         as_read, without = float(w @ weight / total), float(w @ out / total)
         plainly = as_read - float(w @ (weight * np.exp(-plain / 2.0)) / total)
-        rho = max(abs(rho2_over_D), abs(rho1_over_D)) * self.D
+        step = left_by_the_step(max(abs(rho2_over_D), abs(rho1_over_D)), self.met / self.span,
+                                float(self.open @ (np.abs([rho2_over_D, rho1_over_D]) > 0)), without, self.step_s, self.D)
         others = float(NOISE * (np.sqrt(w @ plain / total) + np.sqrt(missing)) * np.sqrt(w ** 2 @ out ** 2) / total + missing / 2.0 * without
-                       + STEP_SHARE * rho ** 2 * self.step_s / self.D + FLOOR)
+                       + step + FLOOR)
         return ContactError(taken / 2.0, as_read - without, LEFT_SHARE * plainly + others), plainly + others
 
 

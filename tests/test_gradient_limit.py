@@ -1,5 +1,7 @@
 """The gradient a file carries, from its own bands, steps and walk (:mod:`dmipy_replay.replay.gradient_limit`)."""
 import copy
+import importlib.util
+import re
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +13,7 @@ import dmipy_replay as dr
 from dmipy_replay.replay import gradient_limit as gl
 from dmipy_replay.replay.compression import band_phase_variances, band_projection
 from dmipy_replay.replay.replay import ReplayPack
+from mirrored_steps import ONE_LENGTH, TWO_LENGTHS, flights, mean_over_the_pore
 
 DATA = Path(__file__).parent / "data"
 
@@ -31,14 +34,15 @@ def changed(pack, arrays=(), **parts):
     return ReplayPack(dict(pack.arrays) | dict(arrays), meta)
 
 
-def carried_density(width, strength, pulse, apart, dt, D, cells):
-    """Water between two plates in steps of one length, even over all directions: the density is carried, no molecule is drawn, and the step is the only fault."""
-    reach = np.sqrt(6.0 * D * dt)
+def carried_density(width, strength, pulse, apart, dt, D, cells, lengths=TWO_LENGTHS):
+    """Water between two plates, steps even over all directions: the density is carried, no molecule is drawn, and the step is the only fault."""
     x, edges = (np.arange(cells) + 0.5) * width / cells, np.arange(cells + 1) * width / cells
     hop = np.zeros((cells, cells))
-    for image in range(-2, 3):
-        for side in (1, -1):
-            hop += np.abs(np.diff(np.clip(((side * edges[None] + 2 * image * width - x[:, None]) / reach + 1) / 2, 0, 1), axis=1))
+    for length, chance in lengths:
+        reach = length * np.sqrt(6.0 * D * dt)
+        for image in range(-2, 3):
+            for side in (1, -1):
+                hop += chance * np.abs(np.diff(np.clip(((side * edges[None] + 2 * image * width - x[:, None]) / reach + 1) / 2, 0, 1), axis=1))
     hop = (hop + hop.T) / 2
     hop /= hop.sum(1, keepdims=True)
     half = np.exp(0.5j * GAMMA * strength * (x - width / 2) * dt)
@@ -54,62 +58,48 @@ def carried_density(width, strength, pulse, apart, dt, D, cells):
 
 @pytest.mark.parametrize("width, strength, pulse", [(2e-6, 1.0, 0.01), (2e-6, 4.0, 0.01), (3e-6, 1.0, 0.01), (3e-6, 4.0, 0.002)])
 def test_the_step_costs_what_is_stated(width, strength, pulse):
-    """Plates of 2 and 3 um, a loss of a tenth to four fifths: too bright, by the stated share of ``(h / a)^2 S |ln S|`` and not by less than three quarters of it."""
+    """Plates of 2 and 3 um, a loss of a tenth to four fifths: hardly anything, and a twelfth of ``(h / a)^2 S |ln S|`` for steps of one length."""
     pytest.importorskip("scipy", reason="the exact values need scipy")
     D, dt, apart = 2e-9, 2.5e-5, 0.02
     n = round((apart + pulse) / dt)
     G = np.where(np.arange(n) * dt < pulse - 1e-9, strength, np.where(np.arange(n) * dt > apart - 1e-9, -strength, 0.0))
     exact = float(np.ravel(MatrixPore("plane", width, D, n_modes=60).signal(G, dt)).real[0])
-    off = carried_density(width, strength, pulse, apart, dt, D, 400) - exact
-    stated = gl.STEP_SHARE["plane"] * 6 * D * dt / (width / 2) ** 2 * exact * -np.log(exact)
-    assert 0.75 * stated < off < 1.01 * stated
+    two, one = (carried_density(width, strength, pulse, apart, dt, D, 400, lengths) - exact for lengths in (TWO_LENGTHS, ONE_LENGTH))
+    unit = 6 * D * dt / (width / 2) ** 2 * exact * -np.log(exact)
+    assert abs(two) < gl.STEP_SHARE["plane"] * unit
+    assert 0.75 < one / unit / 0.0835 < 1.01
 
 
-def missing_loss(dims, h, nodes=40, angles=70):
-    """The part of the loss per time that steps of length ``h`` leave out under a long weak gradient, in a tube (2) or a ball (3) of radius 1, over ``h^2``: one
-    mirrored step carries ``f(r) cos`` to ``(K f)(r) cos``, and the loss is the sum of the place's memory. Exact limits 7/96 and 8/175."""
-    from scipy.interpolate import CubicSpline
-
-    u, wu = np.polynomial.legendre.leggauss(angles)
-    if dims == 2:
-        turn = (np.arange(angles) + 0.5) * np.pi / angles
-        across = h * np.sqrt(1 - u ** 2)[:, None]
-        steps, weights = np.stack([(across * np.cos(turn)).ravel(), (across * np.sin(turn)).ravel()]), np.repeat(wu / 2 / angles, angles)
-    else:
-        u, wu = np.polynomial.legendre.leggauss(angles ** 2 // 4)
-        steps, weights = np.stack([h * u, h * np.sqrt(1 - u ** 2)]), wu / 2
-    r = np.sin(np.linspace(0, np.pi / 2, nodes))
-    r[0] = 0.0
-    basis, hop = CubicSpline(r, np.eye(nodes)), np.zeros((nodes, nodes))
-    for i, start in enumerate(r):
-        here, move = np.stack([np.full(weights.size, start), np.zeros(weights.size)]), steps.copy()
-        for _ in range(50):
-            out = np.flatnonzero(((here + move) ** 2).sum(0) > 1 + 1e-14)
-            if not out.size:
-                break
-            p, v = here[:, out], move[:, out]
-            A, B, C = (v ** 2).sum(0), (p * v).sum(0), np.minimum((p ** 2).sum(0) - 1, 0)
-            s = (np.sqrt(B ** 2 - A * C) - B) / A
-            wall = p + s * v
-            wall /= np.sqrt((wall ** 2).sum(0))
-            rest = (1 - s) * v
-            here[:, out], move[:, out] = wall, rest - 2 * (rest * wall).sum(0) * wall
-        end = here + move
-        far = np.sqrt((end ** 2).sum(0))
-        hop[i] = (weights * end[0] / np.maximum(far, 1e-300))[:, None].T @ basis(np.minimum(far, 1))
-    memory = CubicSpline(r, np.linalg.solve(np.eye(nodes) - hop, r))
-    x, w = np.polynomial.legendre.leggauss(100)
-    x, w = (x + 1) / 2, w / 2
-    over = (w * x ** dims) @ memory(x), (w * x ** (dims + 1)).sum()               # the mean over the pore, dims x^(dims - 1), times that over the directions, 1 / dims
-    loss = h ** 2 / 6 * (over[0] - over[1] / 2)
+def missing_loss(dims, h, lengths, nodes=40, angles=70):
+    """The part of the loss per time that steps leave out under a long weak gradient, in a tube (2) or a ball (3) of radius 1, over ``h^2``: one mirrored step
+    carries ``f(r) cos`` to ``(K f)(r) cos``, and the loss is the sum of the place's memory. Exact limits 7/96 and 8/175."""
+    hop = 0.0
+    for length, chance in lengths:
+        r, found = flights(dims, h * length, nodes, angles)
+        hop = hop + chance * np.array([(weights * cosine) @ values for weights, _, cosine, values in found])
+    memory = np.linalg.solve(np.eye(nodes) - hop, r)
+    loss = h ** 2 / 6 / dims * (mean_over_the_pore(dims, r, r * memory) - dims / (dims + 2) / 2)
     return (1 - loss / {2: 7 / 96, 3: 8 / 175}[dims]) / h ** 2
 
 
 @pytest.mark.parametrize("dims, shape", [(2, "cylinder"), (3, "sphere")])
 def test_the_share_of_tube_and_ball_by_the_operator_of_one_step(dims, shape):
     pytest.importorskip("scipy", reason="the exact values need scipy")
-    shares = [missing_loss(dims, h) for h in (0.3, 0.6)]
-    assert 0.97 * gl.STEP_SHARE[shape] < shares[0] <= gl.STEP_SHARE[shape] and shares[1] <= gl.STEP_SHARE[shape]
+    shares = [missing_loss(dims, h, TWO_LENGTHS) for h in (0.3, 0.6)]
+    assert 0.95 * gl.STEP_SHARE[shape] < max(shares) <= gl.STEP_SHARE[shape]
+    assert missing_loss(dims, 0.3, ONE_LENGTH) == pytest.approx({2: 0.144, 3: 0.207}[dims], rel=0.02)              # what the numbers were while one length was taken
+
+
+def test_the_two_lengths_are_the_simulator_s():
+    for power, moment in ((2, 1), (4, 5 / 3), (6, 35 / 9)):
+        assert sum(chance * length ** power for length, chance in TWO_LENGTHS) == pytest.approx(moment, rel=1e-12)
+    simulator = importlib.util.find_spec("dmipy_sim")
+    if simulator is None:
+        pytest.skip("the walk's own lengths stand in the simulator")
+    text = (Path(simulator.origin).parent / "math" / "step_law.py").read_text()
+    law = {}                                                                                                       # the three lines alone: any version of the package will do
+    exec("\n".join(re.findall(r"^PAIR_(?:SHORT|LONG|P_LONG) = .*$", text, re.MULTILINE)), {"np": np}, law)
+    assert [law["PAIR_SHORT"], law["PAIR_LONG"], law["PAIR_P_LONG"]] == pytest.approx([TWO_LENGTHS[0][0], TWO_LENGTHS[1][0], TWO_LENGTHS[1][1]], rel=1e-12)
 
 
 def test_the_three_parts_are_what_the_file_says(pack):

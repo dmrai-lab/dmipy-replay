@@ -12,6 +12,7 @@ import dmipy_replay as dr
 from dmipy_replay.replay import contact_rounding as cr
 from dmipy_replay.replay.compression import bridge_bands, surface_logweight_bridge
 from dmipy_replay.replay.replay import ReplayPack
+from mirrored_steps import TWO_LENGTHS, flights, mean_over_the_pore
 
 D, R, T, N, STEPS = 2e-9, 5e-6, 0.025, 5000, 2048                          # D T / R^2 = 2
 SHAPES = {"plates": 1, "tube": 2, "ball": 3}
@@ -146,9 +147,57 @@ def test_two_relaxivities_share_the_edges_of_their_gates():
     assert abs(np.exp(logw - error.exponent).mean() - exact) < error.error
 
 
+def decay(dims, rho, times, terms=60):
+    """The water left between plates, in a tube or in a ball of half width 1 whose wall takes signal at ``rho`` (D = 1): the series of its modes."""
+    from scipy.optimize import brentq
+    from scipy.special import j0, j1
+
+    at = {1: lambda k: k * np.sin(k) - rho * np.cos(k), 2: lambda k: k * j1(k) - rho * j0(k), 3: lambda k: (1 - rho) * np.sin(k) - k * np.cos(k)}[dims]
+    grid = np.linspace(1e-6, terms * np.pi, 100001)
+    values = at(grid)
+    k = np.array([brentq(at, grid[i], grid[i + 1]) for i in np.flatnonzero(values[:-1] * values[1:] < 0)])
+    share = {1: 2 * np.sin(k) ** 2 / k ** 2 / (1 + np.sin(2 * k) / 2 / k), 2: 4 * rho ** 2 / (k ** 2 * (k ** 2 + rho ** 2)),
+             3: 6 * rho ** 2 / (k ** 2 * (k ** 2 + rho * (rho - 1)))}[dims]
+    return (share * np.exp(-np.outer(times, k ** 2))).sum(1)
+
+
+@pytest.mark.parametrize("dims", [1, 2, 3])
+@pytest.mark.parametrize("h", [0.2, 0.4])
+def test_what_the_walk_s_own_step_leaves_at_a_wall(dims, h):
+    """At every moment, for weak walls and strong: too bright, by less than is stated, and for a weak wall not by much less."""
+    pytest.importorskip("scipy", reason="the exact values need scipy")
+    nodes, dt = 50, h ** 2 / 6
+    made = [(chance, *flights(dims, h * length, nodes, 50)) for length, chance in TWO_LENGTHS]
+    for rho in (0.1, 1.0, 5.0):
+        hop = sum(chance * np.array([(weights * np.exp(-rho * met)) @ values for weights, met, _, values in found]) for chance, _, found in made)
+        left, water, r = [], np.ones(nodes), made[0][1]
+        for _ in range(int(2.0 / min(dims * rho, dims ** 2) / dt) + 1):
+            water = hop @ water
+            left.append(mean_over_the_pore(dims, r, water))
+        times = dt * np.arange(1, len(left) + 1)
+        exact = decay(dims, rho, times)
+        stated = np.array([cr.left_by_the_step(rho, dims, t, S, dt, 1.0) for t, S in zip(times, exact)])
+        used = (left - exact) / stated
+        assert 0 < used.min() and used.max() < 1
+        if rho == 0.1:
+            assert used[np.argmin(abs(exact - np.exp(-1)))] > 0.5 / dims
+
+
 def test_the_walk_s_own_step_is_stated():
-    errors = [reading("ball", 200, 6, GATES["late"], 2.0 / R, step_s=s)[2].error for s in (0.0, 1e-5)]
-    assert errors[1] - errors[0] == pytest.approx(0.6 * (2.0 / R) ** 2 * D * 1e-5, rel=1e-9)
+    """By hand from the file: the mean contact, the time the gate is open and the signal the wall left. Only the gate whose relaxivity is not nought counts."""
+    for rho2, rho1, seconds in ((2.0 / R, 0.0, T / 2), (2.0 / R, 1.0 / R, T), (0.0, 2.0 / R, T / 2)):
+        (_, logw, without), (_, _, found) = (reading("ball", 200, None, GATES["late"], rho2, rho1, step_s=s) for s in (0.0, 1e-5))
+        S = np.exp(logw).mean()                                                                            # floats: nothing is rounded
+        surface = walk("ball")[:, -1].mean() / T / D
+        by_hand = 2.0 / R * D * 1e-5 * -S * np.log(S) * (1.6 * surface + 0.75 / np.sqrt(D * seconds))
+        assert found.error - without.error == pytest.approx(by_hand, rel=1e-5)
+
+
+@pytest.mark.parametrize("nothing", [dict(seconds=0.0), dict(signal=1.0), dict(signal=0.0), dict(step_s=0.0), dict(rho_over_D=0.0)])
+def test_no_step_no_time_or_no_loss_leaves_nothing(nothing):
+    usual = dict(rho_over_D=1.0 / R, rate=3 * D / R, seconds=T, signal=0.5, step_s=1e-5, D=D)
+    assert cr.left_by_the_step(**usual) == cr.left_by_the_step(**usual | {"rho_over_D": -1.0 / R}) > 0
+    assert cr.left_by_the_step(**usual | nothing) == 0.0
 
 
 @pytest.fixture(scope="module")
@@ -170,8 +219,8 @@ def coarse(pack, limit=1e7):
 
 def test_every_route_takes_the_same_out_and_says_so(pack, monkeypatch):
     """The small pack has few bands and wide steps, so its statement is made smaller here than it is; the routes are what is looked at."""
-    for name in ("LEFT_SHARE", "NOISE", "STEP_SHARE"):
-        monkeypatch.setattr(cr, name, 0.01)
+    for name, small in (("LEFT_SHARE", 0.01), ("NOISE", 0.01), ("STEP_SHARES", (0.01, 0.01))):
+        monkeypatch.setattr(cr, name, small)
     sequence, loose = dr.pgse([[1, 0, 0], [0, 0, 1]], 0.006, 0.02, bvalues=[5e8, 2e9]), coarse(pack)
     wall = dr.Tissue(rho2=2e-4)
     S = loose.replay(sequence, tissue=wall, complex_signal=True, tol=None)
@@ -186,8 +235,8 @@ def test_every_route_takes_the_same_out_and_says_so(pack, monkeypatch):
 @pytest.mark.parametrize("one_water", [False, True])
 def test_both_relaxivities_and_the_water_asked_for_are_counted(pack, monkeypatch, one_water):
     """A stimulated echo, whose stored period has a relaxivity of its own: what the plan says was taken out is the difference of the two means, over the walkers read."""
-    for name in ("LEFT_SHARE", "NOISE", "STEP_SHARE"):
-        monkeypatch.setattr(cr, name, 0.01)
+    for name, small in (("LEFT_SHARE", 0.01), ("NOISE", 0.01), ("STEP_SHARES", (0.01, 0.01))):
+        monkeypatch.setattr(cr, name, small)
     loose, wall = coarse(pack), dr.Tissue(rho2=1e-4, rho1=3e-4)
     sequence = dr.pgste([[1, 0, 0]], 0.004, 0.012, bvalues=[1e9])
     met = loose.walker_primitives(sequence)
@@ -209,10 +258,13 @@ def test_a_read_without_a_wall_or_with_a_weak_one_keeps_its_bits(pack, monkeypat
     np.testing.assert_array_equal(weak, pack.replay(sequence, tissue=dr.Tissue(rho2=1e-6)))
 
 
-def test_a_wall_beyond_the_stored_numbers_is_refused_by_name(pack):
+def test_a_wall_beyond_the_stored_numbers_is_refused_by_name(pack, monkeypatch):
+    with pytest.raises(ValueError, match="contact_rounding_too_coarse: at rho / D = 2e\\+06 1/m .* may cost the signal"):
+        reading("plates", 4, 2, GATES["from the start"], 10.0 / R)
     sequence = dr.pgse([[1, 0, 0]], 0.006, 0.02, bvalues=[5e8])
-    with pytest.raises(ValueError, match="contact_rounding_too_coarse: at rho / D = .* may cost the signal"):
-        coarse(pack).replay(sequence, tissue=dr.Tissue(rho2=1.9e-2))
+    monkeypatch.setattr(cr, "NOISE", 1e5)                                                                 # and a read of a pack says it too
+    with pytest.raises(ValueError, match="contact_rounding_too_coarse: at rho / D = 5e\\+04 1/m .* may cost the signal"):
+        coarse(pack).replay(sequence, tissue=dr.Tissue(rho2=1e-4))
 
 
 def test_the_largest_wall_without_the_taking_out(pack):
