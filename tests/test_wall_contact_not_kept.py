@@ -94,3 +94,21 @@ def test_the_sentence_counts_only_with_a_limit_of_nought(pack):
 
 def test_no_wall_is_reckoned_for_such_a_file(pack):
     assert largest_wall(pack, 0.0025) > 0 and largest_wall(saying(pack), 0.0025) == 0.0
+
+
+def test_short_pulses_and_the_running_sum(pack):
+    """The roads that do not ask the header's limit: an idealised pair at window ends, one at listed instants, and contact kept as a running sum."""
+    from test_ideal_pulses_at_a_wall import made, pair
+
+    pulses = {"pulse_shape": "ideal", "notice": "Idealised pulses, not playable on a scanner", "echo_s": pack.T_window,
+              "pulses": [{"time_s": t, "moment_rad_per_m": [q, 0.0, 0.0]} for t, q in ((0.0, 2e5), (pack.T_window, -2e5))]}
+    with pytest.raises(ValueError, match="wall_contact_not_kept"):
+        saying(pack).replay(pulses, tissue=WALL)
+    assert saying(pack).replay(pulses)[0] > 0
+    plates = saying(made()[0])
+    with pytest.raises(ValueError, match="wall_contact_not_kept"):
+        plates.replay(pair(2e5), tissue=dr.Tissue(rho2=1e-9))
+    assert plates.replay(pair(2e5))[0] > 0
+    summed = dr.read_rpk(Path(__file__).parent / "data" / "contact_sum" / "two_windows.rpk", allow_uncertified=True)
+    with pytest.raises(ValueError, match="wall_contact_not_kept"):
+        saying(summed).replay(dr.ScannerSequence(G=np.zeros((1, 401, 3)), dt=summed.T_window / 400), tissue=dr.Tissue(rho2=1e-9))

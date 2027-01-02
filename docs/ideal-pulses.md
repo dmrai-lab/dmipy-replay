@@ -17,9 +17,23 @@ rounding and the phase error at the largest q or G, the walk's step, the water's
 column, and the largest q and G it holds for. Times are exact (rational or decimal text)
 and compared exactly: an instant or edge that is not stored is refused, naming the nearest
 stored one — never interpolated, never read from bands. Everything read this way carries the
-record's `notice`: *Idealised pulses, not playable on a scanner*. Surface relaxation and a
-magnetic field are refused by name; the columns `local_time_instants` and `field_instants`
-are reserved for them.
+record's `notice`: *Idealised pulses, not playable on a scanner*. A magnetic field is refused
+by name; the column `field_instants` is reserved for it.
+
+**A wall that takes signal.** Where the pack also stores its contact as a running sum
+(`contact_sum`) at listed instants, `replay(..., tissue=Tissue(rho2=...))` weighs each molecule
+by `exp(-rho l / D)`, its contact from the start of the walk to the echo, on both sides of a
+pulse. The echo must be one of the stored instants, or the read is refused and names the nearest:
+contact is never interpolated here. Of a tissue only `rho2` and `D` are read. The reserved
+column `local_time_instants` is not used.
+
+**A pack without the column.** An ordinary pack of bands keeps three things of a molecule exactly:
+where a stored window starts, how far the molecule has moved at its end, and how much contact it
+has met. So pulses without width may stand at the start of the walk and at the ends of its
+windows; any other instant is refused and the nearest is named. No band is read, so the limits of
+the bands, in hertz and for the wall, do not bear on such a read; `contact_error` states what the
+walk's own step may cost it at the wall. A pore of radius `a` walked for `t` gives the echo at
+`D t / a^2`; `at_length_scale` gives others.
 
 The column is the default; a pack may store the ordinary position bands **beside** it — the
 record's `band_hz` and `bands_per_window` name them, and the pack carries its ordinary window

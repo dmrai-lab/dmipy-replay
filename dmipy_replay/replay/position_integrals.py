@@ -21,7 +21,8 @@ nearest stored one — never interpolated, never read from bands.
 A sequence whose moments sum to zero reads the displacements directly. An unbalanced
 sequence also needs the absolute anchor position, so it requires the start instant (time
 zero) among the entries and the stored start position; without either it is refused by
-name. Surface relaxation and a magnetic field are refused by name; the record's
+name. A magnetic field is refused by name, and a wall that takes signal is read where the pack
+stores its contact as a running sum at the same instants (:func:`wall_weight`); the record's
 ``reserved`` list names the columns kept for them. Everything read this way carries the
 record's ``notice``: not playable on a scanner. A pack that declares water outside packed
 objects (``exterior_pools``) states the exterior's step error in its fidelity block, and
@@ -44,6 +45,7 @@ time to ``t D / D'`` stated exactly (a time outside the moved set is refused wit
 nearest moved one) and scales a stretch's ``number_step`` by the clock, ``prefix`` drops
 the entries past its end, and a walker prefix re-codes the sliced rows.
 """
+import copy
 from fractions import Fraction
 from math import isclose, ulp
 
@@ -431,7 +433,40 @@ def _waveform_lobes(waveform, end, strict=False):
     return edges, gradients
 
 
-def walker_signals(pack, waveform, *, orientation, compartment):
+def wall_weight(pack, waveform, rho):
+    """``exp(-sum_e rho l_e / D_e)`` ``(n_w,)``: what walls of relaxivity ``rho`` (m/s) leave of each walker from the walk's start
+    to the echo. The pack stores the contact as a running sum (``contact_sum``) at listed instants, and the echo must be one of them:
+    neither the places nor the contact of an idealised read are ever interpolated."""
+    from . import contact_sum
+
+    chan = _stored_contact(pack)
+    if chan is None:
+        raise ValueError("position_integrals: a wall that takes signal needs the contact stored as a running sum "
+                         "(contact_sum) at the instants of the places; this pack stores none (the column "
+                         "local_time_instants is reserved and not used)")
+    windows = pack.meta["walk_params"].get("windows")
+    if windows is not None and int(windows["n"]) > 1:
+        raise ValueError("position_integral_contact_instant: the contact is stored window by window, each on its own clock; an idealised "
+                         "read takes one running sum from the walk's start")
+    if pack.diffusivity is not None:
+        pack._check_rho2(float(rho) / float(pack.diffusivity))
+    grid, echo = contact_sum.parse(chan).grid, float(_waveform_end(waveform))
+    nearest = float(grid[np.abs(grid - echo).argmin()])
+    if not isclose(nearest, echo, rel_tol=1e-9, abs_tol=0.0):
+        raise ValueError(f"position_integral_contact_instant: the echo at {echo:g} s is not an instant of the stored contact; the "
+                         f"nearest is {nearest:g} s")
+    return np.exp(contact_sum.local_time_at(pack.arrays, chan, [nearest], rho=rho)[:, 0])
+
+
+def _stored_contact(pack):
+    """The metadata of a contact stored as a running sum beside the column, or None."""
+    from . import contact_sum
+
+    chan = ((pack.meta.get("compression") or {}).get("channels") or {}).get("boundary_local_time")
+    return chan if contact_sum.is_contact_sum(chan) else None
+
+
+def walker_signals(pack, waveform, *, orientation, compartment, rho2=None):
     """``(w, ew, E)`` for an idealised waveform dict: pulses without width and/or finite lobes.
 
     The dict states ``pulse_shape`` (``"ideal"`` with ``pulses``, ``"square"`` with
@@ -439,8 +474,9 @@ def walker_signals(pack, waveform, *, orientation, compartment):
     record's ``notice``, and ``echo_s``. A pulse is ``{time_s, moment_rad_per_m}``. A sequence
     whose moments sum to zero reads the displacements from the anchor; an unbalanced one
     also needs the start instant (time zero) among the entries and the stored start
-    position, and is refused by name without them. Everything else (scanner, relaxation,
-    field, bands) is refused by name.
+    position, and is refused by name without them. ``rho2`` (m/s) is the relaxivity of the
+    walls from the start to the echo (:func:`wall_weight`). Everything else (scanner, T1 and
+    T2, field, bands) is refused by name.
     """
     if FEATURE not in pack.meta.get("requires", []):
         raise ValueError("position_integrals_missing: an idealised sequence reads the stored instants and "
@@ -514,7 +550,7 @@ def walker_signals(pack, waveform, *, orientation, compartment):
     w = np.asarray(pack.spin_weights, dtype=np.float64)
     if compartment is not None:
         w = np.where(_compartment_mask(pack, record, compartment), w, 0.0)
-    return w, w, np.exp(1j * phase[:, None])
+    return w, w if not rho2 else w * wall_weight(pack, waveform, rho2), np.exp(1j * phase[:, None])
 
 
 def phase_rounding(pack, waveform):
@@ -790,7 +826,18 @@ def scaled_view(pack, *, length, clock, diffusivity):
     meta = {**pack.meta, "walk_params": new_wp, "substrate": substrate,
             "compression": {**pack.meta["compression"],
                             "channels": {**pack.meta["compression"]["channels"], SOURCE: record}}}
-    return type(pack)(pack.arrays, meta, source=pack.source)
+    contact, arrays = _stored_contact(pack), pack.arrays
+    if contact is not None:
+        from . import contact_sum
+        # the two laws of the form: the clock of this view is length^2 over the ratio of the diffusivities
+        meta["compression"]["channels"]["boundary_local_time"] = contact_sum.scale_header(
+            copy.deepcopy(contact), length=length, diffusivity=length * length / clock)
+        arrays = contact_sum.scale_starts(dict(arrays), length)
+        envelope = copy.deepcopy(pack.meta.get("replay_envelope") or {})
+        if (envelope.get("tissue") or {}).get("rho2_over_D_max") is not None:
+            envelope["tissue"]["rho2_over_D_max"] = float(envelope["tissue"]["rho2_over_D_max"]) / length
+            meta["replay_envelope"] = envelope
+    return type(pack)(arrays, meta, source=pack.source)
 
 
 def prefix_view(pack, t):
@@ -822,6 +869,9 @@ def prefix_view(pack, t):
                          "(truncate_pack on whole windows, prefix_pack within a window, each with its own "
                          "certificate) — and a shorter duration is read from this pack as it is, with an echo "
                          "within the walk")
+    if _stored_contact(pack) is not None and float(cut) < walk_t * (1 - 1e-12):
+        raise ValueError("position_integrals_prefix: the contact beside the column is one running sum to the end of the walk and is not "
+                         "cut; read a shorter duration from this pack as it is, with an echo within the walk")
     keep = [e for e in entries if e["index"] == anchor_index or e["right"] <= cut]
     if len(keep) < 2:
         raise ValueError(f"position_integrals_prefix: the cut at {float(cut):g} s leaves no stored entry beside "
@@ -859,7 +909,7 @@ def walker_prefix(pack, start, stop):
         arrays = {}
         columns = {record["pool_at_start"], record["pool_at_instants"], record.get("start_position"), "spin_weights"}
         for name, value in pack.arrays.items():
-            if name.split("/")[-1] in columns:
+            if name.split("/")[-1] in columns or name.split("/")[-1].startswith(("blt_growth_e", "blt_start_e")):
                 arrays[name] = np.asarray(value)[start:stop]
     else:
         from .weighted_field import is_weighted_tensor

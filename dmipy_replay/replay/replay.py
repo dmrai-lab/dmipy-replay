@@ -56,7 +56,7 @@ from .planning import CONTINUOUS_BAND_CAP, PLAN_TOL, ReadPlan, planned, waveform
 from dmipy_analytic.constants import GAMMA
 
 from ..acquisition.rf import RFSchedule
-from ..spec.tissue import takes_tissue_dictionary
+from ..spec.tissue import takes_tissue_dictionary, Tissue
 from ..acquisition.scanner_sequence import Protocol, ScannerSequence, _gradient_profiles, collinearity_rtol
 
 __all__ = ["ReplayPack", "read_rpk", "compile_scheme", "replay_signal", "replay_coefficients", "surface_logweight"]
@@ -1551,6 +1551,11 @@ class ReplayPack:
                 raise ValueError(f"position_integral_estimator: an idealised sequence is read walker by walker along the "
                                  f"stated directions; estimator={estimator!r} with axial_diffusion={axial_diffusion!r} "
                                  "averages over orientations and needs the stored bands")
+            view = self._at_tissue(tissue) if isinstance(tissue, Tissue) else self
+            if view is not self:
+                return view.replay(waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
+                                   complex_signal=complex_signal, tol=tol, K=K, modes=modes, T2_b=T2_b, T1_b=T1_b,
+                                   delta_omega_b=delta_omega_b, estimator=estimator, axial_diffusion=axial_diffusion)
             w, ew, rows = self.walker_signals(
                 waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
                 K=K, modes=modes, T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b)
@@ -1558,11 +1563,16 @@ class ReplayPack:
             if total <= 0:
                 raise ValueError("position_integrals: the requested compartment has no walkers")
             signal = (ew[:, None] * rows).sum(axis=0) / total
-            source_plan = {"position_source": _integrals.SOURCE,
-                           "rounding_phase_max": _integrals.phase_rounding(self, waveform)}
-            carried = _integrals.exterior_step_error(self, compartment)
-            if carried is not None:
-                source_plan["exterior_step_error"] = carried
+            if _integrals.FEATURE in self.meta.get("requires", []):
+                source_plan = {"position_source": _integrals.SOURCE,
+                               "rounding_phase_max": _integrals.phase_rounding(self, waveform)}
+                carried = _integrals.exterior_step_error(self, compartment)
+                if carried is not None:
+                    source_plan["exterior_step_error"] = carried
+            else:
+                from . import window_ends
+                source_plan = window_ends.walker_signals(self, waveform, orientation=orientation, compartment=compartment,
+                                                         rho2=getattr(tissue, "rho2", None))[3]
             se = walker_estimate(w, ew, rows).se
             return planned(signal if complex_signal else np.abs(signal), source_plan, se=se,
                            unstored_phase_error=np.zeros(signal.shape))
@@ -1952,12 +1962,20 @@ class ReplayPack:
                                  b1_scale=None, off_resonance_T=None, tol=None, K=None, modes=None, T2_b=None,
                                  T1_b=None, delta_omega_b=None, axial_diffusion=False, _band_checked=False):
         if isinstance(waveform, dict) and "pulse_shape" in waveform:
-            if any(value is not None for value in (tissue, scanner, b1_scale, off_resonance_T, K, modes, T2_b, T1_b,
-                                                    delta_omega_b)):
-                raise ValueError("position_integrals: scanner, relaxation, field and band operations are unavailable; "
-                                 "surface relaxation would need the reserved local_time_instants column and a "
-                                 "magnetic field the reserved field_instants column")
-            return _integrals.walker_signals(self, waveform, orientation=orientation, compartment=compartment)
+            stated = [f.name for f in fields(tissue) if getattr(tissue, f.name) not in (None, 0.0)] if isinstance(tissue, Tissue) else None
+            if any(value is not None for value in (scanner, b1_scale, off_resonance_T, K, modes, T2_b, T1_b, delta_omega_b)) or (
+                    tissue is not None and (stated is None or not set(stated) <= {"rho2", "D"})):
+                raise ValueError("position_integrals: scanner, T1, T2, field and band operations are unavailable, and of a tissue only "
+                                 "the walls' rho2 and the diffusivity D are read, the wall from contact stored as a running sum "
+                                 "(the reserved column local_time_instants is not used); a magnetic field would need the "
+                                 "reserved field_instants column")
+            view = self._at_tissue(tissue)
+            read = dict(orientation=orientation, compartment=compartment, rho2=getattr(tissue, "rho2", None))
+            if _integrals.FEATURE not in self.meta.get("requires", []):
+                from . import window_ends
+                w, ew, E, _ = window_ends.walker_signals(view, waveform, **read)
+                return w, ew, E
+            return _integrals.walker_signals(view, waveform, **read)
         if _integrals.only(self.meta):
             raise ValueError("position_integral_lobe_shape: allowed shape is square; this pack stores no sine bands")
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
