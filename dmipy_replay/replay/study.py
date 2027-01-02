@@ -131,7 +131,7 @@ def walker_primitives(pack, acquisition, *, tol=None, K=None, modes=None, _band_
     :meth:`~dmipy_replay.replay.replay.ReplayPack.replay` reads; every mode when the pack states no envelope."""
     from dmipy_replay.replay import contact_sum as _contact_sum
     from dmipy_replay.replay.compression import relaxation_logweight_runs, window_event_t0
-    from dmipy_replay.replay.replay import _band_phase, _path_field_channels, _gated_contact, _has_aniso, _stored_channel
+    from dmipy_replay.replay.replay import _band_phase, _path_field_terms, _gated_contact, _has_aniso, _stored_channel
     acq = acquisition if isinstance(acquisition, Acquisition) else Acquisition(acquisition)
     from .weights.read import check_plain_permeability
     check_plain_permeability(pack)
@@ -199,9 +199,7 @@ def walker_primitives(pack, acquisition, *, tol=None, K=None, modes=None, _band_
     if pm is not None and P["M_use"] == 0:                      # a plan that reads no mode: the field scalars exist and are zero
         field_iso, field_aniso = np.zeros(n_w), np.zeros(n_w)
     elif pm is not None:
-        from dmipy_replay.replay.field import field_terms
-        Psi, names = _path_field_channels(P, acq.waveform)       # the one read of C3, windows summed
-        field_iso, aniso = field_terms(Psi, P["b0_dir"])
+        field_iso, aniso, names = _path_field_terms(P, acq.waveform)       # the one read of C3, windows summed
         field_aniso = aniso if _has_aniso(ch.get("susceptibility_grid"), names) else np.zeros(n_w)
     from dmipy_replay.acquisition.epg import pathway_weight
     return Primitives(w=P["w"], phi=phi, field_iso=field_iso, field_aniso=field_aniso, exposure_t2=exposure_t2, exposure_t1=exposure_t1, has_bound=bcol is not None,

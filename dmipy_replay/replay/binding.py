@@ -396,6 +396,11 @@ def binding_rf_accuracy(rf, times, dt, *, relaxation, initial_mz, longitudinal, 
             raise ValueError("binding_rf_error_unresolved: the pulse error requires a finer raster")
 
 
+#: walkers taken through the pulses together: every step of a pulse is one call for all of them, whatever their number. Where pulses overlap each walker has a
+#: line of time of its own, which costs memory
+_WALKERS_TOGETHER, _WALKERS_OVERLAPPING = 4096, 128
+
+
 def read_binding_bloch(events, times, rf, dt, *, T1_free, T2_free, T1_bound, T2_bound,
                        initial_mz, longitudinal, rf_step_s, walker_block_size):
     """Share the two homogeneous pulse maps and split the raster only at exchange events."""
@@ -403,7 +408,7 @@ def read_binding_bloch(events, times, rf, dt, *, T1_free, T2_free, T1_bound, T2_
     n_walkers = events.n_walkers
     if n_walkers == 0:
         raise ValueError("binding_record_invalid: the pack has no walkers")
-    if not isinstance(walker_block_size, (int, np.integer)) or walker_block_size <= 0:
+    if walker_block_size is not None and (not isinstance(walker_block_size, (int, np.integer)) or walker_block_size <= 0):
         raise ValueError("binding_block_size_invalid: walker_block_size must be a positive integer")
     from ..acquisition.rf import RFSchedule, _LONGITUDINAL_PREPARATIONS
     rf = RFSchedule(rf)
@@ -435,7 +440,7 @@ def read_binding_bloch(events, times, rf, dt, *, T1_free, T2_free, T1_bound, T2_
     if overlap:
         propagate = partial(_binding_overlapping_block, times=times, rf=rf, dt=dt, step=step,
                             rates=rates, recover=recover, initial_mz=initial_mz)
-        return _binding_blocks(events, times, walker_block_size, propagate)
+        return _binding_blocks(events, times, walker_block_size or _WALKERS_OVERLAPPING, propagate)
     hard: dict[float, list[tuple[float, float]]] = {}
     pulses: dict[tuple[float, float], tuple] = {}
     boundaries = set(times)
@@ -453,7 +458,7 @@ def read_binding_bloch(events, times, rf, dt, *, T1_free, T2_free, T1_bound, T2_
 
     propagate = partial(_binding_block, times=times, intervals=sorted(boundaries), pulses=pulses,
                         hard=hard, rates=rates, recover=recover, initial_mz=initial_mz)
-    return _binding_blocks(events, times, walker_block_size, propagate)
+    return _binding_blocks(events, times, walker_block_size or _WALKERS_TOGETHER, propagate)
 
 
 def _binding_blocks(events, times, block_size, propagate):
