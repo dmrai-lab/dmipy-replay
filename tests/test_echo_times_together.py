@@ -130,3 +130,33 @@ def test_the_rounding_of_the_contact_is_found_once_and_for_each_diffusivity():
         np.testing.assert_array_equal(one.plain, other.plain)
         assert (one.taken[0] > 0).any()
     assert unpacked_by(lambda: rounding(used, 0.7 * length, D)) == 0
+    answers = []
+    for rho2 in (1e-6, 4e-6, 2e-6, 1e-6):                                       # wall after wall on one pack, each as on a pack just opened
+        answers.append(used.replay(echo(0.9 * length, True), tissue=dr.Tissue(rho2=rho2), tol=None)[0])
+        assert answers[-1] == load("cylinder").replay(echo(0.9 * length, True), tissue=dr.Tissue(rho2=rho2), tol=None)[0]
+    assert answers[0] == answers[3] and len(set(answers)) == 3
+
+
+def test_nothing_held_outlives_a_change_of_tissue_scanner_pose_pool_or_view():
+    """One pack is asked setting after setting, back and forth; each answer is that of a pack just opened."""
+    used, D = load("field"), load("field").diffusivity
+    start = dict(tissue=dict(chi_iso=7e-8, chi_aniso=-3e-8, rho2=2e3 * D), scanner=3.0, orientation=None, compartment=None)
+    changes = [{}, dict(tissue=dict(chi_iso=-4e-8, chi_aniso=-3e-8, rho2=2e3 * D)), dict(tissue=dict(chi_iso=7e-8, chi_aniso=-9e-8, rho2=2e3 * D)),
+               dict(tissue=dict(chi_iso=7e-8, chi_aniso=-3e-8, rho2=7e3 * D)), dict(scanner=7.0), dict(orientation=TILTED), dict(orientation=TILTED.T), dict(compartment=1), {}]
+    views = {"itself": lambda pack: pack, "another diffusivity": lambda pack: pack.at_diffusivity(1.7 * D), "another size": lambda pack: pack.at_length_scale(1.3),
+             "some walkers": lambda pack: pack.walkers(10, 90)}
+    answers = {}
+    for turn in range(2):
+        for name, view in views.items():
+            seen = view(used)
+            for number, change in enumerate(changes):
+                setting = {**start, **change}
+                setting["tissue"] = dr.Tissue(**{key: value * (1.7 if key == "rho2" and name == "another diffusivity" else 1.0) for key, value in setting["tissue"].items()})
+                for share, refocused in ((0.35, False), (0.9, True)):
+                    sequence = echo(share * seen.T_window, refocused, 0.002)
+                    answer = seen.replay(sequence, complex_signal=True, tol=None, **setting)[0]
+                    if turn == 0:
+                        answers[name, number, share] = view(load("field")).replay(sequence, complex_signal=True, tol=None, **setting)[0]
+                    assert answer == pytest.approx(answers[name, number, share], rel=1e-12, abs=1e-15), (name, number, share)
+    distinct = {complex(np.round(value, 9)) for (name, number, share), value in answers.items() if share == 0.35 and number < len(changes) - 1}
+    assert len(distinct) == len(views) * (len(changes) - 1)                     # every change is one that shows

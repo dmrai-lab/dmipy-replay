@@ -429,11 +429,10 @@ def test_plain_pack_matches_main_reader():
     gradient_signal = pack.replay(gradient, complex_signal=True, tol=None)
     field_signal = pack.replay(field, tissue=dr.Tissue(chi_iso=7e-7, chi_aniso=-3e-7), scanner=7.0,
                                complex_signal=True, tol=None)
-    # Allow for the measured 1–2 ULP variation from contraction order.
+    # The order of the sums may move the last digits of a number of size one. An imaginary part of 1e-11 beside it has no digits of its own.
     for name, actual in (("gradient_signal", gradient_signal), ("field_signal", field_signal)):
-        expected = np.asarray(golden[name])
-        np.testing.assert_array_max_ulp(actual.real, expected[:, 0], maxulp=4)
-        np.testing.assert_array_max_ulp(actual.imag, expected[:, 1], maxulp=4)
+        expected = np.asarray(golden[name]) @ (1, 1j)
+        np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-15)
 
 
 def test_a_pack_with_neither_feature_reads_as_it_did():
