@@ -7,6 +7,7 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `pack.replay_as_it_comes(sequence, error=...)` answers from the first molecules on: each answer is the signal of all molecules read so far with its standard error, the megabytes and the seconds. Of a file on the Hub opened by reference the next portion is fetched meanwhile, and no more than the error asked for needs. Where the portions of a walk differ by more than chance it says so and reads to the end.
 - `ScannerSequence.stack(sequences)` puts sequences of one timing together, what `select` takes apart; what does not belong together is refused by name.
 - A pack asked for waveforms one at a time, or for one waveform at many tissues or fields, says so once, with the call that asks for all (`OneAtATime`). With `DMIPY_REPLAY_TALLY=1`, or a file's name, each pack's calls, waveforms, seconds and bytes unpacked are written when the program ends, one line of JSON a pack.
 - `walker_signals` takes a `Protocol`, sequences of several echo times: one weight and one signal for every walker and measurement.
@@ -34,6 +35,7 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- A `.rpk` on the Hub opened by reference (`ReplayPack.open`) may state its limits per axis and may be stored with zstd, as all recent walks do and are; both were refused. Its reads are held to those limits as in memory, before a byte of the walk is fetched. Byte ranges are asked for side by side.
 - A `Protocol` goes through the walk once for all its echo times. What the gate does not change is held from call to call: the field, put together for the direction asked while it is unpacked, and the rounding of the contact. On a walk of 22,000 molecules with a field and a wall: the first read 6 s where it took 11 to 14, 172 MB held where it was 761; fifty echo times 0.9 s.
 - What a pack unpacks is held beyond 1 GiB while as much memory as all packs hold together stays free, the limit of a container or a job counted. Where a walk does not fit, the pack says so once (`UnpackedAgain`); until now it was unpacked at every call in silence.
 - A field unpacked whole is found again by a read of its first modes in a walk joined from pieces; such a walk was unpacked twice.

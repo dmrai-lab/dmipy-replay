@@ -19,6 +19,8 @@ fetched stays held, so a later acquisition fetches only the ranges it adds.
 """
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import numpy as np
 
@@ -34,6 +36,9 @@ from ..spec.tissue import takes_tissue_dictionary
 
 from .weights.pack import check_column_declaration, has_seeded_column, is_column_tensor
 
+
+#: requests to the Hub at the same time
+_CONNECTIONS = 8
 
 _POS_RANGE = re.compile(r"pos_[xyz]_b(\d+)(?:u\d+)?$")
 _MODE_RANGE = re.compile(r"susc_path_dct_b(\d+)(?:u\d+)?$")
@@ -96,7 +101,7 @@ class RemotePack:
         self.meta = loads_header((header.pop("__metadata__", None) or {}).get("rpk") or "{}")
         from .features import refuse_unsupported_features
         from .header_columns import references, resolve
-        from .replay import _admit_fidelity, _refuse_predating, refuse_class_route
+        from .replay import _admit_fidelity, _refuse_predating
 
         columns = references(self.meta, header)
         self._table = header
@@ -113,7 +118,6 @@ class RemotePack:
         check_escape_requirement(self.meta, header, unsupported_route=uri)
         _refuse_predating(self.meta, uri, tensors=list(header))
         self.meta = _admit_fidelity(self.meta, uri, allow_uncertified=allow_uncertified)
-        refuse_class_route(self.meta, "remote")
         check_column_declaration(self.meta, header)
         self._reference = None
         self._rung_tables = {}
@@ -146,13 +150,13 @@ class RemotePack:
             if not m:
                 continue
             r, n_ch, width = _codec._range_entry(self.meta, m["base"], int(m["i"]))
-            if r.get("codec") != _codec.CODEC or int(r["bits"]) != int(m["bits"]):
-                raise ValueError(f"tensor {name!r} is not the {_codec.CODEC} range the metadata declares ({r})")
+            if r.get("codec") not in _codec.CODECS or int(r["bits"]) != int(m["bits"]):
+                raise ValueError(f"tensor {name!r} is not the coded range the metadata declares ({r})")
             if f"{name}_chunks" not in header:
                 raise ValueError(f"tensor {name!r} has no chunk table {name + '_chunks'!r}")
             from .compression import range_name
             fixed = m["prefix"] + range_name(m["base"], int(m["i"]), int(m["bits"]))
-            out[fixed] = dict(stream=name, chunks=f"{name}_chunks", bits=int(m["bits"]), chunk_walkers=int(r["chunk_walkers"]),
+            out[fixed] = dict(stream=name, chunks=f"{name}_chunks", bits=int(m["bits"]), codec=r["codec"], chunk_walkers=int(r["chunk_walkers"]),
                               tail=(n_ch, width) if m["base"] == "susc_path_dct" else (width,))
         return out
 
@@ -179,7 +183,7 @@ class RemotePack:
         blob = self._range(s, s + end - 1) if end else b""
         self.bytes_fetched += end
         return _codec.CodecRange(np.frombuffer(blob, np.uint8), chunks, bits=c["bits"], chunk_walkers=c["chunk_walkers"],
-                                 n_walkers=n_w, tail=c["tail"], n_held=n)
+                                 n_walkers=n_w, tail=c["tail"], n_held=n, codec=c["codec"])
 
     # ---- what the file holds
     overrides: list = []        # what the last read given a tissue DICTIONARY overrode, as ``ReplayPack.overrides``
@@ -269,7 +273,11 @@ class RemotePack:
     def _blob(self, ranges):
         """The bytes of ``ranges`` (inclusive ``(start, end)`` pairs), adjacent ranges coalesced into one request each."""
         merged = _coalesce(ranges)
-        got = {r: self._range(r[0], r[1]) for r in merged}
+        if len(merged) > 1:                                          # side by side: the waiting for each would cost more than its bytes
+            with ThreadPoolExecutor(min(_CONNECTIONS, len(merged))) as several:
+                got = dict(zip(merged, several.map(lambda r: self._range(*r), merged), strict=True))
+        else:
+            got = {r: self._range(*r) for r in merged}
         self.bytes_fetched += sum(e - s + 1 for s, e in merged)
         return merged, got
 
@@ -327,8 +335,15 @@ class RemotePack:
         key = (K_read, M_read, bool(contact), bool(field))
         self._views.clear()                                      # a wider view supersedes the narrower ones (and their decoded bands)
         self._fetch(names)
-        arrays = {n: self._held[n] for n in names}
+        pack = self._pack_of({n: self._held[n] for n in names}, K_read, M_read, contact)
+        self._views[key] = pack
+        return pack
+
+    def _pack_of(self, arrays, K_read, M_read, contact, walkers=None):
+        """The pack of these tensors, its metadata those of the bands, modes and channels they hold, and of the ``walkers`` where these are not all."""
         meta = loads_header(json.dumps(self.meta))
+        if walkers is not None:
+            meta["walk_params"]["n_walkers"] = walkers
         cx = meta["compression"]
         cx["K"] = K_read
         if cx.get("container"):
@@ -355,13 +370,10 @@ class RemotePack:
             cx["channels"].pop("boundary_local_time", None)
         pack = ReplayPack(arrays, meta, source=self.uri)
         pack._reference_loader = self._reference_loader
-        self._views[key] = pack
         return pack
 
     def _replay_view(self, waveform, plan, *, contact, field):
         """Fetch ranges covering the stored-band check and the .rpk contraction's requested count."""
-        from dataclasses import replace
-
         if plan.K < self.K:
             needed = self._skeleton._check_band(waveform)
             if needed > plan.K:
@@ -431,6 +443,77 @@ class RemotePack:
         if view.K != self.K:
             phase_error = self._skeleton._at_tissue(tissue)._unstored_phase_error(waveform)
         return planned(S, plan, estimator=S.estimator, se=S.se, unstored_phase_error=phase_error)
+
+    @takes_tissue_dictionary
+    def replay_as_it_comes(self, waveform, *, error=None, tissue=None, scanner=None, orientation=None, compartment=None, complex_signal=False,
+                           tol=None, K=None, modes=None, estimator="auto", axial_diffusion=False):
+        """:meth:`ReplayPack.replay_as_it_comes` of a file on the Hub: the molecules are fetched portion by portion, the next while the last is being read, and no more of them
+        than the ``error`` asked for needs. ``so_far`` states the bytes fetched, and what could be checked: a file read in part is pinned to its commit, and its header and its
+        tables are read whole, but the digest of the file needs every byte of it (:meth:`load` checks that)."""
+        from . import as_it_comes
+        from .compression import _per_walker
+
+        as_it_comes.refuse_weighted(self.meta, self._table)
+        if compartment is not None:
+            from .columnar import refuse_per_pool_read
+            refuse_per_pool_read(self.meta)
+        waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
+        asked = dict(tissue=tissue, scanner=scanner, orientation=orientation)
+        plans = [self._skeleton._plan_for_read(one, **asked, tol=tol, K=K, modes=modes) for one in (waveform if isinstance(waveform, tuple) else (waveform,))]
+        plan = max(plans, key=lambda one: one.K)
+        plan = replace(plan, modes=max(one.modes for one in plans))
+        contact = tissue is not None and (getattr(tissue, "rho2", None) is not None or getattr(tissue, "rho1", None) is not None)
+        field = plan.modes_stored > 0 and self._field_active(tissue, scanner)
+        if plan.K < self.K:
+            plan = replace(plan, K=max([plan.K, *(self._skeleton._check_band(one) for one in (waveform if isinstance(waveform, tuple) else (waveform,)))]))
+        names, K_read, M_read = self._select(plan, contact, field)
+        portion = {self._coded[n]["chunk_walkers"] for n in names if n in self._coded} or {as_it_comes.PORTION}
+        rows = as_it_comes.edges(self.n_walkers, max(portion))                   # chunks are powers of two: every stream begins one there
+        tables = [n for n in names if not _per_walker(n, self._table) or n.endswith("_events_offsets")] + [self._coded[n]["chunks"] for n in names if n in self._coded]
+
+        def fetched(number):
+            self._fetch(tables)
+            start, stop = rows[number]
+            pack = self._pack_of(self._portion(names, start, stop), K_read, M_read, contact, walkers=stop - start)
+            where = f"commit {self.pinned.sha}" if self.pinned else f"{self.url} at {self.revision}"
+            return pack, stop - start, self.bytes_fetched, f"{where}, its header and tables; not the digest of the whole file"
+        read = dict(asked, estimator=estimator, axial_diffusion=axial_diffusion, K=plan.K, modes=plan.modes if field else None)
+        return as_it_comes.answers(as_it_comes.ahead(fetched, len(rows)), self.n_walkers, waveform, error=error, complex_signal=complex_signal, compartment=compartment, read=read)
+
+    def _portion(self, names, start, stop):
+        """The rows ``start .. stop - 1`` of the tensors ``names`` and the tables among them, whose chunk tables and event offsets are held; ``start`` begins a chunk."""
+        from .compression import _per_walker
+
+        spans, arrays = {}, {}
+        for n in names:
+            base = n.split("/")[-1]
+            if n in self._coded:
+                c = self._coded[n]
+                chunks = np.asarray(self._held[c["chunks"]], np.int64)[start // c["chunk_walkers"]:-(-stop // c["chunk_walkers"]) + 1]
+                spans[n] = self._bytes_of(c["stream"])[0] + np.array([chunks[0], chunks[-1]])
+            elif not _per_walker(n, self._table):
+                arrays[n] = self._held[n]
+            elif base.endswith("_events_offsets"):
+                offsets = np.asarray(self._held[n][start:stop + 1], np.int64)
+                arrays[n] = offsets - offsets[0]
+            else:
+                shape, first, last = self._table[n]["shape"], start, stop
+                if base.endswith(("_events_t", "_events_label")):
+                    first, last = (int(self._held[n[:-len(base)] + base.rsplit("_events_", 1)[0] + "_events_offsets"][at]) for at in (start, stop))
+                row = int(np.prod(shape[1:], dtype=np.int64)) * _NP[self._table[n]["dtype"]].itemsize
+                spans[n] = self._bytes_of(n)[0] + row * np.array([first, last])
+        merged, got = self._blob([(int(a), int(b) - 1) for a, b in spans.values() if b > a])
+        for n, (a, b) in spans.items():
+            at = next((r for r in merged if r[0] <= a and b - 1 <= r[1]), None) if b > a else None
+            blob = got[at][a - at[0]:b - at[0]] if at is not None else b""
+            if n in self._coded:
+                c = self._coded[n]
+                chunks = np.asarray(self._held[c["chunks"]], np.int64)[start // c["chunk_walkers"]:-(-stop // c["chunk_walkers"]) + 1]
+                arrays[n] = _codec.CodecRange(np.frombuffer(blob, np.uint8), chunks - chunks[0], bits=c["bits"], chunk_walkers=c["chunk_walkers"],
+                                              n_walkers=stop - start, tail=c["tail"], codec=c["codec"])
+            else:
+                arrays[n] = np.frombuffer(blob, _NP[self._table[n]["dtype"]]).reshape(-1, *self._table[n]["shape"][1:])
+        return arrays
 
     # ---- the weight column
     def _reference_loader(self):
