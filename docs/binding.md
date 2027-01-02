@@ -52,6 +52,9 @@ reads 0.0005 low in the early pulses of a train, and 0.0103 low with the cut.
 The error that is left grows with the waver: 0.0038 at 0.11 of a step, 0.0084 at
 0.37.
 
+Binding is read from contact stored as sine bands; contact stored as a
+running sum (`contact_sum`) is refused, `binding_contact_absent`.
+
 The contact bands resolve a read from three band times after the start or
 after the last RF pulse. The result flags earlier samples and reports an early
 cohort error where measured. `contact_band_offset` gives the reference offset

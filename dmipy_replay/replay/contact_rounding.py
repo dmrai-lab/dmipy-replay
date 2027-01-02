@@ -149,12 +149,23 @@ def _shared(first, second):
     return sum(at[t] * fall for t, fall in zip(np.round(second[0], 15).tolist(), second[1].tolist()) if t in at)
 
 
+def walk_step(walk_params):
+    """The step (s) a walk's contact was counted at, 0 where it was counted exactly between steps, None where the header states none."""
+    block = walk_params.get("block") or {}
+    if walk_params.get("contact") == "exact":
+        return 0.0
+    if "h" not in block:
+        return None
+    return float(block["h"]) / 2 ** int(block["m"]) if "m" in block else float(block["h"])
+
+
 def of_acquisition(windows, chan, gate_wf, n_w, D, walk_params):
     """The :class:`ContactRounding` of an acquisition, or None where the contact is not stored as sine bands or the walk states no step."""
-    block = walk_params.get("block") or {}
-    if D is None or "h" not in block:
+    from . import contact_sum
+
+    step = walk_step(walk_params)
+    if contact_sum.is_contact_sum(chan) or D is None or step is None:
         return None
-    step = 0.0 if walk_params.get("contact") == "exact" else float(block["h"]) / 2 ** int(block["m"]) if "m" in block else float(block["h"])
     chi, active, dt = gate_wf
     found = ContactRounding(n_w, D, step)
     for seg, t0, T in windows:
@@ -169,10 +180,11 @@ _TO_A_DOUBLING, _DOUBLINGS_BELOW = 12, 10
 def stated_over_walks(pack, *, moments=24):
     """``error(rho_over_D)``: the largest error stated for reads from the start of the walk to any of ``moments`` ends, with nothing taken out; or None where the
     contact is not stored as sine bands. Half of the ends are spread evenly over the walk and half towards its start."""
+    from . import contact_sum
     from .replay import _gated_contact
 
     chan = ((pack.meta.get("compression") or {}).get("channels") or {}).get("boundary_local_time")
-    if chan is None or not pack.has_surface:
+    if chan is None or contact_sum.is_contact_sum(chan) or not pack.has_surface:
         return None
     windows, w = list(pack._windows()), np.asarray(pack.spin_weights, np.float64)
     duration, D = windows[-1][1] + windows[-1][2], pack.diffusivity
