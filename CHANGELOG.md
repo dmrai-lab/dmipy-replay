@@ -7,6 +7,9 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `ScannerSequence.stack(sequences)` puts sequences of one timing together, what `select` takes apart; what does not belong together is refused by name.
+- A pack asked for waveforms one at a time, or for one waveform at many tissues or fields, says so once, with the call that asks for all (`OneAtATime`). With `DMIPY_REPLAY_TALLY=1`, or a file's name, each pack's calls, waveforms, seconds and bytes unpacked are written when the program ends, one line of JSON a pack.
+- `walker_signals` takes a `Protocol`, sequences of several echo times: one weight and one signal for every walker and measurement.
 - Idealised pulses and a wall that takes signal are read together where the walk holds both exactly: `tissue=Tissue(rho2=...)` beside an idealised waveform. In an ordinary pack that is the start of the walk and the ends of its stored windows; in a pack that stores places and contact at listed instants, those. Any other instant is refused and the nearest is named. What the walk's own step may cost at the wall is stated. Without a wall every read keeps its bits.
 - A file whose contact limit is nought may say why (`provenance.wall_contact`); every read of a wall, of binding and of a wall's limit then gives that sentence, `wall_contact_not_kept`.
 - Wall contact stored as a running sum (`contact_sum`) is read: the contact in whole units at stated instants, one sum for each face of a wall, each read at its own diffusivity. It serves closed walls: single pores and closed cells. Surface relaxivity is read from it in `replay`, `replay_bloch`, studies, views at another size or diffusivity, and by address. A wall stronger than the file promises, a gate that changes between two instants where the straight line between them does not hold, and two relaxivities asked of faces stored as one are refused by name. Files with the older sine bands read as before, bit for bit. The binding read takes sine bands only.
@@ -31,6 +34,10 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- A `Protocol` goes through the walk once for all its echo times. What the gate does not change is held from call to call: the field, put together for the direction asked while it is unpacked, and the rounding of the contact. On a walk of 22,000 molecules with a field and a wall: the first read 6 s where it took 11 to 14, 172 MB held where it was 761; fifty echo times 0.9 s.
+- What a pack unpacks is held beyond 1 GiB while as much memory as all packs hold together stays free, the limit of a container or a job counted. Where a walk does not fit, the pack says so once (`UnpackedAgain`); until now it was unpacked at every call in silence.
+- A field unpacked whole is found again by a read of its first modes in a walk joined from pieces; such a walk was unpacked twice.
+- The binding read finds the instant of a crossing from a small transform and one cell of the curve, and takes 4,096 molecules through a train of pulses together: a draw of 1,000 molecules through 30 pulses, eight windows of 476 bands, 10 s where it took 32 to 36.
 - A read with a wall that takes signal says what the storage of the contact may cost it, `plan.contact_error`, and takes the foretold brightening by the rounding out where that leaves less than it takes, `plan.contact_taken_out`. On a walk whose contact is stored in 3 bits, a wall of `rho r / D` 2.6 reads within 0.001 of the exact series where it was 0.033 too bright. Reads whose contact is stored deep enough keep their bits. A wall at which the statement would be as large as the signal is refused by name, `contact_rounding_too_coarse`.
 - `pack.limits` gives, limit by limit, what the file carries, at which error, and what it was ordered for; `"not stated"` where the header is silent.
 - The binding read unpacks a walker's contact only in the windows where its next binding falls, which the exact ends of the windows tell, and keeps its work memory from walker to walker. On a walk of eight windows of 476 bands a draw takes a third of the time; no number moves.

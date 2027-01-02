@@ -133,6 +133,7 @@ def test_a_walk_that_does_not_fit_says_so_when_it_is_unpacked_again(pack, monkey
 
 def test_the_machine_decides_how_much_is_held(pack, monkeypatch):
     monkeypatch.setattr(decoded, "DECODE_BUDGET_BYTES", 1000)
+    monkeypatch.setattr(decoded, "_caches", type(decoded._caches)())            # a pack of another test may live on
     sequence = pairs(1)
     monkeypatch.setattr(decoded, "free_memory", lambda: 10**9)
     pack.replay(sequence)
@@ -150,6 +151,31 @@ def test_the_machine_decides_how_much_is_held(pack, monkeypatch):
     assert pack.decoded_bytes == held and pack.decode_budget == 10 * held
     pack.decode_budget = None
     assert pack.decode_budget == 1000
+
+
+def test_many_packs_share_what_the_machine_has_free(monkeypatch):
+    """A machine of ten packs' worth of memory and no more: it is never more than half full, and what a closed pack held is free again."""
+    monkeypatch.setattr(decoded, "DECODE_BUDGET_BYTES", 1000)
+    monkeypatch.setattr(decoded, "_caches", type(decoded._caches)())
+    sequence, packs = pairs(1), []
+
+    def taken():
+        return sum(cache.nbytes for cache in decoded._caches)
+    monkeypatch.setattr(decoded, "free_memory", lambda: 10**12)
+    first = dr.read_rpk(DATA / "cylinder.rpk", allow_uncertified=True)
+    first.replay(sequence)
+    size = taken()
+    monkeypatch.setattr(decoded, "free_memory", lambda: 10 * size - taken())
+    for _ in range(12):
+        packs.append(dr.read_rpk(DATA / "cylinder.rpk", allow_uncertified=True))
+        packs[-1].replay(sequence)
+    # what is being held is in memory before it is counted: here it is not, so one pack less than half would do
+    assert 4 * size <= taken() <= 5 * size
+    assert packs[0].decoded_bytes == size and packs[-1].decoded_bytes < size and packs[-1].decode_budget <= size
+    del packs[:2]
+    late = dr.read_rpk(DATA / "cylinder.rpk", allow_uncertified=True)
+    late.replay(sequence)
+    assert late.decoded_bytes == size
 
 
 def test_the_first_part_of_a_longer_read_is_not_counted_as_unpacked_twice():

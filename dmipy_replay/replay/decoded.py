@@ -17,6 +17,7 @@ reader that bypasses it computes the same numbers.
 """
 import threading
 import warnings
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -24,8 +25,11 @@ import numpy as np
 from .asked import outside
 
 #: Bytes of decoded arrays one pack holds on any machine: 1 GiB, four decoded float64 copies of 40,000 walkers at K = 256 and three axes.
-#: Beyond them it holds what it needs while as much memory again stays free (:attr:`DecodedCache.budget`).
+#: Beyond them it holds what it needs while as much memory as all packs hold together stays free (:attr:`DecodedCache.budget`).
 DECODE_BUDGET_BYTES = 1 << 30
+
+#: every pack's cache, while the pack lives
+_caches: weakref.WeakSet = weakref.WeakSet()
 
 #: bytes unpacked by this process, and those of them that were unpacked for the first time
 unpacked = {"all": 0, "first": 0}
@@ -73,8 +77,8 @@ class DecodedCache:
     tensor is replaced (a different object under the same name) reads a different key. An in-place write into a stored
     tensor is not detected: stored tensors are not written after a pack is built.
 
-    **Budget.** With ``budget=None`` the machine decides: :data:`DECODE_BUDGET_BYTES` are held in any case, and more while as much memory as is held stays
-    free (:func:`free_memory`). A number is the limit itself. An array is stored only when it fits beside what the cache already holds; one that
+    **Budget.** With ``budget=None`` the machine decides: :data:`DECODE_BUDGET_BYTES` are held in any case, and more while as much memory as all packs of the
+    process hold together stays free (:func:`free_memory`). What a pack held goes when the pack does. A number is the limit itself. An array is stored only when it fits beside what the cache already holds; one that
     does not is returned and decoded again on the next call exactly as without a cache, which is said once (:class:`UnpackedAgain`), and so is one that is a view of
     a stored tensor (nothing was decoded, and the stored tensor is never frozen). Nothing is evicted: the
     first selections to fit stay until :meth:`clear`. Stored arrays are read-only, so a caller cannot change what
@@ -86,6 +90,7 @@ class DecodedCache:
         self._made: dict = {}                                 # how far each selection was ever decoded
         self._left_out: set = set()                           # the selections that did not fit
         self._said = False
+        _caches.add(self)
         self._entries = {}
         self._prefixes = {}
         self._turns: dict = {}                                # the variants of a selection asked for last
@@ -113,14 +118,18 @@ class DecodedCache:
         if self.budget is not None:
             return self.budget
         free = free_memory()
-        return DECODE_BUDGET_BYTES if free is None else max(DECODE_BUDGET_BYTES, (free + self._bytes) // 2)
+        return DECODE_BUDGET_BYTES if free is None else max(DECODE_BUDGET_BYTES, (free + self._bytes - self._others()) // 2)
+
+    def _others(self):
+        """The bytes the other packs of this process hold."""
+        return sum(cache.nbytes for cache in list(_caches) if cache is not self)
 
     def _fits(self, total):
-        """Whether ``total`` bytes, all of them in memory already, may be held: as much again must be free."""
+        """Whether ``total`` bytes, all of them in memory already, may be held: with what the other packs hold, as much again must be free."""
         if self.budget is not None or total <= DECODE_BUDGET_BYTES:
             return self.budget is None or total <= self.budget
         free = free_memory()
-        return free is not None and total <= free
+        return free is not None and total + self._others() <= free
 
     def _count(self, key, nbytes, lo=0, hi=1):
         """Count ``nbytes`` just decoded, the entries ``lo .. hi - 1`` of a selection, and say so once when a selection that did not fit is decoded again."""

@@ -145,7 +145,7 @@ out slightly too high, always in the same direction. On a pack of 122,880 walker
 
 A prefix read is bit for bit the full decode cut at
 the same depth, and each tensor selection is decoded once per pack and held
-(`pack.decode_budget`, `pack.release_decoded()`): up to 1 GiB, and more while as much memory again stays free. A walk
+(`pack.decode_budget`, `pack.release_decoded()`): up to 1 GiB, and more while as much memory as all packs hold together stays free. A walk
 that does not fit is unpacked at every call, and the pack says so once.
 
 **Ask for all waveforms in one call.** `Protocol(sequences)` holds sequences of several echo times and goes through the

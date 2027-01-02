@@ -693,7 +693,7 @@ class ReplayPack:
     @property
     def decode_budget(self):
         """Bytes of decoded arrays this pack may hold, settable (``None`` gives the choice back to the machine). Unless set:
-        :data:`~dmipy_replay.replay.decoded.DECODE_BUDGET_BYTES` (1 GiB), and more while as much memory as is held stays free. The readers (:func:`~dmipy_replay.replay.compression.read_position_coeffs`,
+        :data:`~dmipy_replay.replay.decoded.DECODE_BUDGET_BYTES` (1 GiB), and more while as much memory as all packs hold together stays free. The readers (:func:`~dmipy_replay.replay.compression.read_position_coeffs`,
         dmipy-sim's ``replay.bank.susc_path_coeffs``, :func:`~dmipy_replay.replay.compression.bridge_bands`,
         :func:`~dmipy_replay.replay.compression.occupancy_events`) decode each selection of the pack's stored tensors once
         and every later call of :meth:`replay`, :meth:`walker_signals`, :meth:`walker_phases` and the rest reads the
