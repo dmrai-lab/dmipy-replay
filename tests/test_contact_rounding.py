@@ -315,3 +315,85 @@ def test_the_search_ends_at_the_first_failure():
     assert cr._first_failure(stated, 0.05, 1e-3) == pytest.approx(7.0, rel=1e-5)
     assert cr._first_failure(lambda x: 1e-3 * x, 0.05, 1e-3) == pytest.approx(50.0, rel=1e-5)
     assert cr._first_failure(lambda x: 1.0, 0.05, 1e-3) == 0.0
+
+
+def test_the_step_of_a_walk_from_its_squared_contact():
+    """One step of our two lengths from an even start before a flat wall, by quadrature: the mean squared contact over the mean, and what the wall takes from the squared displacement."""
+    h, lengths = 0.3, ((0.7826711399286463, 0.8162277660168379), (1.6494724065761532, 0.18377223398316214))
+    contact = squared = taken = 0.0
+    nodes, weights = np.polynomial.legendre.leggauss(40)
+    for length, chance in lengths:
+        for c, wc in zip((nodes + 1) / 2, weights / 4):                            # the share of the step towards the wall: even from -1 to 1, and half of them go there
+            u = length * h * c
+            z, wz = u * (nodes + 1) / 2, u * weights / 2
+            contact += chance * wc * (wz * 2 * (u - z)).sum()
+            squared += chance * wc * (wz * (2 * (u - z)) ** 2).sum()
+            taken += chance * wc * (wz * (u ** 2 - (u - 2 * z) ** 2)).sum()
+    assert squared / contact == pytest.approx(cr.STEP_CUBED * h, rel=1e-4)
+    assert contact == pytest.approx(h ** 2 / 6, rel=1e-4)                          # D dt, for a surface of one over a volume of one
+    assert taken == pytest.approx(cr.STEP_CUBED / 4 * h * h ** 2 / 3, rel=1e-4)
+
+
+def header(steps, blocks=50, duration=0.1, D=2e-9, rate=3e-3, n=40000):
+    """The header of a walk of ``steps`` steps in all between walls that only reflect, its two sums without noise."""
+    squared = cr.STEP_CUBED * np.sqrt(6 * D * duration / steps) * rate * duration
+    return {"block": {"h": duration / blocks, "m": 3}, "T_max": duration, "n_walkers": n, "qv": {"local_time": squared, "positions": [2 * D * duration - squared / 2, 2 * D * duration, 2 * D * duration]}}
+
+
+def test_the_step_is_believed_where_the_two_sums_agree():
+    rate, D, block = 3e-3, 2e-9, 0.1 / 50
+    for steps in (50, 100, 150, 200, 1000, 12345):
+        assert cr.walk_step(header(steps), rate, D) == (pytest.approx(0.1 / steps, rel=1e-9), None)
+    longest = block, cr.LONGEST_STEP
+    for steps in (100, 200, 1000):
+        for off in (0.95, 1.05):                                                   # one of the sums five per cent off
+            for key in ("local_time", "positions"):
+                changed = header(steps)
+                if key == "local_time":
+                    changed["qv"][key] *= off
+                else:
+                    changed["qv"][key][0] += (1 - off) * changed["qv"]["local_time"] / 2
+                assert cr.walk_step(changed, rate, D) == longest
+    assert cr.walk_step(header(125), rate, D) == longest                           # two and a half steps in a block
+    assert cr.walk_step(header(253), rate, D)[0] == pytest.approx(0.1 / 253, rel=1e-9)
+    leaking = header(1000)
+    leaking["qv"]["positions"][0] += leaking["qv"]["local_time"] / 4                 # half of the water went through
+    bare = header(1000)
+    del bare["qv"]["positions"]
+    for other in (leaking, bare, dict(header(1000), qv={})):
+        assert cr.walk_step(other, rate, D) == longest
+    assert cr.walk_step(header(1000), 0.0, D) == longest
+    few = header(1000, n=20)                                                       # the noise of twenty walkers hides the same fault
+    few["qv"]["local_time"] *= 1.05
+    assert cr.walk_step(few, rate, D)[1] is None
+    assert cr.walk_step(dict(header(1000), contact="exact"), rate, D) == (0.0, None) and cr.walk_step({}, rate, D) == (None, None)
+
+
+def test_a_wall_that_leaks_is_charged_the_longest_step_and_the_read_says_so():
+    sequence = dr.pgse([[1, 0, 0]], 2e-3, 1e-2, gradient_strengths=[0.01], slew_rate=1e4)
+    data = Path(__file__).parent / "data"
+    for name, said in (("slab_exchange.rpk", cr.LONGEST_STEP), ("sphere.rpk", None)):
+        pack = dr.read_rpk(data / name, allow_uncertified=True)
+        pack.meta["replay_envelope"]["tissue"]["rho2_over_D_max"] = 1e3
+        plan = pack.replay(sequence, tissue=dr.Tissue(rho2=1e-7)).plan
+        assert plan.contact_step == said and (said is None or said in str(plan)) and ("contact_step" in plan.as_dict()) == (said is not None)
+
+
+@pytest.mark.parametrize("name", ["cylinder.rpk", "windows.rpk"])
+def test_a_read_pays_for_the_step_the_file_s_sums_give(name):
+    """The same file with and without its sums: what the error gains is the longer step's share, and nothing else."""
+    pack = dr.read_rpk(Path(__file__).parent / "data" / name, allow_uncertified=True)
+    chan, walk, D = pack.meta["compression"]["channels"]["boundary_local_time"], pack.meta["walk_params"], pack.diffusivity
+    windows, w = list(pack._windows()), np.ones(pack.n_walkers)
+    end = windows[-1][1] + windows[-1][2]
+    gates = np.array([1.0, 0.0]), np.array([1.0, 0.0]), end
+    known, unknown = (cr.of_acquisition(windows, chan, gates, len(w), D, header) for header in (walk, {**walk, "qv": {}}))
+    met = sum(np.asarray(seg.arrays["blt_start"], float) - np.asarray(seg.arrays["blt_endpoint"], float) for seg, _, _ in windows)
+    length = walk["qv"]["local_time"] / met.mean() / cr.STEP_CUBED
+    assert known.step_s == pytest.approx(length ** 2 / 6 / D, rel=1e-9) and 0 < known.step_s < unknown.step_s == walk["block"]["h"]
+    rate = 0.5 / met.mean()
+    fewer, more = (found.as_it_is(rate, w, -rate * met) for found in (known, unknown))
+    signal = float(np.exp(-rate * met - known.taken[0] * rate ** 2 / 2).mean())
+    shares = [cr.left_by_the_step(rate, met.mean() / end, end, signal, step, D) for step in (known.step_s, unknown.step_s)]
+    assert known.step_note is None and unknown.step_note == cr.LONGEST_STEP
+    assert more - fewer == pytest.approx(shares[1] - shares[0], rel=1e-6)

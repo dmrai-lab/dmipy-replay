@@ -39,7 +39,10 @@ def test_the_echo_is_the_mean_over_the_stored_ends(pack):
             S = pack.replay(pulses((0.0, q), (t0 + T, -q), echo=t0 + T), tissue=dr.Tissue(rho2=rho), complex_signal=True)
             assert abs(S[0] - wall.mean()) < 1e-6
             block, D, left = pack.meta["walk_params"]["block"], pack.diffusivity, np.exp(-met / met.mean()).mean()
-            step, t = block["h"] / 2 ** block["m"], t0 + T
+            t = t0 + T
+            whole = sum(float(np.mean(np.asarray(one.arrays["blt_start"], float) - np.asarray(one.arrays["blt_endpoint"], float))) for one, _, _ in windows)
+            step = (pack.meta["walk_params"]["qv"]["local_time"] / whole / 1.2161) ** 2 / 6 / D
+            assert step < block["h"] / 5
             by_hand = 1e-5 + rho * step * -left * np.log(left) * (1.6 * met.mean() / D / t + 0.75 / np.sqrt(D * t))      # the wall alone, whatever the pulses took
             assert S.plan["contact_error"] == pytest.approx(by_hand, rel=1e-6)
             assert abs(rows.mean() - wall.mean()) > 0.01 * abs(rows.mean())
@@ -94,3 +97,25 @@ def test_what_is_not_exact_is_refused_by_name():
         pack.replay(dict(pulses((0.0, q), echo=0.04), notice="playable"))
     with pytest.raises(ValueError, match="only the walls' rho2"):
         pack.replay(pulses((0.0, q), echo=0.04), tissue=dr.Tissue(rho1=1e-5))
+
+
+def test_a_running_sum_of_contact_pays_for_its_step_too():
+    """Two stored windows of a running sum: the mean contact of the whole walk, from the sums themselves, gives the step with the header's squared contact."""
+    pack = dr.read_rpk(DATA / "contact_sum" / "two_windows.rpk", allow_uncertified=True)
+    D, rho = pack.diffusivity, 1e-6
+    windows = list(pack._windows())
+    end = sum(T for _, _, T in windows)
+    lost = window_ends.contact(pack, pack.n_windows, rho)
+    met, block = lost.mean() * D / rho, pack.meta["walk_params"]["block"]["h"]
+    for steps in (1, 5):
+        length = np.sqrt(6 * D * block / steps)
+        squared = 1.2161 * length * met
+        pack.meta["walk_params"]["qv"] = {"local_time": squared, "positions": [2 * D * end - squared / 2, 2 * D * end, 2 * D * end]}
+        S = pack.replay(pulses((0.0, [0, 0, 0]), (end, [0, 0, 0]), echo=end), tissue=dr.Tissue(rho2=rho), complex_signal=True)
+        left = np.exp(-lost).mean()
+        by_hand = 1e-5 + rho * block / steps * -left * np.log(left) * (1.6 * met / D / end + 0.75 / np.sqrt(D * end))
+        assert S.plan["contact_error"] == pytest.approx(by_hand, rel=1e-6)
+        assert "contact_step" not in S.plan
+    pack.meta["walk_params"]["qv"] = {}
+    S = pack.replay(pulses((0.0, [0, 0, 0]), (end, [0, 0, 0]), echo=end), tissue=dr.Tissue(rho2=rho), complex_signal=True)
+    assert "a whole block" in S.plan["contact_step"]
