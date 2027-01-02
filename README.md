@@ -148,7 +148,9 @@ the same depth, and each tensor selection is decoded once per pack and held
 (`pack.decode_budget`, `pack.release_decoded()`): up to 1 GiB, and more while as much memory again stays free. A walk
 that does not fit is unpacked at every call, and the pack says so once.
 
-**Ask for all waveforms in one call.** `ScannerSequence.stack(sequences)` puts sequences of one timing together;
+**Ask for all waveforms in one call.** `Protocol(sequences)` holds sequences of several echo times and goes through the
+walk once for all of them, in `replay` and in `walker_signals`: fifty echo times of 22,000 molecules with a field and a
+wall took 0.9 s. `ScannerSequence.stack(sequences)` puts sequences of one timing together;
 twelve waveforms read with a field and a wall took 2.6 s in a loop and 0.27 s as a stack, the same numbers. For many
 tissues or fields at one waveform, `pack.walker_primitives(...)` goes through the walk once and
 `.signal(tissue, scanner)` is arithmetic on it. A pack asked one at a time says so once. With

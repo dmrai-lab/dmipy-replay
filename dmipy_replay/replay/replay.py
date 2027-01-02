@@ -1426,7 +1426,7 @@ class ReplayPack:
     @takes_tissue_dictionary
     def replay(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None, complex_signal=False,
                tol=None, K=None, modes=None, T2_b=None, T1_b=None, delta_omega_b=None, estimator="auto",
-               axial_diffusion=False):
+               axial_diffusion=False, _prepared=None):
         """The signal of ``waveform`` on this pack: the gradient always, and every other tier whose inputs are given
         and which the pack carries.
 
@@ -1581,21 +1581,31 @@ class ReplayPack:
         if _integrals.only(self.meta):
             raise ValueError("position_integral_lobe_shape: allowed shape is square; this pack stores no sine bands")
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
-        if isinstance(waveform, Protocol):                # a multi-TE scheme: each sequence replayed, placed at its rows
-            kw = dict(tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
-                      complex_signal=complex_signal, tol=tol, K=K, modes=modes, T2_b=T2_b, T1_b=T1_b,
-                      delta_omega_b=delta_omega_b, estimator=estimator, axial_diffusion=axial_diffusion)
-            parts = [self.replay(seq, **kw) for seq in waveform]
-            return planned(waveform.scatter(parts), tuple(p.plan for p in parts),
-                           estimator=tuple(p.estimator for p in parts), se=waveform.scatter([p.se for p in parts]),
-                           cutoff_error=waveform.scatter([p.cutoff_error for p in parts]),
-                           unstored_phase_error=waveform.scatter([p.unstored_phase_error for p in parts]))
         view = self._at_tissue(tissue)
         if view is not self:
             return view.replay(waveform, tissue=tissue, scanner=scanner, orientation=orientation,
                                compartment=compartment, complex_signal=complex_signal, tol=tol, K=K, modes=modes,
                                T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b, estimator=estimator,
                                axial_diffusion=axial_diffusion)
+        if isinstance(waveform, Protocol):                # a multi-TE scheme: each sequence replayed, placed at its rows
+            kw = dict(tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
+                      complex_signal=complex_signal, tol=tol, K=K, modes=modes, T2_b=T2_b, T1_b=T1_b,
+                      delta_omega_b=delta_omega_b, estimator=estimator, axial_diffusion=axial_diffusion)
+            parts = []
+            for together in _some_at_a_time(waveform):
+                prepared = [None] * len(together)
+                if len(together) > 1 and self._as_distribution(orientation) is None:
+                    for seq in together:
+                        self._assert_echo_within_walk(seq)
+                    with _host_dither.serving("ReplayPack.replay"):
+                        prepared = self._prepare_together(
+                            together, read=dict(tol=tol, K=K, modes=modes), axial_diffusion=axial_diffusion == "free" and estimator == "axial-orbit", tissue=tissue,
+                            scanner=scanner, orientation=orientation, compartment=compartment, T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b)
+                parts += [self.replay(seq, _prepared=P, **kw) for seq, P in zip(together, prepared, strict=True)]
+            return planned(waveform.scatter(parts), tuple(p.plan for p in parts),
+                           estimator=tuple(p.estimator for p in parts), se=waveform.scatter([p.se for p in parts]),
+                           cutoff_error=waveform.scatter([p.cutoff_error for p in parts]),
+                           unstored_phase_error=waveform.scatter([p.unstored_phase_error for p in parts]))
         self._assert_echo_within_walk(waveform)
         from .fod import FOD
 
@@ -1612,8 +1622,8 @@ class ReplayPack:
                        delta_omega_b=delta_omega_b)
         with _host_dither.serving("ReplayPack.replay"):
             if dist is None or (fod is not None and estimator in ("auto", "odf")):
-                P = self._prepare(waveform, read=plan_args,
-                                  axial_diffusion=axial_diffusion == "free" and estimator == "axial-orbit", **scalar)
+                P = _prepared if _prepared is not None else self._prepare(
+                    waveform, read=plan_args, axial_diffusion=axial_diffusion == "free" and estimator == "axial-orbit", **scalar)
                 chosen = None if estimator == "naive" else self._symmetry_read(
                     waveform, P, estimator, fod, scalar, plan_args, axial_diffusion=axial_diffusion)
                 if chosen is not None and chosen[0] == "rows":
@@ -1956,6 +1966,9 @@ class ReplayPack:
         stated band error and the bytes read cover the transverse axes alone (a pure axial gradient reads no
         position band at all).
         For a compartment selection the returned weights outside the selection are zero.
+
+        Of a :class:`~dmipy_replay.acquisition.scanner_sequence.Protocol` (sequences of several echo times) the walk is gone through once for all of them, and ``ew`` is
+        ``(n_w, n_meas)`` as ``E`` is: each measurement's own.
         """
         return self._walker_signals_for_read(
             waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
@@ -1964,7 +1977,7 @@ class ReplayPack:
 
     def _walker_signals_for_read(self, waveform, *, tissue=None, scanner=None, orientation=None, compartment=None,
                                  b1_scale=None, off_resonance_T=None, tol=None, K=None, modes=None, T2_b=None,
-                                 T1_b=None, delta_omega_b=None, axial_diffusion=False, _band_checked=False):
+                                 T1_b=None, delta_omega_b=None, axial_diffusion=False, _band_checked=False, _prepared=None):
         if isinstance(waveform, dict) and "pulse_shape" in waveform:
             stated = [f.name for f in fields(tissue) if getattr(tissue, f.name) not in (None, 0.0)] if isinstance(tissue, Tissue) else None
             if any(value is not None for value in (scanner, b1_scale, off_resonance_T, K, modes, T2_b, T1_b, delta_omega_b)) or (
@@ -1983,7 +1996,8 @@ class ReplayPack:
         if _integrals.only(self.meta):
             raise ValueError("position_integral_lobe_shape: allowed shape is square; this pack stores no sine bands")
         waveform = waveform.waveform if hasattr(waveform, "waveform") else waveform
-        _assert_single_readout(waveform)
+        if not isinstance(waveform, Protocol):
+            _assert_single_readout(waveform)
         view = self._at_tissue(tissue)
         if view is not self:
             return view.walker_signals(waveform, tissue=tissue, scanner=scanner, orientation=orientation,
@@ -1992,11 +2006,22 @@ class ReplayPack:
                                        axial_diffusion=axial_diffusion, _band_checked=_band_checked)
         if axial_diffusion and (b1_scale is not None or off_resonance_T is not None):
             raise ValueError("axial_diffusion: the conditional phase needs the scalar replay route")
-        if b1_scale is None and off_resonance_T is None:
+        prepare = dict(tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment, read=dict(tol=tol, K=K, modes=modes), T2_b=T2_b, T1_b=T1_b,
+                       delta_omega_b=delta_omega_b, axial_diffusion=axial_diffusion, _band_checked=_band_checked)
+        scalar = b1_scale is None and off_resonance_T is None
+        if isinstance(waveform, Protocol):
+            read = dict(prepare, b1_scale=b1_scale, off_resonance_T=off_resonance_T, tol=tol, K=K, modes=modes)
+            del read["read"]
+            parts = []
+            for together in _some_at_a_time(waveform):
+                with _host_dither.serving("ReplayPack.walker_signals"):
+                    prepared = self._prepare_together(together, **prepare) if scalar else [None] * len(together)
+                parts += [self._walker_signals_for_read(seq, _prepared=P, **read) for seq, P in zip(together, prepared, strict=True)]
+            return (parts[0][0], waveform.scatter([np.broadcast_to(ew[:, None], E.shape) for _, ew, E in parts]),
+                    planned(waveform.scatter([E for _, _, E in parts]), tuple(E.plan for _, _, E in parts)))
+        if scalar:
             with _host_dither.serving("ReplayPack.walker_signals"):
-                P = self._prepare(waveform, tissue=tissue, scanner=scanner, orientation=orientation, compartment=compartment,
-                                  read=dict(tol=tol, K=K, modes=modes), T2_b=T2_b, T1_b=T1_b, delta_omega_b=delta_omega_b,
-                                  axial_diffusion=axial_diffusion, _band_checked=_band_checked)
+                P = _prepared if _prepared is not None else self._prepare(waveform, **prepare)
                 w = P["w"]
                 if axial_diffusion:
                     from .orbit import _axial_factor
@@ -2117,6 +2142,26 @@ class ReplayPack:
                 "zero. That is silently wrong in exactly the low-field case this exists for (dmipy-sim#369)")
         return W
 
+    def _prepare_together(self, sequences, **prepare):
+        """:meth:`_prepare` of several sequences, and what each leaves of the stored bands and of the field's modes, formed in one product each: ``band_phase`` and
+        ``field_path`` of every prepared read, as it would form them itself."""
+        prepared = [self._prepare(sequence, **prepare) for sequence in sequences]
+        in_field: dict[tuple, list] = {}
+        in_gradient: dict[tuple, list] = {}
+        for P, sequence in zip(prepared, sequences, strict=True):
+            if _field_term_active(P) and _stored_channel(P["ch"], "susc_field_basis") is not None:
+                in_field.setdefault((P.get("M_use"), tuple(P["b0_dir"])), []).append((P, sequence))
+            if np.any(P["G_eff_wf"]) and len(P["G_eff_wf"]) <= _MANY_COLUMNS:
+                axes = P.get("position_axes")
+                in_gradient.setdefault((P.get("K_use"), None if axes is None else tuple(axes)), []).append(P)
+        for reads in in_field.values():
+            if len(reads) > 1:
+                _path_field_together(reads)
+        for some in in_gradient.values():
+            if len(some) > 1:
+                _band_phase_together(some)
+        return prepared
+
     def _walker_phases(self, P, waveform):
         """``(n_w, n_meas)`` accumulated phase of every walker under the prepared acquisition ``P``: the gradient
         from :func:`_band_phase`, and with a field the path channel contracted under the pose's field direction
@@ -2133,15 +2178,16 @@ class ReplayPack:
         """The prepared acquisition's susceptibility phase, shared by scalar and orbit reads."""
         if not _field_term_active(P):
             return None
-        ch, b0_dir, B0, chi_aniso = P["ch"], P["b0_dir"], P["B0"], P["chi_aniso"]
+        ch, B0, chi_aniso = P["ch"], P["B0"], P["chi_aniso"]
         gm = ch.get("susceptibility_grid")
         chi_i = float(P["chi_iso"])
         if _stored_channel(ch, "susc_field_basis") is None:
             raise ValueError("this replay has a field term and the pack carries no field channel (C3)")
-        from .field import contract# the field route: every term a contraction
-        Psi, names = _path_field_channels(P, waveform)
-        aniso = chi_aniso if (_has_aniso(gm, names) and chi_aniso) else 0.0
-        return contract(Psi, b0_dir, B0=float(B0), chi_iso=chi_i, chi_aniso=aniso)[:, None]
+        iso, aniso, names = _path_field_terms(P, waveform)
+        phase = chi_i * iso
+        if chi_aniso and _has_aniso(gm, names):
+            phase = phase + float(chi_aniso) * aniso
+        return (float(B0) * phase)[:, None]
 
     def _has_walked_binding(self):
         channels = (self.meta.get("compression") or {}).get("channels") or {}
@@ -3853,6 +3899,8 @@ def _band_phase(P, W=None, *, parts=1):
     n_w = P["n_w"]
     if W is None and not np.any(P["G_eff_wf"]):
         return np.zeros((n_w, P["G_eff_wf"].shape[0]))            # no gradient: every walker's phase is zero, no band is read
+    if W is None and "band_phase" in P and _same_read(P["band_phase"][0], _bands_of(P)):
+        return P["band_phase"][1]
     phi = None
     K_use = P.get("K_use")
     axes = P.get("position_axes")
@@ -3917,6 +3965,68 @@ def _path_field_channels(P, waveform):
                                            projections=P.setdefault("projections", {}), gate=P["read_gate"])
         Psi = Psi_s if Psi is None else Psi + Psi_s
     return Psi, names
+
+
+def _path_field_terms(P, waveform):
+    """``(iso, aniso, names)``: :func:`_path_field_channels` at the prepared read's own direction of the main field, per walker and unit ``B0 chi``; ``aniso`` None where the
+    pack carries no anisotropic basis."""
+    from .field import _susc_path_expanded_names
+    if "field_path" not in P or not _same_read(P["field_path"][0], _modes_of(P)):
+        _path_field_together([(P, waveform)])
+    both = P["field_path"][1]
+    return both[:, 0], both[:, 1] if both.shape[1] > 1 else None, _susc_path_expanded_names(P["ch"]["susc_field_basis"])
+
+
+def _path_field_together(reads):
+    """Set ``field_path`` ``(n_w, 2)`` of prepared reads at one direction and mode count: the gated integrals of the field's terms, summed over the windows each read reaches."""
+    from .field import path_field_terms
+    first = reads[0][0]
+    for j in range(max(len(P["windows"]) for P, _ in reads)):
+        here = [(P, waveform) for P, waveform in reads if len(P["windows"]) > j]
+        seg, t0, T_s = here[0][0]["windows"][j]
+        terms = path_field_terms(seg.arrays, first["ch"]["susc_field_basis"], T_s, first["b0_dir"], t0=t0, modes=first.get("M_use"),
+                                 reads=[(waveform, P["read_gate"], P.setdefault("projections", {})) for P, waveform in here])
+        for (P, _), part in zip(here, terms, strict=True):
+            P["field_path"] = (_modes_of(P), P["field_path"][1] + part if j else part)
+
+
+def _modes_of(P):
+    """What a prepared read's field terms were formed from."""
+    return P["read_gate"], P.get("M_use"), tuple(P["b0_dir"])
+
+
+def _same_read(one, other):
+    """Whether two records of :func:`_bands_of` or :func:`_modes_of` are of the same array, and of the same bands or modes of it."""
+    return one[0] is other[0] and one[1:] == other[1:]
+
+
+def _band_phase_together(prepared):
+    """Set ``band_phase`` of prepared reads of the same bands and axes: :func:`_band_phase` of each, from one product with the stored coefficients."""
+    axes, K_use = prepared[0].get("position_axes"), prepared[0].get("K_use")
+    for j in range(max(len(P["windows"]) for P in prepared)):
+        here = [P for P in prepared if len(P["windows"]) > j]
+        seg, t0, T_s = here[0]["windows"][j]
+        columns = []
+        for P in here:
+            Wp = _band_projection(P, T_s, seg.K if K_use is None else K_use, t0)
+            columns.append((GAMMA * (Wp if axes is None else Wp[..., axes])).reshape(len(Wp), -1).T)
+        phases = np.split(_molecules_times(seg, np.concatenate(columns, axis=1), axes=axes, bands=K_use), np.cumsum([c.shape[1] for c in columns])[:-1], axis=1)
+        for P, part in zip(here, phases, strict=True):
+            P["band_phase"] = (_bands_of(P), P["band_phase"][1] + part if j else part)
+
+
+def _bands_of(P):
+    """What a prepared read's phase was formed from: a route that reads another gradient or other bands copies the read and forms its own."""
+    axes = P.get("position_axes")
+    return P["G_eff_wf"], P.get("K_use"), None if axes is None else tuple(axes)
+
+
+#: sequences of a protocol read together: their phases stand in memory at once
+_TOGETHER = 32
+
+
+def _some_at_a_time(protocol):
+    return [protocol[i:i + _TOGETHER] for i in range(0, len(protocol), _TOGETHER)]
 
 
 def _has_aniso(grid_meta, names):

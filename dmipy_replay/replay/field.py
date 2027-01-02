@@ -128,15 +128,7 @@ def susc_path_coeffs(arrays, meta, modes=None):
     divides its read by the dither's attenuation (``host_dither_route`` elsewhere). A channel the descriptor declares
     ``linked`` (``linked_channels/1``) is its factor times its decoded source, after the source's dither is subtracted."""
     import json
-    from . import host_dither as _hd
-    if meta.get("dither") is not None:
-        if _hd.FIELD_KEY not in arrays:
-            raise _hd.HostCodingRefusal("host_dither_runs_invalid", "the field modes are stored with subtractive dither and "
-                                        "these tensors carry no row key: read them from a ReplayPack, whose walkers and "
-                                        "windows carry their rows' keys")
-        _hd.require_serving("the field modes")
-    if meta.get("origin_dither"):
-        _hd.require_serving("the field modes")
+    _require_decodable(arrays, meta)
     K_f = path_mode_count(arrays, meta)
     if modes is not None and not 1 <= int(modes) <= K_f:
         raise ValueError(f"modes = {modes} is outside 1 .. {K_f}, the field modes the pack stores (no modes is no read)")
@@ -147,12 +139,73 @@ def susc_path_coeffs(arrays, meta, modes=None):
         return C, list(names)
     cache = getattr(arrays, "decoded", None)
     if cache is not None:
-        full = cache.peek("susc_path_coeffs", desc, {k: v for k, v in arrays.items() if k.startswith("susc_path")})
+        full = cache.peek("susc_path_coeffs", desc, {k: v for k, v in arrays.items() if k == "band_block" or k.startswith("susc_path")})
         if full is not None:
             return full[0][:, :, :int(modes)], list(full[1])
     C = _cx._decoded_prefix(arrays, "susc_path_prefix", desc, ("susc_path",), int(modes),
                             lambda lo, hi: _susc_path_coeffs(arrays, meta, lo, hi)[0], axis=2)
     return C, list(_susc_path_expanded_names(meta))
+
+
+def _require_decodable(arrays, meta):
+    """Refuse field modes stored with dither where the rows' keys, or a route that divides by the dither's attenuation, are missing."""
+    from . import host_dither as _hd
+    if meta.get("dither") is not None:
+        if _hd.FIELD_KEY not in arrays:
+            raise _hd.HostCodingRefusal("host_dither_runs_invalid", "the field modes are stored with subtractive dither and "
+                                        "these tensors carry no row key: read them from a ReplayPack, whose walkers and "
+                                        "windows carry their rows' keys")
+        _hd.require_serving("the field modes")
+    if meta.get("origin_dither"):
+        _hd.require_serving("the field modes")
+
+
+#: directions of the main field whose put-together modes a pack holds, and the walkers put together at a time
+_DIRECTIONS_HELD, _WALKERS_AT_A_TIME = 2, 256
+
+
+def susc_path_at(arrays, meta, b0_dir, modes=None):
+    """The field modes put together for one direction of the main field: ``(n_w, 2, M)``, ``M`` the lowest ``modes`` (all by default), the isotropic term and the anisotropic one
+    (:func:`field_terms`; ``(n_w, 1, M)`` where the pack carries no anisotropic basis).
+
+    They are a sixth of the channels and all that the reads at one direction need, whatever the gate: a spin echo and a free decay at a hundred times. So they are what is held, for the
+    directions asked for last, and they are put together some walkers at a time, so that the twelve channels never stand in memory together. A pack asked for a second
+    direction decodes its channels whole (:func:`susc_path_coeffs`), which serve every direction."""
+    import json
+    _require_decodable(arrays, meta)
+    names = tuple(_susc_path_expanded_names(meta))
+    if names not in (tuple(CHANNEL_NAMES), tuple(ISO_CHANNEL_NAMES)):
+        raise ValueError(f"the path channels are stored as {list(names)}, not in the canonical order {tuple(CHANNEL_NAMES)}")
+    stored = path_mode_count(arrays, meta)
+    wanted = stored if modes is None else int(modes)
+    if not 1 <= wanted <= stored:
+        raise ValueError(f"modes = {modes} is outside 1 .. {stored}, the field modes the pack stores (no modes is no read)")
+    direction = tuple(float(x) for x in b0_dir)
+    terms = np.stack([term for term in field_terms(np.eye(len(names)), direction) if term is not None])
+    cache = getattr(arrays, "decoded", None)
+    if cache is None:
+        return _put_together(arrays, meta, terms, 0, wanted)
+    desc = json.dumps(meta, sort_keys=True, default=str)
+    tensors = {k: v for k, v in arrays.items() if k == "band_block" or k.startswith("susc_path")}
+    others = cache.turn("susc_path_at", desc, direction, tensors, keep=_DIRECTIONS_HELD)
+
+    def decode(lo, hi):
+        if others or cache.peek("susc_path_coeffs", desc, tensors) is not None:
+            return terms @ susc_path_coeffs(arrays, meta, hi)[0][:, :, lo:]
+        return _put_together(arrays, meta, terms, lo, hi)
+    return cache.get_prefix("susc_path_at", (desc, direction), tensors, wanted, decode, axis=2)
+
+
+def _put_together(arrays, meta, terms, lo, hi):
+    """``terms @`` the decoded channels of modes ``lo .. hi - 1``, some walkers at a time."""
+    from .host_dither import FIELD_KEY
+    codes = {k: np.asarray(v) for k, v in arrays.items() if k in ("band_block", FIELD_KEY) or k.startswith("susc_path")}
+    n_w = next(len(v) for k, v in codes.items() if k.startswith("susc_path_dct"))
+    out = np.empty((n_w, len(terms), hi - lo))
+    for start in range(0, n_w, _WALKERS_AT_A_TIME):
+        rows = _cx.walker_rows(codes, start, start + _WALKERS_AT_A_TIME, n_walkers=n_w)
+        out[start:start + _WALKERS_AT_A_TIME] = terms @ _susc_path_coeffs(rows, meta, lo, hi)[0]
+    return out
 
 
 def path_mode_count(arrays, meta):
@@ -289,6 +342,16 @@ def path_field_integral(arrays, meta, waveform, T, *, t0=None, n_w=None, modes=N
         Cs = Cs[:n_w]
     g = gate_projection(projections, waveform, T, Cs.shape[2], t0=t0, gate=gate)
     return GAMMA * np.einsum("k,wck->wc", g, Cs), names
+
+
+def path_field_terms(arrays, meta, T, b0_dir, *, reads, t0=None, modes=None):
+    """:func:`path_field_integral` of several ``reads`` ``(waveform, gate, projections)`` at one direction of the main field: for each ``(n_w, 2)``, the gated integrals of the
+    isotropic and of the anisotropic term (``(n_w, 1)`` without an anisotropic basis), from one product with the modes put together for that direction (:func:`susc_path_at`)."""
+    from dmipy_analytic.constants import GAMMA
+    F = susc_path_at(arrays, meta, b0_dir, modes)
+    g = np.column_stack([gate_projection(projections, waveform, T, F.shape[2], t0=t0, gate=gate) for waveform, gate, projections in reads])
+    terms = GAMMA * (F.reshape(-1, F.shape[2]) @ g)
+    return [terms[:, k].reshape(F.shape[:2]) for k in range(len(reads))]
 
 
 def gate_projection(projections, waveform, T, K, *, t0=None, gate=None):

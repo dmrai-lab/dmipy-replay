@@ -88,6 +88,7 @@ class DecodedCache:
         self._said = False
         self._entries = {}
         self._prefixes = {}
+        self._turns: dict = {}                                # the variants of a selection asked for last
         self._bytes = 0
         self._lock = threading.Lock()
 
@@ -104,6 +105,7 @@ class DecodedCache:
         with self._lock:
             self._entries.clear()
             self._prefixes.clear()
+            self._turns.clear()
             self._bytes = 0
 
     def allowed(self):
@@ -145,6 +147,20 @@ class DecodedCache:
         with self._lock:
             hit = self._entries.get(self._key(kind, selection, tensors))
         return None if hit is None else hit[0]
+
+    def turn(self, kind, selection, variant, tensors, *, keep):
+        """Of the prefixes held for ``(selection, variant)`` keep those of the ``keep`` variants asked for last, ``variant`` the newest of them; whether another was asked for
+        before. For what is small beside the tensors and differs by more than is worth holding: a field put together for one direction."""
+        with self._lock:
+            turns = self._turns.setdefault(self._key(kind, selection, tensors), [])
+            if variant in turns:
+                turns.remove(variant)
+            turns.append(variant)
+            for old in turns[:-keep]:
+                gone = self._prefixes.pop(self._key(kind, (selection, old), tensors), None)
+                self._bytes -= 0 if gone is None else gone[0].nbytes
+            del turns[:-keep]
+            return len(turns) > 1
 
     def get_prefix(self, kind, selection, tensors, n, decode, *, axis, offset=0):
         """The first ``offset + n`` entries along ``axis`` of the decode of ``tensors`` for ``selection`` under ``kind``:

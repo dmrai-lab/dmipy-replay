@@ -13,6 +13,7 @@ exponential of such a shift is too bright: by the factor ``exp(s / 2)``, ``s`` t
 The first two are taken out. What is left is stated: half of the plain amount (every number off by ``step^2 / 12``), three times the noise of the
 shifts, the missing bands, and the walk's own step at the wall. The half was fixed on walks between plates, in tubes, balls, rings and outside packed
 cylinders at 3 to 9 bits, and then held on 1,800 reads of new ones."""
+import json
 from typing import NamedTuple
 
 import numpy as np
@@ -77,6 +78,23 @@ def _shares(edges, T, k):
     return np.sqrt(2.0 / T) * (falls @ np.sin(np.multiply.outer(times, np.pi * k / T)))
 
 
+def _mean_squares(arrays, chan, holds):
+    """Per walker and band ``(the mean square of a rounding step, that of the error of the value as stored)``: a stored zero is no rounded value, and what it may hold follows
+    from what the band ``holds`` in the mean."""
+    from .compression import band_scales, bridge_bands
+    bands = bridge_bands(arrays, chan)
+    step, zero = band_scales(arrays, "blt_band_scale", len(bands)) ** 2 / 12.0, bands == 0.0
+    mean_square = step.copy()
+    block = np.asarray(arrays["band_block"]) if "band_block" in arrays else np.zeros(len(bands), np.int64)
+    for which in np.unique(block):
+        rows = block == which
+        zeros = zero[rows].sum(axis=0)
+        stored = (bands[rows] ** 2 + np.where(zero[rows], 0.0, step[rows])).sum(axis=0)
+        left = (rows.sum() * holds - stored) / np.maximum(zeros, 1)
+        mean_square[rows] = np.where(zero[rows], np.clip(left, 0.0, step[rows]), step[rows])
+    return step, mean_square
+
+
 class ContactRounding:
     """The storage error of the contact of one acquisition, kept so that any pair of relaxivities is read from it: the walkers' mean squares of the
     shifts for the transverse gate, the stored periods' gate and their product."""
@@ -89,13 +107,13 @@ class ContactRounding:
 
     def add_window(self, arrays, chan, T, t0, gates, dt_gate):
         """Add a stored window: ``gates`` the transverse gate and that of the stored periods, samples held on ``dt_gate``."""
-        from .compression import band_scales, bridge_bands, c2_bands_K
+        from .compression import _decoded_once, c2_bands_K
 
         edges = [_gate_edges(gate, dt_gate, T, t0) for gate in gates]
         K = c2_bands_K(arrays, chan)
-        contact = np.asarray(arrays["blt_start"], np.float64) - np.asarray(arrays["blt_endpoint"], np.float64)
-        rate = float(contact.mean()) / T
-        self.met, self.span = self.met + float(contact.mean()), self.span + T
+        contact = float((np.asarray(arrays["blt_start"], np.float64) - np.asarray(arrays["blt_endpoint"], np.float64)).mean())
+        rate = contact / T
+        self.met, self.span = self.met + contact, self.span + T
         self.open += [float(times @ falls) for times, falls in edges]                 # a gate that rises by 1 at t1 falls by -1 there: open t2 - t1
         k = np.arange(1, _TAIL * K + 1)
         holds = max(rate, 0.0) * np.sqrt(self.D) * np.sqrt(2.0) * (np.pi * k / T) ** -2.5
@@ -105,19 +123,13 @@ class ContactRounding:
             self.missing[i] += float((holds[K:] * x[K:] * y[K:]).sum()) + beyond * both
         if "blt_bridge_dst" in arrays:
             return                                                    # stored as floats: no step
-        bands = bridge_bands(arrays, chan)
-        step, zero = band_scales(arrays, "blt_band_scale", contact.size) ** 2 / 12.0, bands == 0.0
-        mean_square = step.copy()
-        block = np.asarray(arrays["band_block"]) if "band_block" in arrays else np.zeros(contact.size, np.int64)
-        for which in np.unique(block):
-            rows = block == which
-            zeros = zero[rows].sum(axis=0)
-            stored = (bands[rows] ** 2 + np.where(zero[rows], 0.0, step[rows])).sum(axis=0)
-            left = (rows.sum() * holds[:K] - stored) / np.maximum(zeros, 1)
-            mean_square[rows] = np.where(zero[rows], np.clip(left, 0.0, step[rows]), step[rows])
+        # the gate has no part in them, so they are found once for all the echo times of a pack
+        step, mean_square = _decoded_once(arrays, "contact_rounding", (json.dumps(chan, sort_keys=True, default=str), float(T), self.D), ("blt",),
+                                          lambda: _mean_squares(arrays, chan, holds[:K]))
         for i, share in enumerate((a[:K] ** 2, b[:K] ** 2, a[:K] * b[:K])):
-            self.plain[i] += step @ share
-            self.taken[i] += mean_square @ share
+            if share.any():                                           # no period is stored in an echo or a free decay
+                self.plain[i] += step @ share
+                self.taken[i] += mean_square @ share
 
     def read(self, rho2_over_D, rho1_over_D, w, logw):
         """The :class:`ContactError` of a read at two relaxivities, of walkers of weight ``w`` and log-weight ``logw`` as read from the file."""
